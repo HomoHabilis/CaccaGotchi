@@ -1,0 +1,60 @@
+/*
+ * CaccaGotchi screens for a 200x200 black-and-white display, built on LVGL 9
+ * and the pet core. No ESP-IDF code: the firmware and the WebAssembly
+ * simulator each supply a pet_platform_t and feed in button presses.
+ *
+ * Buttons (the board only has two):
+ *   BOOT click  next item          PWR click  choose / OK
+ *   BOOT long   back / previous    (PWR long stays the firmware's power-off)
+ * In the left-or-right game, BOOT = left and PWR = right.
+ *
+ * Call everything from the thread that owns LVGL (hold the LVGL lock on the
+ * device).
+ */
+#ifndef CACCAGOTCHI_PET_UI_H
+#define CACCAGOTCHI_PET_UI_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lvgl.h"
+#include "pet.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum { PET_BTN_BOOT, PET_BTN_PWR } pet_button_t;
+typedef enum { PET_PRESS_CLICK, PET_PRESS_LONG } pet_press_t;
+typedef enum { PET_BEEP_ATTENTION, PET_BEEP_HAPPY, PET_BEEP_SAD, PET_BEEP_CLICK } pet_beep_t;
+
+typedef struct {
+    int64_t (*now)(void);           /* unix seconds (wall clock, from RTC/SNTP) */
+    int (*utc_offset_min)(void);    /* local time = now + offset */
+    size_t (*load)(void *buf, size_t len); /* bytes read, 0 if none */
+    void (*save)(const void *buf, size_t len);
+    void (*beep)(pet_beep_t kind);  /* optional */
+    uint32_t (*random)(void);
+    uint32_t idle_frame_ms;         /* idle animation period, 0 = 1000 */
+} pet_platform_t;
+
+/* Build the UI on `parent` (a 200x200 screen) and load or create the pet. */
+void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform);
+/* Call often (every 50-200 ms) with a monotonic millisecond clock. */
+void pet_ui_tick(uint32_t ms);
+void pet_ui_button(pet_button_t btn, pet_press_t press);
+
+/* Run an action as if chosen from the menu, with its animation. For MCP
+ * tools and voice commands. PET_ACT_PLAY skips the game: arg = rounds won. */
+pet_result_t pet_ui_do(pet_action_t action, int arg);
+/* Show a speech bubble, e.g. the assistant's reply. */
+void pet_ui_say(const char *text, uint32_t ms);
+void pet_ui_new_egg(void);
+pet_t *pet_ui_pet(void);
+void pet_ui_save(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

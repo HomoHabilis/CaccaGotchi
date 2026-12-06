@@ -1,0 +1,118 @@
+name: Pages
+
+# Builds the pet simulator (pet UI compiled to WebAssembly) and publishes the
+# whole GitHub Pages site to the gh-pages branch:
+#   /sim/           simulator PWA (this workflow)
+#   / , /firmware/  flasher page and Wi-Fi update manifest, rebuilt by
+#                   tools/make_site.py from the latest release when there is one
+# Everything else already on gh-pages (e.g. usb-test.html) is kept.
+# Pull requests only build and test.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  LVGL_TAG: v9.5.0
+  EMSDK_VERSION: 7.0.3
+
+jobs:
+  simulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pet mechanics tests
+        run: |
+          cc -Wall -Wextra -Werror -I pet/include pet/test/test_pet.c pet/src/pet.c -o test_pet
+          ./test_pet
+
+      - name: Get LVGL ${{ env.LVGL_TAG }}
+        run: git clone -q --depth 1 --branch "$LVGL_TAG" https://github.com/lvgl/lvgl.git "$RUNNER_TEMP/lvgl"
+
+      - name: Native smoke test (headless UI run)
+        run: |
+          cmake -S sim -B build-native -DLVGL_DIR="$RUNNER_TEMP/lvgl" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-native -j
+          ./build-native/caccagotchi screen.pbm "hhhpbbpbbbbbbpp"
+
+      - name: Install Emscripten ${{ env.EMSDK_VERSION }}
+        run: |
+          git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+
+      - name: Build WebAssembly
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcmake cmake -S sim -B build-web -DLVGL_DIR="$RUNNER_TEMP/lvgl" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-web -j
+          mkdir -p out/sim
+          cp sim/web/*.html sim/web/*.css sim/web/*.js sim/web/*.wasm sim/web/*.webmanifest sim/web/*.png out/sim/
+          build="${GITHUB_SHA::7}"
+          sed -i "s/caccagotchi-sim-dev/caccagotchi-sim-$build/" out/sim/sw.js
+          sed -i "s|<span id=\"build\">dev</span>|<span id=\"build\">build $build</span>|" out/sim/index.html
+          ls -la out/sim
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simulator
+          path: out/sim
+
+  publish:
+    needs: simulator
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start from the live site
+        run: |
+          if git ls-remote --exit-code origin gh-pages >/dev/null; then
+            git fetch -q --depth 1 origin gh-pages
+            git worktree add site FETCH_HEAD
+          else
+            mkdir site
+          fi
+
+      - name: Flasher and update manifest from the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
+          if [ -n "$tag" ] && [ -f tools/make_site.py ]; then
+            gh release download "$tag" --pattern 'caccagotchi-*.bin' --dir dist
+            python3 tools/make_site.py --version "${tag#v}" --dist dist \
+              --base-url "https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}" --out site-new
+            cp -r site-new/. site/
+          else
+            echo "No release yet (or no tools/make_site.py): keeping the flasher part as it is."
+          fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: simulator
+          path: sim-new
+
+      - name: Publish to gh-pages
+        run: |
+          rm -rf site/sim
+          cp -r sim-new site/sim
+          touch site/.nojekyll
+          cd site
+          rm -rf .git
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Site: simulator ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
