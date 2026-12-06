@@ -134,13 +134,21 @@ bool MatchTemplate(const char* tmpl, const char* it, const std::string& text, st
 // XiaoZhi is built in English; show its system messages in Italian when that is the
 // screen language. Whole templated messages first, then every known message inside the text
 // (Wi-Fi setup notices are several messages joined together).
+// Whole-message system strings with values ("Say "Hi Jason" to wake me."):
+// true and the Italian text in out when `text` matches one.
+bool LocalizeTemplate(const std::string& text, std::string& out) {
+    if (pet_lang != PET_LANG_IT || text.empty()) return false;
+    for (const auto& e : kSystemStringsIt) {
+        if (strstr(e.en, "%") && MatchTemplate(e.en, e.it, text, out)) return true;
+    }
+    return false;
+}
+
 std::string Localize(const char* text) {
     std::string s(text ? text : "");
     if (pet_lang != PET_LANG_IT || s.empty()) return s;
     std::string out;
-    for (const auto& e : kSystemStringsIt) {
-        if (strstr(e.en, "%") && MatchTemplate(e.en, e.it, s, out)) return out;
-    }
+    if (LocalizeTemplate(s, out)) return out;
     for (const auto& e : kSystemStringsIt) {
         if (strstr(e.en, "%") || strlen(e.en) < 4) continue;
         for (size_t at = s.find(e.en); at != std::string::npos; at = s.find(e.en, at + strlen(e.it))) {
@@ -314,6 +322,10 @@ void PetDisplay::SetChatMessage(const char* role, const char* content) {
     if (empty) return;
     // Keep bubbles short enough for the 200x200 screen.
     std::string text(content);
+    // XiaoZhi's startup wake word hint comes as an "assistant" message. Only
+    // whole-message templates are translated, never the AI's own words.
+    std::string translated;
+    if (strcmp(role, "assistant") == 0 && LocalizeTemplate(text, translated)) text = translated;
     if (text.size() > 90) {
         size_t cut = 87;
         while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) cut--;  // UTF-8
