@@ -118,11 +118,18 @@ jobs:
             CACCAGOTCHI_PROJECT_VER="$2" python scripts/build.py --language "$LANGUAGE" \
               --name "$1" caccagotchi/qemu-epaper-1.54
           }
+          # Temporary: find out why identical builds miss the compiler cache
+          export CCACHE_DEBUG=1
+          probe() { f=$(find build -path '*esp_log*' -name '*.ccache-input-text' | sort | head -1); echo "probe: $f"; cp "$f" "../emu/ccdbg-$1.txt" || true; }
           build caccagotchi-qemu 2.6.0
           cp build/merged-binary.bin ../emu/base-merged.bin
+          probe 1
           ccache -s | grep -E "Hits|Misses" || true
           build caccagotchi-qemu 2.6.1
+          probe 2
           ccache -s | grep -E "Hits|Misses" || true
+          echo "::group::ccache input diff (build 1 vs 2)"; diff ../emu/ccdbg-1.txt ../emu/ccdbg-2.txt | head -80 || true; echo "::endgroup::"
+          unset CCACHE_DEBUG
           cp build/xiaozhi.bin ../emu/good-app.bin
           # Same configuration; 2.7.0 is CONFIG_CACCAGOTCHI_QEMU_CRASH_VERSION, so
           # that build aborts at boot. All three share the compiler cache.
