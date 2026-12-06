@@ -21,6 +21,9 @@ env:
   IDF_CCACHE_ENABLE: 1
   CCACHE_MAXSIZE: 3G
   CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+  # The compiler ccache sees is regenerated in every fresh build directory, so
+  # its mtime changes and every lookup missed. Hash its contents instead.
+  CCACHE_COMPILERCHECK: content
 
 jobs:
   board:
