@@ -34,7 +34,7 @@
 <script type="module">
 import { ESPLoader, Transport } from "./vendor/esptool-js-0.7.1.js";
 import { serial as usbSerial } from "./vendor/web-serial-polyfill-1.0.15.js";
-import { readFlashChunked, saveFile, disableWatchdogs, PAGE_VERSION, tuning, linkTest } from "./flashread.js?v=5";
+import { readFlashChunked, saveFile, disableWatchdogs, PAGE_VERSION, tuning, linkTest } from "./flashread.js?v=6";
 document.getElementById("pagever").textContent = `Page version ${PAGE_VERSION}`;
 
 const logEl = document.getElementById("log");
@@ -60,7 +60,7 @@ async function connect(viaUsb) {
     loader = new ESPLoader({ transport, baudrate: 115200, romBaudrate: 115200, terminal });
     const chip = await loader.main("no_reset");
     if (/ESP32-S3/.test(chip)) {
-      try { await disableWatchdogs(loader); log("Watchdog off for the transfer."); }
+      try { await disableWatchdogs(loader, log); log("Watchdogs off for the transfer."); }
       catch (e) { log(`Could not turn off the watchdog: ${e?.message ?? e}`); }
     }
     log(`\nChip: ${chip}`);

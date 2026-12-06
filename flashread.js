@@ -10,7 +10,7 @@
 // few packets in flight, each piece checked against the MD5 the stub sends.
 // A piece that fails is retried after re-syncing with the stub.
 
-export const PAGE_VERSION = "web-5 (2026-12-06)";
+export const PAGE_VERSION = "web-6 (2026-12-06)";
 
 const READ_FLASH = 0xd2;
 
@@ -19,16 +19,37 @@ const READ_FLASH = 0xd2;
 // a long transfer. esptool (Python) turns it off after connecting; esptool-js
 // 0.7.1 does not for the S3, so we do it here. Values from esptool esp32s3.py.
 const RTC = 0x60008000;
-export async function disableWatchdogs(loader) {
-  const WDTCONFIG0 = RTC + 0x98, WDTWPROTECT = RTC + 0xb0, WDT_WKEY = 0x50d83aa1;
-  const SWD_CONF = RTC + 0xb4, SWD_WPROTECT = RTC + 0xb8, SWD_WKEY = 0x8f1d312a, SWD_AUTO_FEED = 0x80000000;
-  await loader.writeReg(WDTWPROTECT, WDT_WKEY);
-  await loader.writeReg(WDTCONFIG0, 0);
-  await loader.writeReg(WDTWPROTECT, 0);
-  await loader.writeReg(SWD_WPROTECT, SWD_WKEY);
-  await loader.writeReg(SWD_CONF, ((await loader.readReg(SWD_CONF)) | SWD_AUTO_FEED) >>> 0);
-  await loader.writeReg(SWD_WPROTECT, 0);
+const WKEY = 0x50d83aa1;
+const WDT = {
+  rtc: { conf: RTC + 0x98, prot: RTC + 0xb0 },
+  timg0: { conf: 0x6001f000 + 0x48, prot: 0x6001f000 + 0x64 },
+  timg1: { conf: 0x60020000 + 0x48, prot: 0x60020000 + 0x64 },
+};
+const SWD_CONF = RTC + 0xb4, SWD_PROT = RTC + 0xb8, SWD_WKEY = 0x8f1d312a, SWD_AUTO_FEED = 0x80000000;
+const hex = (v) => "0x" + (v >>> 0).toString(16);
+
+export async function watchdogState(loader) {
+  const out = [];
+  for (const [name, r] of Object.entries(WDT)) out.push(`${name} ${hex(await loader.readReg(r.conf))}`);
+  out.push(`swd ${hex(await loader.readReg(SWD_CONF))}`);
+  return out.join(", ");
 }
+
+// Turns off the RTC watchdog and both timer-group watchdogs, and sets the
+// super watchdog to feed itself. Logs the registers before and after.
+export async function disableWatchdogs(loader, log = () => {}) {
+  log(`  watchdogs before: ${await watchdogState(loader)}`);
+  for (const r of Object.values(WDT)) {
+    await loader.writeReg(r.prot, WKEY);
+    await loader.writeReg(r.conf, 0);
+    await loader.writeReg(r.prot, 0);
+  }
+  await loader.writeReg(SWD_PROT, SWD_WKEY);
+  await loader.writeReg(SWD_CONF, ((await loader.readReg(SWD_CONF)) | SWD_AUTO_FEED) >>> 0);
+  await loader.writeReg(SWD_PROT, 0);
+  log(`  watchdogs after:  ${await watchdogState(loader)}`);
+}
+
 const REGION = 64 * 1024;
 // Tunable from the page URL for experiments, e.g. usb-test.html?pkt=256&inflight=1&chunk=4096&pace=20
 export const tuning = { chunk: 16 * 1024, packet: 1024, inflight: 2, paceMs: 0 };
@@ -136,13 +157,14 @@ export async function readFlashChunked(loader, size, { onProgress = () => {}, lo
 // resets after some time from a link that dies after some amount of data.
 export async function linkTest(loader, seconds, log) {
   const t0 = Date.now();
-  let n = 0, lastLog = t0;
+  let n = 0, nextLog = t0 + 1000;
   while (Date.now() - t0 < seconds * 1000) {
-    await loader.flashMd5sum(n * 4096 % 0x100000, 4096);
+    await loader.readReg(RTC + 0x98);
     n++;
-    if (Date.now() - lastLog > 5000) { lastLog = Date.now(); log(`  ${Math.round((lastLog - t0) / 1000)} s: ${n} checksums OK`); }
+    await new Promise((r) => setTimeout(r, 50));
+    if (Date.now() >= nextLog) { nextLog += 1000; log(`  ${Math.round((Date.now() - t0) / 1000)} s: ${n} replies`); }
   }
-  log(`  link test passed: ${n} checksums in ${seconds} s`);
+  log(`  link test passed: ${n} replies in ${seconds} s`);
 }
 
 // Saves bytes as a file in the browser's downloads (Android: the Downloads folder).
