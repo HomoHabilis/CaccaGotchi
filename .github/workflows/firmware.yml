@@ -19,8 +19,6 @@ env:
   # Compiler cache, kept between runs with actions/cache, so a commit only
   # recompiles the files it changed.
   IDF_CCACHE_ENABLE: 1
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CCACHE_BASEDIR: ${{ github.workspace }}
   CCACHE_MAXSIZE: 3G
   CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
 
@@ -46,7 +44,12 @@ jobs:
           restore-keys: ccache-board-${{ matrix.variant }}-
       - name: Make sure ccache is installed
         shell: bash
-        run: command -v ccache || (apt-get update -q && apt-get install -y -q ccache)
+        run: |
+          command -v ccache || (apt-get update -q && apt-get install -y -q ccache)
+          # Paths as seen inside the container (github.workspace is the host path)
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          ccache -z || true
       - name: Build esp32-s3-epaper-1.54-${{ matrix.variant }}
         working-directory: firmware
         shell: bash
@@ -98,7 +101,12 @@ jobs:
           restore-keys: ccache-emulator-
       - name: Make sure ccache is installed
         shell: bash
-        run: command -v ccache || (apt-get update -q && apt-get install -y -q ccache)
+        run: |
+          command -v ccache || (apt-get update -q && apt-get install -y -q ccache)
+          # Paths as seen inside the container (github.workspace is the host path)
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          ccache -z || true
       - name: Build emulator firmware (base, newer, crashing)
         working-directory: firmware
         shell: bash
@@ -112,7 +120,9 @@ jobs:
           }
           build caccagotchi-qemu 2.6.0
           cp build/merged-binary.bin ../emu/base-merged.bin
+          ccache -s | grep -E "Hits|Misses" || true
           build caccagotchi-qemu 2.6.1
+          ccache -s | grep -E "Hits|Misses" || true
           cp build/xiaozhi.bin ../emu/good-app.bin
           # Same configuration; 2.7.0 is CONFIG_CACCAGOTCHI_QEMU_CRASH_VERSION, so
           # that build aborts at boot. All three share the compiler cache.
