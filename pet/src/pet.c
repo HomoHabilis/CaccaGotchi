@@ -1,0 +1,438 @@
+/* CaccaGotchi pet core. See pet.h. */
+#include "pet.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* ---- tuning (per hour unless noted) ---- */
+#define HATCH_SECS        120     /* egg -> baby */
+#define KID_DAYS          1
+#define ADULT_DAYS        3
+#define STEP_SECS         60      /* simulation granularity */
+#define MAX_CATCHUP_SECS  (14 * 86400)
+
+#define FULLNESS_DECAY    6.0f
+#define FULLNESS_DECAY_BABY 8.0f
+#define HYDRATION_DECAY   8.0f
+#define FIBER_DECAY       5.0f
+#define JUNK_DECAY        6.0f
+#define HAPPY_DECAY       3.0f
+#define HAPPY_DECAY_POOP  3.0f    /* per floor poop */
+#define DIGEST_RATE       14.0f   /* gut -> bowel */
+#define SLEEP_FACTOR      0.35f
+#define HEAL_RATE         3.0f
+
+#define BOWEL_URGENT      60.0f
+#define BOWEL_ACCIDENT    100.0f
+#define BOWEL_MIN_POTTY   25.0f
+#define SICK_BELOW        35.0f
+
+enum { WARN_POTTY = 1, WARN_HUNGRY = 2, WARN_THIRSTY = 4 };
+
+static float clampf(float v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
+
+static uint32_t rnd(pet_t *p)
+{
+    /* xorshift32 */
+    uint32_t x = p->rng ? p->rng : 0x9E3779B9u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    p->rng = x;
+    return x;
+}
+
+static void push_event(pet_t *p, pet_event_t e)
+{
+    if (p->ev_count >= PET_EVENT_QUEUE) return;
+    p->events[(p->ev_head + p->ev_count) % PET_EVENT_QUEUE] = (uint8_t)e;
+    p->ev_count++;
+}
+
+pet_event_t pet_next_event(pet_t *p)
+{
+    if (!p->ev_count) return PET_EV_NONE;
+    pet_event_t e = (pet_event_t)p->events[p->ev_head];
+    p->ev_head = (p->ev_head + 1) % PET_EVENT_QUEUE;
+    p->ev_count--;
+    return e;
+}
+
+static void log_poop(pet_t *p, int64_t t, int bristol, pet_poop_where_t where)
+{
+    pet_poop_t *e = &p->log[p->log_head];
+    e->time = t;
+    e->bristol = (uint8_t)bristol;
+    e->where = (uint8_t)where;
+    p->log_head = (p->log_head + 1) % PET_LOG_LEN;
+    if (p->log_count < PET_LOG_LEN) p->log_count++;
+}
+
+const pet_poop_t *pet_log_get(const pet_t *p, int i)
+{
+    if (i < 0 || i >= p->log_count) return NULL;
+    return &p->log[(p->log_head + PET_LOG_LEN - 1 - i) % PET_LOG_LEN];
+}
+
+void pet_init(pet_t *p, const char *name, int64_t now, uint32_t seed)
+{
+    memset(p, 0, sizeof(*p));
+    p->magic = PET_SAVE_MAGIC;
+    p->version = PET_SAVE_VERSION;
+    p->size = (uint16_t)sizeof(pet_t);
+    strncpy(p->name, name ? name : "Cacca", PET_NAME_LEN - 1);
+    p->born = now;
+    p->last_update = now;
+    p->stage = PET_STAGE_EGG;
+    p->fullness = 60;
+    p->hydration = 60;
+    p->fiber = 50;
+    p->happiness = 70;
+    p->health = 100;
+    p->rng = seed ? seed : 0x1234567u;
+}
+
+bool pet_load(pet_t *p, const void *data, size_t len)
+{
+    if (len != sizeof(pet_t)) return false;
+    const pet_t *s = (const pet_t *)data;
+    if (s->magic != PET_SAVE_MAGIC || s->version != PET_SAVE_VERSION || s->size != sizeof(pet_t))
+        return false;
+    memcpy(p, data, len);
+    p->ev_head = p->ev_count = 0;
+    return true;
+}
+
+static int local_hour(const pet_t *p, int64_t t)
+{
+    int64_t s = t + (int64_t)p->utc_offset_min * 60;
+    s %= 86400;
+    if (s < 0) s += 86400;
+    return (int)(s / 3600);
+}
+
+static bool bedtime(const pet_t *p, int64_t t)
+{
+    int h = local_hour(p, t);
+    int sleep_at = p->stage == PET_STAGE_BABY ? 20 : 22;
+    int wake_at = p->stage == PET_STAGE_BABY ? 8 : 7;
+    return h >= sleep_at || h < wake_at;
+}
+
+static int bristol_for(pet_t *p)
+{
+    if (p->sick) return 6 + (int)(rnd(p) % 2);
+    int b = 4;
+    if (p->hydration < 25) b -= 2;
+    else if (p->hydration < 45) b -= 1;
+    if (p->fiber < 20) b -= 1;
+    else if (p->fiber > 90) b += 1;
+    if (p->junk > 60) b += 2;
+    else if (p->junk > 35) b += 1;
+    /* a little luck either way, but never off a perfect diet */
+    if (b != 4) {
+        uint32_t r = rnd(p) % 5;
+        if (r == 0) b--;
+        else if (r == 1) b++;
+    }
+    return b < 1 ? 1 : (b > 7 ? 7 : b);
+}
+
+static void warn_once(pet_t *p, bool cond, uint8_t bit, pet_event_t e)
+{
+    if (cond && !(p->warned & bit)) {
+        p->warned |= bit;
+        push_event(p, e);
+    } else if (!cond) {
+        p->warned &= (uint8_t)~bit;
+    }
+}
+
+static void step(pet_t *p, int64_t t, float dt_s)
+{
+    if (p->stage == PET_STAGE_GONE) return;
+    if (p->stage == PET_STAGE_EGG) {
+        if (t - p->born >= HATCH_SECS) {
+            p->stage = PET_STAGE_BABY;
+            p->hatched = t;
+            push_event(p, PET_EV_HATCHED);
+        }
+        return;
+    }
+
+    float h = dt_s / 3600.0f;
+
+    bool sleep = bedtime(p, t);
+    if (sleep != (bool)p->asleep) {
+        p->asleep = sleep;
+        push_event(p, sleep ? PET_EV_FELL_ASLEEP : PET_EV_WOKE_UP);
+    }
+    float m = p->asleep ? SLEEP_FACTOR : 1.0f;
+
+    p->fullness -= (p->stage == PET_STAGE_BABY ? FULLNESS_DECAY_BABY : FULLNESS_DECAY) * h * m;
+    p->hydration -= HYDRATION_DECAY * h * m;
+    p->fiber -= FIBER_DECAY * h;
+    p->junk -= JUNK_DECAY * h;
+    p->happiness -= (HAPPY_DECAY * m + HAPPY_DECAY_POOP * p->floor_poops) * h;
+
+    float d = DIGEST_RATE * h;
+    if (d > p->gut) d = p->gut;
+    p->gut -= d;
+    p->bowel += d;
+
+    if (p->bowel >= BOWEL_ACCIDENT) {
+        int b = bristol_for(p);
+        if (p->floor_poops < PET_MAX_FLOOR) p->floor_poops++;
+        p->accidents++;
+        p->bowel = 0;
+        p->happiness -= 10;
+        log_poop(p, t, b, PET_POOP_FLOOR);
+        push_event(p, PET_EV_ACCIDENT);
+    }
+    warn_once(p, p->bowel >= BOWEL_URGENT, WARN_POTTY, PET_EV_NEEDS_POTTY);
+    warn_once(p, p->fullness < 20, WARN_HUNGRY, PET_EV_HUNGRY);
+    warn_once(p, p->hydration < 20, WARN_THIRSTY, PET_EV_THIRSTY);
+
+    /* health lost per hour; full neglect takes about a day to get sick and
+     * another to go down the drain, so a day at work is survivable */
+    float bad = 0;
+    if (p->fullness < 10) bad += 1.5f;
+    if (p->hydration < 10) bad += 2.0f;
+    bad += 0.75f * p->floor_poops;
+    if (p->junk > 70) bad += 0.5f;
+    if (p->sick) bad += 1.0f;
+    if (p->bowel >= BOWEL_URGENT && p->hydration < 25) bad += 0.5f; /* constipated */
+    if (bad == 0) p->health += HEAL_RATE * h;
+    else p->health -= bad * h * (p->asleep ? 0.5f : 1.0f);
+
+    p->fullness = clampf(p->fullness);
+    p->hydration = clampf(p->hydration);
+    p->fiber = clampf(p->fiber);
+    p->junk = clampf(p->junk);
+    p->happiness = clampf(p->happiness);
+    p->health = clampf(p->health);
+
+    if (!p->sick && p->health < SICK_BELOW) {
+        p->sick = 1;
+        push_event(p, PET_EV_SICK);
+    }
+    if (p->health <= 0) {
+        p->stage = PET_STAGE_GONE;
+        push_event(p, PET_EV_GONE);
+        return;
+    }
+
+    uint32_t days = (uint32_t)((t - p->hatched) / 86400);
+    pet_stage_t want = days >= ADULT_DAYS ? PET_STAGE_ADULT : (days >= KID_DAYS ? PET_STAGE_KID : PET_STAGE_BABY);
+    if (want != p->stage) {
+        p->stage = (uint8_t)want;
+        push_event(p, PET_EV_GREW);
+    }
+}
+
+void pet_update(pet_t *p, int64_t now)
+{
+    if (now <= p->last_update) return;
+    int64_t t = p->last_update;
+    if (now - t > MAX_CATCHUP_SECS) t = now - MAX_CATCHUP_SECS;
+    while (t < now) {
+        int64_t dt = now - t;
+        if (dt > STEP_SECS) dt = STEP_SECS;
+        t += dt;
+        step(p, t, (float)dt);
+    }
+    p->last_update = now;
+}
+
+pet_mood_t pet_mood(const pet_t *p)
+{
+    if (p->asleep) return PET_MOOD_SLEEPING;
+    if (p->sick) return PET_MOOD_SICK;
+    if (p->bowel >= BOWEL_URGENT) return PET_MOOD_URGENT;
+    if (p->hydration < 20) return PET_MOOD_THIRSTY;
+    if (p->fullness < 20) return PET_MOOD_HUNGRY;
+    if (p->happiness < 30 || p->floor_poops) return PET_MOOD_SAD;
+    if (p->happiness >= 70 && p->health >= 70) return PET_MOOD_HAPPY;
+    return PET_MOOD_OK;
+}
+
+uint32_t pet_age_days(const pet_t *p, int64_t now)
+{
+    if (!p->hatched || now < p->hatched) return 0;
+    return (uint32_t)((now - p->hatched) / 86400);
+}
+
+const char *pet_stage_name(pet_stage_t s)
+{
+    static const char *n[] = {"egg", "baby", "kid", "adult", "gone"};
+    return s <= PET_STAGE_GONE ? n[s] : "?";
+}
+
+const char *pet_food_name(pet_food_t f)
+{
+    static const char *n[] = {"Meal", "Veggies", "Snack"};
+    return f < PET_FOOD_COUNT ? n[f] : "?";
+}
+
+const char *pet_bristol_name(int type)
+{
+    static const char *n[] = {"?",
+        "Rabbit pellets", "Lumpy log", "Cracked log", "Smooth snake",
+        "Soft blobs", "Mushy", "Pure liquid"};
+    return type >= 1 && type <= 7 ? n[type] : n[0];
+}
+
+static const pet_action_info_t ACTIONS[PET_ACT_COUNT] = {
+    [PET_ACT_FEED] = {"feed", "Feed",
+        "Feed the pet. food: 0 = meal (filling), 1 = veggies (fiber), 2 = snack (fun, junk).",
+        "food", 0, PET_FOOD_COUNT - 1},
+    [PET_ACT_DRINK] = {"drink", "Drink", "Give the pet a glass of water.", NULL, 0, 0},
+    [PET_ACT_POTTY] = {"potty", "Potty",
+        "Take the pet to the toilet. Works when it needs to go; reports the Bristol type.", NULL, 0, 0},
+    [PET_ACT_FLUSH] = {"flush", "Clean", "Clean up poops left on the floor.", NULL, 0, 0},
+    [PET_ACT_PLAY] = {"play", "Play", "Play with the pet. won: rounds won out of 5.", "won", 0, 5},
+    [PET_ACT_MEDICINE] = {"medicine", "Medicine", "Give medicine. Only helps when the pet is sick.", NULL, 0, 0},
+    [PET_ACT_LOG_POOP] = {"log_poop", "Log mine",
+        "Log the owner's own poop on the Bristol stool scale (1 = hard lumps ... 4 = ideal ... 7 = liquid).",
+        "bristol", 1, 7},
+};
+
+const pet_action_info_t *pet_action_info(pet_action_t a)
+{
+    return a < PET_ACT_COUNT ? &ACTIONS[a] : NULL;
+}
+
+static pet_result_t res(pet_status_t s, const char *msg)
+{
+    pet_result_t r = {s, 0, false, msg};
+    return r;
+}
+
+pet_result_t pet_do(pet_t *p, pet_action_t a, int arg, int64_t now)
+{
+    const pet_action_info_t *info = pet_action_info(a);
+    if (!info) return res(PET_INVALID, "Unknown action.");
+    if (info->arg_name && (arg < info->arg_min || arg > info->arg_max))
+        return res(PET_INVALID, "Bad argument.");
+
+    pet_update(p, now);
+
+    if (a == PET_ACT_LOG_POOP) {
+        /* the human can always log, even with no pet */
+        log_poop(p, now, arg, PET_POOP_OWNER);
+        p->owner_logs++;
+        p->happiness = clampf(p->happiness + 5);
+        if (arg <= 2) return res(PET_OK, "Hard work! Drink water, eat fiber.");
+        if (arg <= 4) {
+            p->happiness = clampf(p->happiness + 10);
+            return res(PET_OK, "Textbook! I'm so proud of you.");
+        }
+        if (arg == 5) return res(PET_OK, "A bit soft. More fiber!");
+        return res(PET_OK, "Uh oh. Hydrate! Doctor if it lasts.");
+    }
+
+    if (p->stage == PET_STAGE_EGG) return res(PET_INVALID, "I'm still an egg!");
+    if (p->stage == PET_STAGE_GONE) return res(PET_INVALID, "Gone down the drain...");
+
+    pet_result_t r = res(PET_OK, "");
+    switch (a) {
+    case PET_ACT_FEED:
+        if (p->fullness >= 95 && arg != PET_FOOD_SNACK) return res(PET_REFUSED, "I'm stuffed!");
+        if (arg == PET_FOOD_MEAL) {
+            p->fullness += 30; p->gut += 30; p->fiber += 8; p->happiness += 3;
+            r.msg = "Yum! Pasta!";
+        } else if (arg == PET_FOOD_VEGGIES) {
+            p->fullness += 15; p->gut += 20; p->fiber += 35; p->happiness -= 4;
+            r.msg = "Ew, broccoli... fine.";
+        } else {
+            p->fullness += 10; p->gut += 10; p->junk += 25; p->happiness += 12;
+            r.msg = "Chips! Crunch crunch!";
+        }
+        if (p->fullness > 100) { p->junk += 10; r.msg = "BURP. Too much!"; }
+        break;
+    case PET_ACT_DRINK:
+        if (p->hydration >= 95) return res(PET_REFUSED, "Not thirsty.");
+        p->hydration += 30;
+        r.msg = "Glug glug glug!";
+        break;
+    case PET_ACT_POTTY:
+        if (p->bowel < BOWEL_MIN_POTTY) {
+            p->happiness -= 2;
+            r = res(PET_REFUSED, "Nothing comes out...");
+            break;
+        }
+        r.bristol = bristol_for(p);
+        log_poop(p, now, r.bristol, PET_POOP_TOILET);
+        p->toilet_poops++;
+        p->bowel = 0;
+        p->happiness += 8;
+        if (r.bristol == 4) {
+            r.golden = true;
+            p->golden_poops++;
+            p->happiness += 5;
+            r.msg = "GOLDEN POOP! Perfect!";
+        } else if (r.bristol <= 2) {
+            r.msg = "Ngh... so hard! Water?";
+        } else if (r.bristol == 3) {
+            r.msg = "Pretty good one!";
+        } else if (r.bristol == 5) {
+            r.msg = "Bit soft. Veggies?";
+        } else {
+            r.msg = "Splash! Too much junk?";
+        }
+        break;
+    case PET_ACT_FLUSH:
+        if (!p->floor_poops) return res(PET_REFUSED, "Already spotless!");
+        p->floor_poops = 0;
+        p->happiness += 5;
+        r.msg = "Sparkling clean!";
+        break;
+    case PET_ACT_PLAY:
+        if (p->asleep) return res(PET_REFUSED, "Zzz... let me sleep.");
+        p->happiness += 4 + 4 * arg;
+        p->fullness -= 5;
+        p->hydration -= 5;
+        p->bowel += 8; /* jiggles things along */
+        r.msg = arg >= 3 ? "I win! Again, again!" : "You're too good!";
+        break;
+    case PET_ACT_MEDICINE:
+        if (!p->sick) {
+            p->happiness -= 3;
+            return res(PET_REFUSED, "I'm not sick!");
+        }
+        p->sick = 0;
+        p->health += 30;
+        p->happiness -= 8;
+        r.msg = "Bleh! Feeling better.";
+        break;
+    default:
+        return res(PET_INVALID, "Unknown action.");
+    }
+    p->fullness = clampf(p->fullness);
+    p->hydration = clampf(p->hydration);
+    p->fiber = clampf(p->fiber);
+    p->junk = clampf(p->junk);
+    p->happiness = clampf(p->happiness);
+    p->health = clampf(p->health);
+    if (p->gut > 100) p->gut = 100;
+    return r;
+}
+
+int pet_status_json(const pet_t *p, int64_t now, char *buf, size_t len)
+{
+    static const char *moods[] = {"happy", "ok", "sad", "hungry", "thirsty", "needs_potty", "sick", "sleeping"};
+    const pet_poop_t *last = NULL;
+    for (int i = 0; i < p->log_count; i++) {
+        const pet_poop_t *e = pet_log_get(p, i);
+        if (e->where != PET_POOP_OWNER) { last = e; break; }
+    }
+    return snprintf(buf, len,
+        "{\"name\":\"%s\",\"stage\":\"%s\",\"age_days\":%u,\"mood\":\"%s\",\"asleep\":%s,\"sick\":%s,"
+        "\"fullness\":%d,\"hydration\":%d,\"fiber\":%d,\"happiness\":%d,\"health\":%d,"
+        "\"needs_potty\":%s,\"floor_poops\":%d,\"golden_poops\":%u,\"last_bristol\":%d}",
+        p->name, pet_stage_name((pet_stage_t)p->stage), (unsigned)pet_age_days(p, now),
+        moods[pet_mood(p)], p->asleep ? "true" : "false", p->sick ? "true" : "false",
+        (int)p->fullness, (int)p->hydration, (int)p->fiber, (int)p->happiness, (int)p->health,
+        p->bowel >= BOWEL_URGENT ? "true" : "false", p->floor_poops, (unsigned)p->golden_poops,
+        last ? last->bristol : 0);
+}

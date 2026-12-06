@@ -1,0 +1,289 @@
+/*
+ * CaccaGotchi simulator host.
+ *
+ * Web (Emscripten): runs the pet UI in the browser. JavaScript draws the
+ * 200x200 1-bit framebuffer on a canvas and calls the exported sim_* functions
+ * for the BOOT/PWR buttons and the developer controls (time speed, skip).
+ *
+ * Native: a headless smoke test. `caccagotchi out.pbm "b p b P ..."` presses
+ * buttons (b/p = BOOT/PWR click, B/P = long, w = wait 1 s, h = skip 1 h) and
+ * writes the final screen as a PBM image.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "lvgl.h"
+#include "pet_ui.h"
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include <emscripten/html5.h>
+#else
+#define EMSCRIPTEN_KEEPALIVE
+#endif
+
+#define W 200
+#define H 200
+
+static uint16_t draw_buf[W * H];
+static uint8_t mono[W * H]; /* 1 = black, read by JavaScript */
+static int frame_dirty;
+
+static double real_ms(void);
+static double epoch_ms(void);
+
+/* virtual clock: wall clock + offset, advancing `speed` times faster */
+static double v_epoch_ms, last_real_ms, speed = 1.0;
+
+static void clock_advance(void)
+{
+    double r = real_ms();
+    v_epoch_ms += (r - last_real_ms) * speed;
+    last_real_ms = r;
+}
+
+static int64_t plat_now(void)
+{
+    clock_advance();
+    return (int64_t)(v_epoch_ms / 1000.0);
+}
+
+static uint32_t plat_random(void) { return (uint32_t)rand() * 2654435761u ^ (uint32_t)real_ms(); }
+
+static uint32_t tick_cb(void) { return (uint32_t)real_ms(); }
+
+static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
+{
+    const uint16_t *src = (const uint16_t *)px_map;
+    for (int y = area->y1; y <= area->y2; y++)
+        for (int x = area->x1; x <= area->x2; x++)
+            /* same rule as the board's driver (custom_lcd_display.cc) */
+            mono[y * W + x] = (*src++ < 0x7fff) ? 1 : 0;
+    frame_dirty = 1;
+    lv_display_flush_ready(disp);
+}
+
+#ifdef __EMSCRIPTEN__
+
+static double real_ms(void) { return emscripten_get_now(); }
+static double epoch_ms(void) { return emscripten_date_now(); }
+
+EM_JS(int, js_utc_offset, (void), { return -new Date().getTimezoneOffset(); });
+
+EM_JS(int, js_load, (void *buf, int len), {
+    const s = localStorage.getItem("caccagotchi.pet");
+    if (!s) return 0;
+    const bin = atob(s);
+    if (bin.length !== len) return 0;
+    for (let i = 0; i < len; i++) HEAPU8[buf + i] = bin.charCodeAt(i);
+    return len;
+});
+
+EM_JS(void, js_save, (const void *buf, int len), {
+    let bin = "";
+    for (let i = 0; i < len; i++) bin += String.fromCharCode(HEAPU8[buf + i]);
+    localStorage.setItem("caccagotchi.pet", btoa(bin));
+    if (Module.onSave) Module.onSave();
+});
+
+EM_JS(void, js_beep, (int kind), { if (Module.onBeep) Module.onBeep(kind); });
+
+EM_JS(double, js_time_offset, (void), {
+    return parseFloat(localStorage.getItem("caccagotchi.timeOffset") || "0");
+});
+
+EM_JS(void, js_store_time_offset, (double off), {
+    localStorage.setItem("caccagotchi.timeOffset", String(off));
+});
+
+static int plat_utc_offset(void) { return js_utc_offset(); }
+static size_t plat_load(void *buf, size_t len) { return (size_t)js_load(buf, (int)len); }
+static void plat_save(const void *buf, size_t len)
+{
+    js_save(buf, (int)len);
+    js_store_time_offset(v_epoch_ms - epoch_ms());
+}
+static void plat_beep(pet_beep_t k) { js_beep((int)k); }
+
+#else
+
+static double fake_ms; /* advanced by the script */
+static double real_ms(void) { return fake_ms; }
+static double epoch_ms(void) { return 1764979200000.0; /* 2025-12-06 00:00 UTC */ }
+static int plat_utc_offset(void) { return 60; }
+static size_t plat_load(void *buf, size_t len) { (void)buf; (void)len; return 0; }
+static void plat_save(const void *buf, size_t len) { (void)buf; (void)len; }
+static void plat_beep(pet_beep_t k) { (void)k; }
+
+#endif
+
+/* ---- exported to JavaScript ---- */
+
+EMSCRIPTEN_KEEPALIVE uint8_t *sim_framebuffer(void) { return mono; }
+
+EMSCRIPTEN_KEEPALIVE int sim_take_dirty(void)
+{
+    int d = frame_dirty;
+    frame_dirty = 0;
+    return d;
+}
+
+EMSCRIPTEN_KEEPALIVE void sim_button(int pwr, int long_press)
+{
+    pet_ui_button(pwr ? PET_BTN_PWR : PET_BTN_BOOT, long_press ? PET_PRESS_LONG : PET_PRESS_CLICK);
+}
+
+EMSCRIPTEN_KEEPALIVE void sim_set_speed(double s)
+{
+    clock_advance();
+    speed = s;
+}
+
+EMSCRIPTEN_KEEPALIVE double sim_get_speed(void) { return speed; }
+
+EMSCRIPTEN_KEEPALIVE void sim_skip(int seconds)
+{
+    clock_advance();
+    v_epoch_ms += seconds * 1000.0;
+}
+
+/* virtual time as unix seconds, for the dev panel clock */
+EMSCRIPTEN_KEEPALIVE double sim_time(void) { return (double)plat_now(); }
+
+EMSCRIPTEN_KEEPALIVE void sim_new_egg(void)
+{
+    clock_advance();
+    pet_ui_new_egg();
+}
+
+EMSCRIPTEN_KEEPALIVE void sim_reset_clock(void)
+{
+    last_real_ms = real_ms();
+    v_epoch_ms = epoch_ms();
+    speed = 1.0;
+    pet_ui_save();
+}
+
+/* Run an action the way an MCP tool would. Returns the status. */
+EMSCRIPTEN_KEEPALIVE int sim_do(int action, int arg)
+{
+    pet_result_t r = pet_ui_do((pet_action_t)action, arg);
+    return (int)r.status;
+}
+
+EMSCRIPTEN_KEEPALIVE const char *sim_status_json(void)
+{
+    static char buf[512];
+    pet_status_json(pet_ui_pet(), plat_now(), buf, sizeof buf);
+    return buf;
+}
+
+/* Cheat for testing: set a stat (0 fullness, 1 hydration, 2 fiber, 3 junk,
+ * 4 happiness, 5 health, 6 bowel, 7 floor poops, 8 sick). */
+EMSCRIPTEN_KEEPALIVE void sim_set_stat(int which, double v)
+{
+    pet_t *p = pet_ui_pet();
+    float f = (float)v;
+    switch (which) {
+    case 0: p->fullness = f; break;
+    case 1: p->hydration = f; break;
+    case 2: p->fiber = f; break;
+    case 3: p->junk = f; break;
+    case 4: p->happiness = f; break;
+    case 5: p->health = f; break;
+    case 6: p->bowel = f; break;
+    case 7: p->floor_poops = (uint8_t)v; break;
+    case 8: p->sick = (uint8_t)v; break;
+    default: break;
+    }
+}
+
+static void loop(void)
+{
+    lv_timer_handler();
+    pet_ui_tick((uint32_t)real_ms());
+}
+
+static void setup(void)
+{
+    lv_init();
+    lv_tick_set_cb(tick_cb);
+    lv_display_t *disp = lv_display_create(W, H);
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_flush_cb(disp, flush_cb);
+    lv_display_set_buffers(disp, draw_buf, NULL, sizeof(draw_buf), LV_DISPLAY_RENDER_MODE_FULL);
+
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_set_style_bg_color(scr, lv_color_white(), 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+
+    last_real_ms = real_ms();
+    v_epoch_ms = epoch_ms();
+#ifdef __EMSCRIPTEN__
+    v_epoch_ms += js_time_offset();
+#endif
+    srand((unsigned)epoch_ms());
+
+    static const pet_platform_t pf = {
+        .now = plat_now,
+        .utc_offset_min = plat_utc_offset,
+        .load = plat_load,
+        .save = plat_save,
+        .beep = plat_beep,
+        .random = plat_random,
+        .idle_frame_ms = 1000,
+    };
+    pet_ui_create(scr, &pf);
+}
+
+#ifdef __EMSCRIPTEN__
+
+int main(void)
+{
+    setup();
+    emscripten_set_main_loop(loop, 0, 0);
+    return 0;
+}
+
+#else
+
+int main(int argc, char **argv)
+{
+    setup();
+    const char *script = argc > 2 ? argv[2] : "";
+    for (const char *c = script; *c; c++) {
+        switch (*c) {
+        case 'b': sim_button(0, 0); break;
+        case 'p': sim_button(1, 0); break;
+        case 'B': sim_button(0, 1); break;
+        case 'P': sim_button(1, 1); break;
+        case 'h': sim_skip(3600); break;
+        case 'w': break;
+        default: continue;
+        }
+        /* let a simulated second pass so animations advance */
+        for (int i = 0; i < 20; i++) {
+            fake_ms += 50;
+            loop();
+        }
+    }
+    loop();
+    lv_refr_now(NULL);
+    const char *out = argc > 1 ? argv[1] : "screen.pbm";
+    FILE *f = fopen(out, "wb");
+    if (!f) return 1;
+    fprintf(f, "P4\n%d %d\n", W, H);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x += 8) {
+            uint8_t b = 0;
+            for (int i = 0; i < 8; i++) b |= (uint8_t)(mono[y * W + x + i] << (7 - i));
+            fputc(b, f);
+        }
+    fclose(f);
+    printf("%s\n", sim_status_json());
+    return 0;
+}
+
+#endif

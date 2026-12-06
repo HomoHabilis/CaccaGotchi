@@ -1,0 +1,959 @@
+/* CaccaGotchi screens. See pet_ui.h. */
+#include "pet_ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "pet_gfx.h"
+
+#define W 200
+#define H 200
+#define TOP_H 16
+#define SCENE_Y 17
+#define BAR_Y 166
+#define LABEL_Y 154
+#define ANIM_MS 450
+#define BUBBLE_MS 2600
+#define MENU_IDLE_MS 30000
+#define SAVE_EVERY_MS 300000
+
+LV_FONT_DECLARE(lv_font_unscii_8)
+LV_FONT_DECLARE(lv_font_unscii_16)
+#define FONT_S (&lv_font_unscii_8)
+#define FONT_L (&lv_font_unscii_16)
+
+/* ---------------------------------------------------------------- images */
+
+/* in LVGL's image cache header, which lvgl.h does not always expose */
+void lv_image_cache_drop(const void *src);
+
+#define GIMG_BYTES(w, h) (8 + (((w) + 7) / 8) * (h))
+
+typedef struct {
+    lv_image_dsc_t dsc;
+    gfx_t g;
+} gimg_t;
+
+static void gimg_init(gimg_t *gi, uint8_t *mem, int w, int h, bool inverted)
+{
+    int stride = (w + 7) / 8;
+    /* LVGL I1: two lv_color32_t (B, G, R, A) then the rows */
+    uint8_t white[4] = {0xFF, 0xFF, 0xFF, 0xFF}, black[4] = {0, 0, 0, 0xFF};
+    memcpy(mem, inverted ? black : white, 4);
+    memcpy(mem + 4, inverted ? white : black, 4);
+    memset(&gi->dsc, 0, sizeof(gi->dsc));
+    gi->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    gi->dsc.header.cf = LV_COLOR_FORMAT_I1;
+    gi->dsc.header.w = (uint32_t)w;
+    gi->dsc.header.h = (uint32_t)h;
+    gi->dsc.header.stride = (uint32_t)stride;
+    gi->dsc.data_size = (uint32_t)(8 + stride * h);
+    gi->dsc.data = mem;
+    gi->g.w = w;
+    gi->g.h = h;
+    gi->g.stride = stride;
+    gi->g.bits = mem + 8;
+    gfx_clear(&gi->g, GFX_WHITE);
+}
+
+static void gimg_changed(gimg_t *gi, lv_obj_t *img)
+{
+    lv_image_cache_drop(&gi->dsc);
+    if (img) {
+        lv_image_set_src(img, &gi->dsc);
+        lv_obj_invalidate(img);
+    }
+}
+
+static uint8_t scene_mem[GIMG_BYTES(GFX_SCENE_W, GFX_SCENE_H)];
+static uint8_t icon_mem[ICON_COUNT][2][GIMG_BYTES(16, 16)];
+static uint8_t big_mem[GIMG_BYTES(96, 24)];
+static uint8_t item_mem[3][GIMG_BYTES(24, 20)];
+static uint8_t pet_mem[GIMG_BYTES(72, 72)];
+
+static gimg_t scene_img, icon_img[ICON_COUNT][2], big_img, item_img[3], pet_img;
+
+/* ---------------------------------------------------------------- state */
+
+typedef enum {
+    SCR_HOME, SCR_FOOD, SCR_STATS, SCR_LOG, SCR_BRISTOL, SCR_GAME, SCR_ANIM, SCR_RESULT, SCR_GONE,
+} screen_t;
+
+typedef enum {
+    ANIM_NONE, ANIM_EAT, ANIM_DRINK, ANIM_POTTY, ANIM_POTTY_FAIL, ANIM_FLUSH, ANIM_MEDICINE, ANIM_NO, ANIM_CHEER,
+} anim_t;
+
+static const char *const MENU_LABELS[ICON_COUNT] = {
+    "Feed", "Drink", "Potty", "Clean", "Play", "Medicine", "Stats", "Poop log",
+};
+
+static struct {
+    pet_platform_t pf;
+    pet_t pet;
+
+    lv_obj_t *root, *top_left, *top_right, *attn, *scene, *bubble, *bubble_label, *sel_label;
+    lv_obj_t *cells[ICON_COUNT], *icons[ICON_COUNT];
+    lv_obj_t *ov; /* full-screen overlay for menus */
+    lv_obj_t *ov_rows[8];
+    int ov_nrows;
+
+    screen_t screen;
+    int sel;      /* home menu selection */
+    int msel;     /* overlay menu selection */
+    uint32_t now_ms, last_input_ms, next_frame_ms, last_save_ms, bubble_until;
+    int frame;
+    bool dirty;
+
+    /* animation */
+    anim_t anim;
+    int anim_step, anim_steps, anim_arg;
+    uint32_t anim_next;
+    int floor_override; /* poops still shown while sweeping, -1 = none */
+    pet_result_t anim_res;
+
+    /* game */
+    int round, wins, guess, dir;
+    bool reveal;
+    uint32_t game_next;
+
+    /* bristol picker */
+    int bristol;
+} ui;
+
+/* ---------------------------------------------------------------- helpers */
+
+static int64_t now_s(void) { return ui.pf.now ? ui.pf.now() : 0; }
+
+static uint32_t rnd(void) { return ui.pf.random ? ui.pf.random() : (uint32_t)lv_rand(0, 0x7FFFFFFF); }
+
+static void beep(pet_beep_t k)
+{
+    if (ui.pf.beep) ui.pf.beep(k);
+}
+
+static void local_hm(int64_t t, int *h, int *m)
+{
+    int64_t s = t + (int64_t)ui.pet.utc_offset_min * 60;
+    s %= 86400;
+    if (s < 0) s += 86400;
+    *h = (int)(s / 3600);
+    *m = (int)(s / 60 % 60);
+}
+
+static lv_obj_t *mk_label(lv_obj_t *parent, const lv_font_t *font, const char *text)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_black(), 0);
+    lv_label_set_text(l, text);
+    return l;
+}
+
+static lv_obj_t *mk_box(lv_obj_t *parent, int x, int y, int w, int h)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_bg_color(o, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
+
+static void invert_box(lv_obj_t *o, bool inv)
+{
+    lv_obj_set_style_bg_color(o, inv ? lv_color_black() : lv_color_white(), 0);
+    uint32_t n = lv_obj_get_child_count(o);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
+        if (lv_obj_check_type(c, &lv_label_class))
+            lv_obj_set_style_text_color(c, inv ? lv_color_white() : lv_color_black(), 0);
+    }
+}
+
+static void save(void)
+{
+    if (ui.pf.save) ui.pf.save(&ui.pet, sizeof(ui.pet));
+    ui.last_save_ms = ui.now_ms;
+}
+
+/* ---------------------------------------------------------------- bubble */
+
+static void say(const char *text, uint32_t ms)
+{
+    if (!text || !*text) return;
+    lv_label_set_text(ui.bubble_label, text);
+    lv_obj_remove_flag(ui.bubble, LV_OBJ_FLAG_HIDDEN);
+    ui.bubble_until = ui.now_ms + (ms ? ms : BUBBLE_MS);
+}
+
+static void hide_bubble(void)
+{
+    lv_obj_add_flag(ui.bubble, LV_OBJ_FLAG_HIDDEN);
+    ui.bubble_until = 0;
+}
+
+/* ---------------------------------------------------------------- scene */
+
+static bool is_night(void)
+{
+    int h, m;
+    local_hm(now_s(), &h, &m);
+    return h >= 20 || h < 7;
+}
+
+static void draw_scene(void)
+{
+    gfx_scene_t s;
+    memset(&s, 0, sizeof(s));
+    s.face = FACE_AUTO;
+    s.frame = ui.frame;
+    s.night = is_night();
+    s.crown = ui.pet.golden_poops >= 5;
+
+    pet_t shown = ui.pet;
+    if (ui.screen == SCR_ANIM) {
+        int st = ui.anim_step;
+        switch (ui.anim) {
+        case ANIM_EAT:
+            s.face = (st & 1) ? FACE_EAT_CLOSED : FACE_EAT_OPEN;
+            if (st < 4) s.held_item = ITEM_MEAL + ui.anim_arg;
+            break;
+        case ANIM_DRINK:
+            s.face = (st & 1) ? FACE_EAT_CLOSED : FACE_EAT_OPEN;
+            if (st < 4) s.held_item = ITEM_WATER;
+            break;
+        case ANIM_MEDICINE:
+            s.face = st < 2 ? ((st & 1) ? FACE_EAT_CLOSED : FACE_EAT_OPEN) : FACE_BLEH;
+            if (st < 2) s.held_item = ITEM_PILL;
+            break;
+        case ANIM_POTTY:
+            s.on_toilet = true;
+            s.face = st < 4 ? FACE_STRAIN : (st == 4 ? FACE_SURPRISED : FACE_PROUD);
+            break;
+        case ANIM_POTTY_FAIL:
+            s.on_toilet = true;
+            s.face = st < 3 ? FACE_STRAIN : FACE_SAD;
+            break;
+        case ANIM_FLUSH:
+            s.face = FACE_HAPPY;
+            s.broom_x = 4 + st * 22;
+            /* the broom sweeps the poops away one by one */
+            if (ui.floor_override >= 0 && st < 4)
+                shown.floor_poops = (uint8_t)(ui.floor_override > st ? ui.floor_override - st : 0);
+            s.sparkle = st >= 4;
+            break;
+        case ANIM_NO:
+            s.face = FACE_SAD;
+            s.look = (st & 1) ? 1 : -1;
+            break;
+        case ANIM_CHEER:
+            s.face = (st & 1) ? FACE_PROUD : FACE_HAPPY;
+            s.sparkle = st & 1;
+            break;
+        default: break;
+        }
+        s.frame = st;
+    } else if (ui.screen == SCR_GAME) {
+        s.face = ui.reveal ? (ui.guess == ui.dir ? FACE_HAPPY : FACE_SURPRISED) : FACE_OK;
+        s.look = ui.reveal ? ui.dir : 0;
+        s.pet_x = 100;
+        shown.floor_poops = 0;
+    }
+    gfx_draw_scene(&scene_img.g, &shown, &s);
+    gimg_changed(&scene_img, ui.scene);
+}
+
+/* ---------------------------------------------------------------- top bar & menu bar */
+
+static bool needs_attention(void)
+{
+    const pet_t *p = &ui.pet;
+    if (p->stage == PET_STAGE_EGG || p->stage == PET_STAGE_GONE) return false;
+    pet_mood_t m = pet_mood(p);
+    return m == PET_MOOD_URGENT || m == PET_MOOD_SICK || m == PET_MOOD_HUNGRY || m == PET_MOOD_THIRSTY ||
+           p->floor_poops > 0;
+}
+
+static void update_top(void)
+{
+    char buf[32];
+    const pet_t *p = &ui.pet;
+    if (p->stage == PET_STAGE_EGG) snprintf(buf, sizeof buf, "%s  egg", p->name);
+    else snprintf(buf, sizeof buf, "%s %s %ud", p->name, pet_stage_name((pet_stage_t)p->stage),
+                  (unsigned)pet_age_days(p, now_s()));
+    lv_label_set_text(ui.top_left, buf);
+    int h, m;
+    local_hm(now_s(), &h, &m);
+    snprintf(buf, sizeof buf, "%02d:%02d", h, m);
+    lv_label_set_text(ui.top_right, buf);
+    if (needs_attention() && (ui.frame & 1)) lv_obj_remove_flag(ui.attn, LV_OBJ_FLAG_HIDDEN);
+    else if (needs_attention()) lv_obj_remove_flag(ui.attn, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(ui.attn, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void update_bar(void)
+{
+    for (int i = 0; i < ICON_COUNT; i++) {
+        bool on = i == ui.sel;
+        lv_obj_set_style_bg_color(ui.cells[i], on ? lv_color_black() : lv_color_white(), 0);
+        lv_image_set_src(ui.icons[i], &icon_img[i][on].dsc);
+    }
+    lv_label_set_text(ui.sel_label, MENU_LABELS[ui.sel]);
+}
+
+static void show_home_widgets(bool show)
+{
+    lv_obj_t *objs[] = {ui.sel_label};
+    for (size_t i = 0; i < sizeof objs / sizeof objs[0]; i++) {
+        if (show) lv_obj_remove_flag(objs[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(objs[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    for (int i = 0; i < ICON_COUNT; i++) {
+        if (show) lv_obj_remove_flag(ui.cells[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(ui.cells[i], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* ---------------------------------------------------------------- overlay screens */
+
+static void close_overlay(void)
+{
+    if (ui.ov) lv_obj_delete(ui.ov);
+    ui.ov = NULL;
+    ui.ov_nrows = 0;
+}
+
+static lv_obj_t *open_overlay(const char *title)
+{
+    close_overlay();
+    hide_bubble();
+    ui.ov = mk_box(ui.root, 0, 0, W, H);
+    if (title) {
+        lv_obj_t *t = mk_box(ui.ov, 0, 0, W, 20);
+        lv_obj_set_style_bg_color(t, lv_color_black(), 0);
+        lv_obj_t *l = mk_label(t, FONT_L, title);
+        lv_obj_set_style_text_color(l, lv_color_white(), 0);
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 6, 0);
+    }
+    return ui.ov;
+}
+
+static void hint(const char *text)
+{
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, text);
+    lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -3);
+    lv_obj_t *line = mk_box(ui.ov, 0, H - 15, W, 1);
+    lv_obj_set_style_bg_color(line, lv_color_black(), 0);
+}
+
+static lv_obj_t *menu_row(int y, int h, const char *text, gimg_t *pic)
+{
+    lv_obj_t *row = mk_box(ui.ov, 4, y, W - 8, h);
+    lv_obj_set_style_radius(row, 4, 0);
+    if (pic) {
+        lv_obj_t *im = lv_image_create(row);
+        lv_image_set_src(im, &pic->dsc);
+        lv_obj_align(im, LV_ALIGN_LEFT_MID, 6, 0);
+    }
+    lv_obj_t *l = mk_label(row, h >= 22 ? FONT_L : FONT_S, text);
+    lv_obj_align(l, LV_ALIGN_LEFT_MID, pic ? 40 : 8, 0);
+    ui.ov_rows[ui.ov_nrows++] = row;
+    return row;
+}
+
+static void menu_highlight(void)
+{
+    for (int i = 0; i < ui.ov_nrows; i++) invert_box(ui.ov_rows[i], i == ui.msel);
+}
+
+static void go_home(void);
+
+static void show_food(void)
+{
+    ui.screen = SCR_FOOD;
+    ui.msel = 0;
+    open_overlay("FEED");
+    for (int i = 0; i < PET_FOOD_COUNT; i++) menu_row(26 + i * 36, 32, pet_food_name((pet_food_t)i), &item_img[i]);
+    menu_row(26 + 3 * 36, 24, "Back", NULL);
+    menu_highlight();
+    hint("BOOT next   PWR ok");
+}
+
+static lv_obj_t *stat_row(int y, const char *name, int value)
+{
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, name);
+    lv_obj_set_pos(l, 6, y + 2);
+    lv_obj_t *bar = mk_box(ui.ov, 72, y, 120, 12);
+    lv_obj_set_style_border_width(bar, 2, 0);
+    lv_obj_set_style_border_color(bar, lv_color_black(), 0);
+    int w = (116 - 4) * value / 100;
+    if (w > 0) {
+        lv_obj_t *fill = mk_box(bar, 2, 2, w, 8);
+        lv_obj_set_style_bg_color(fill, lv_color_black(), 0);
+    }
+    return bar;
+}
+
+static void show_stats(void)
+{
+    ui.screen = SCR_STATS;
+    const pet_t *p = &ui.pet;
+    open_overlay("STATS");
+    int y = 26;
+    stat_row(y, "Food", (int)p->fullness); y += 17;
+    stat_row(y, "Water", (int)p->hydration); y += 17;
+    stat_row(y, "Fiber", (int)p->fiber); y += 17;
+    stat_row(y, "Fun", (int)p->happiness); y += 17;
+    stat_row(y, "Health", (int)p->health); y += 17;
+    stat_row(y, "Tummy", (int)p->bowel); y += 19;
+    char buf[64];
+    snprintf(buf, sizeof buf, "Golden poops: %u\nAccidents: %u  Sick: %s", (unsigned)p->golden_poops,
+             (unsigned)p->accidents, p->sick ? "yes" : "no");
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
+    lv_obj_set_pos(l, 6, y);
+    hint("any button: back");
+}
+
+static void show_log(void)
+{
+    ui.screen = SCR_LOG;
+    ui.msel = 0;
+    const pet_t *p = &ui.pet;
+    open_overlay("POOP LOG");
+    int64_t t = now_s();
+    char buf[48];
+    int n = p->log_count < 7 ? p->log_count : 7;
+    if (!n) {
+        lv_obj_t *l = mk_label(ui.ov, FONT_S, "Nothing yet.\nThe best is\nyet to come.");
+        lv_obj_set_pos(l, 8, 30);
+    }
+    for (int i = 0; i < n; i++) {
+        const pet_poop_t *e = pet_log_get(p, i);
+        int64_t ago = t - e->time;
+        char when[12];
+        if (ago < 86400) {
+            int h, m;
+            local_hm(e->time, &h, &m);
+            snprintf(when, sizeof when, "%02d:%02d", h, m);
+        } else {
+            snprintf(when, sizeof when, "%2dd ago", (int)(ago / 86400));
+        }
+        static const char *where[] = {"pet", "floor", "you"};
+        snprintf(buf, sizeof buf, "%-7s T%d %-5s %s", when, e->bristol, where[e->where % 3],
+                 e->bristol == 4 && e->where == PET_POOP_TOILET ? "*" : "");
+        lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
+        lv_obj_set_pos(l, 6, 26 + i * 12);
+    }
+    menu_row(118, 24, "Log my poop", NULL);
+    menu_row(146, 24, "Back", NULL);
+    menu_highlight();
+    hint("BOOT next   PWR ok");
+}
+
+static void draw_bristol_big(int type, int scale)
+{
+    gfx_clear(&big_img.g, GFX_WHITE);
+    if (type >= 1 && type <= 7) gfx_sprite(&big_img.g, gfx_bristol[type], 0, 0, scale, false);
+    gimg_changed(&big_img, NULL);
+}
+
+static const char *bristol_tip(int t)
+{
+    switch (t) {
+    case 1: return "Constipated. Water\nand fiber, stat!";
+    case 2: return "A bit stuck. More\nwater please.";
+    case 3: return "Normal. Nicely\ndone.";
+    case 4: return "The ideal poop.\nFrame it!";
+    case 5: return "Soft. Could use\nmore fiber.";
+    case 6: return "Mushy. Hydrate and\ntake it easy.";
+    default: return "Liquid. Drink lots,\ndoctor if it lasts.";
+    }
+}
+
+static void show_bristol_picker(void)
+{
+    ui.screen = SCR_BRISTOL;
+    open_overlay("MY POOP");
+    char buf[32];
+    snprintf(buf, sizeof buf, "Type %d", ui.bristol);
+    lv_obj_t *l = mk_label(ui.ov, FONT_L, buf);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 28);
+    draw_bristol_big(ui.bristol, 3);
+    lv_obj_t *im = lv_image_create(ui.ov);
+    lv_image_set_src(im, &big_img.dsc);
+    lv_obj_align(im, LV_ALIGN_TOP_MID, 4, 56);
+    l = mk_label(ui.ov, FONT_S, pet_bristol_name(ui.bristol));
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 90);
+    l = mk_label(ui.ov, FONT_S, bristol_tip(ui.bristol));
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 110);
+    hint("BOOT next   PWR log it");
+}
+
+static void show_potty_result(const pet_result_t *r)
+{
+    ui.screen = SCR_RESULT;
+    open_overlay(r->golden ? "GOLDEN POOP!" : "POTTY REPORT");
+    char buf[48];
+    snprintf(buf, sizeof buf, "Bristol type %d", r->bristol);
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 28);
+    draw_bristol_big(r->bristol, 3);
+    lv_obj_t *im = lv_image_create(ui.ov);
+    lv_image_set_src(im, &big_img.dsc);
+    lv_obj_align(im, LV_ALIGN_TOP_MID, 4, 44);
+    l = mk_label(ui.ov, FONT_L, pet_bristol_name(r->bristol));
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 74);
+    l = mk_label(ui.ov, FONT_S, r->msg);
+    lv_obj_set_width(l, W - 16);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 100);
+    if (r->golden) {
+        snprintf(buf, sizeof buf, "Golden poops: %u", (unsigned)ui.pet.golden_poops);
+        l = mk_label(ui.ov, FONT_S, buf);
+        lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 126);
+        if (ui.pet.golden_poops == 5) {
+            l = mk_label(ui.ov, FONT_S, "You earned a CROWN!");
+            lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 142);
+        }
+    }
+    hint("any button: back");
+}
+
+static void show_gone(void)
+{
+    ui.screen = SCR_GONE;
+    open_overlay(NULL);
+    gfx_clear(&pet_img.g, GFX_WHITE);
+    gfx_draw_pet(&pet_img.g, 36, 64, 0, FACE_HAPPY, 0, PET_STAGE_KID);
+    gimg_changed(&pet_img, NULL);
+    lv_obj_t *im = lv_image_create(ui.ov);
+    lv_image_set_src(im, &pet_img.dsc);
+    lv_obj_align(im, LV_ALIGN_TOP_MID, 0, 6);
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s went down the drain to live with the fishies.", ui.pet.name);
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
+    lv_obj_set_width(l, W - 20);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 86);
+    l = mk_label(ui.ov, FONT_S, "Too many poops on the\nfloor, too little care.");
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 124);
+    hint("PWR: new egg");
+}
+
+/* ---------------------------------------------------------------- game */
+
+static void game_labels(void)
+{
+    char buf[48];
+    if (ui.round >= 5) return;
+    snprintf(buf, sizeof buf, "ROUND %d/5   WINS %d", ui.round + 1, ui.wins);
+    lv_label_set_text(ui.top_left, buf);
+    lv_label_set_text(ui.top_right, "");
+    lv_label_set_text(ui.sel_label, ui.reveal ? (ui.guess == ui.dir ? "Got it!" : "Nope!")
+                                               : "<BOOT  which way?  PWR>");
+}
+
+static void start_game(void)
+{
+    ui.screen = SCR_GAME;
+    ui.round = ui.wins = 0;
+    ui.reveal = false;
+    hide_bubble();
+    show_home_widgets(false);
+    lv_obj_remove_flag(ui.sel_label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(ui.attn, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_y(ui.sel_label, 176);
+    game_labels();
+    draw_scene();
+}
+
+static void start_anim(anim_t a, int arg, const pet_result_t *r);
+
+static void game_guess(int dir)
+{
+    if (ui.reveal) return;
+    ui.guess = dir;
+    ui.dir = (rnd() & 1) ? 1 : -1;
+    if (ui.guess == ui.dir) ui.wins++;
+    ui.reveal = true;
+    ui.game_next = ui.now_ms + 1100;
+    beep(ui.guess == ui.dir ? PET_BEEP_HAPPY : PET_BEEP_CLICK);
+    game_labels();
+    draw_scene();
+}
+
+static void game_tick(void)
+{
+    if (!ui.reveal || ui.now_ms < ui.game_next) return;
+    ui.reveal = false;
+    ui.round++;
+    if (ui.round >= 5) {
+        lv_obj_set_y(ui.sel_label, LABEL_Y);
+        pet_result_t r = pet_do(&ui.pet, PET_ACT_PLAY, ui.wins, now_s());
+        start_anim(ui.wins >= 3 ? ANIM_CHEER : ANIM_NO, 0, &r);
+        return;
+    }
+    game_labels();
+    draw_scene();
+}
+
+/* ---------------------------------------------------------------- animations */
+
+static void start_anim(anim_t a, int arg, const pet_result_t *r)
+{
+    close_overlay();
+    hide_bubble();
+    show_home_widgets(false);
+    ui.screen = SCR_ANIM;
+    ui.anim = a;
+    ui.anim_arg = arg;
+    ui.anim_step = 0;
+    ui.anim_res = *r;
+    switch (a) {
+    case ANIM_POTTY: ui.anim_steps = 7; break;
+    case ANIM_FLUSH: ui.anim_steps = 6; break;
+    case ANIM_POTTY_FAIL: ui.anim_steps = 5; break;
+    default: ui.anim_steps = 5; break;
+    }
+    ui.anim_next = ui.now_ms + ANIM_MS;
+    lv_label_set_text(ui.sel_label, "");
+    update_top();
+    draw_scene();
+    save();
+}
+
+static void end_anim(void)
+{
+    pet_result_t r = ui.anim_res;
+    anim_t a = ui.anim;
+    ui.anim = ANIM_NONE;
+    ui.floor_override = -1;
+    if (a == ANIM_POTTY && r.status == PET_OK && r.bristol) {
+        beep(r.golden ? PET_BEEP_HAPPY : PET_BEEP_CLICK);
+        show_potty_result(&r);
+        return;
+    }
+    go_home();
+    if (r.msg) say(r.msg, 0);
+}
+
+static void anim_tick(void)
+{
+    if (ui.now_ms < ui.anim_next) return;
+    ui.anim_step++;
+    ui.anim_next = ui.now_ms + ANIM_MS;
+    if (ui.anim_step >= ui.anim_steps) {
+        end_anim();
+        return;
+    }
+    draw_scene();
+}
+
+static pet_result_t run_action(pet_action_t a, int arg)
+{
+    int poops = ui.pet.floor_poops;
+    pet_result_t r = pet_do(&ui.pet, a, arg, now_s());
+    anim_t an = ANIM_NO;
+    if (r.status == PET_INVALID) {
+        go_home();
+        say(r.msg, 0);
+        return r;
+    }
+    if (r.status == PET_OK) {
+        switch (a) {
+        case PET_ACT_FEED: an = ANIM_EAT; break;
+        case PET_ACT_DRINK: an = ANIM_DRINK; break;
+        case PET_ACT_POTTY: an = ANIM_POTTY; break;
+        case PET_ACT_FLUSH: an = ANIM_FLUSH; ui.floor_override = poops; break;
+        case PET_ACT_MEDICINE: an = ANIM_MEDICINE; break;
+        case PET_ACT_PLAY:
+        case PET_ACT_LOG_POOP: an = ANIM_CHEER; break;
+        default: break;
+        }
+        beep(PET_BEEP_HAPPY);
+    } else {
+        an = a == PET_ACT_POTTY ? ANIM_POTTY_FAIL : ANIM_NO;
+        beep(PET_BEEP_SAD);
+    }
+    start_anim(an, arg, &r);
+    return r;
+}
+
+/* ---------------------------------------------------------------- navigation */
+
+static void go_home(void)
+{
+    close_overlay();
+    ui.screen = ui.pet.stage == PET_STAGE_GONE ? SCR_GONE : SCR_HOME;
+    if (ui.screen == SCR_GONE) {
+        show_gone();
+        return;
+    }
+    show_home_widgets(true);
+    lv_obj_set_y(ui.sel_label, LABEL_Y);
+    update_bar();
+    update_top();
+    draw_scene();
+}
+
+static void activate(int item)
+{
+    if (ui.pet.stage == PET_STAGE_EGG && item != ICON_STATS && item != ICON_LOG) {
+        say("Shh... the egg is\nabout to hatch!", 0);
+        return;
+    }
+    switch (item) {
+    case ICON_FEED: show_food(); break;
+    case ICON_DRINK: run_action(PET_ACT_DRINK, 0); break;
+    case ICON_POTTY: run_action(PET_ACT_POTTY, 0); break;
+    case ICON_CLEAN: run_action(PET_ACT_FLUSH, 0); break;
+    case ICON_PLAY:
+        if (ui.pet.asleep) {
+            pet_result_t r = pet_do(&ui.pet, PET_ACT_PLAY, 0, now_s());
+            start_anim(ANIM_NO, 0, &r);
+        } else {
+            start_game();
+        }
+        break;
+    case ICON_MEDICINE: run_action(PET_ACT_MEDICINE, 0); break;
+    case ICON_STATS: show_stats(); break;
+    case ICON_LOG: show_log(); break;
+    default: break;
+    }
+}
+
+static const char *event_text(pet_event_t e)
+{
+    static char buf[48];
+    switch (e) {
+    case PET_EV_HATCHED: snprintf(buf, sizeof buf, "Hello world!\nI'm %s!", ui.pet.name); return buf;
+    case PET_EV_GREW: snprintf(buf, sizeof buf, "I grew!\nNow I'm a %s.", pet_stage_name((pet_stage_t)ui.pet.stage)); return buf;
+    case PET_EV_NEEDS_POTTY: return "I need to go!!";
+    case PET_EV_ACCIDENT: return "Oops... too late.";
+    case PET_EV_SICK: return "I don't feel\nso good...";
+    case PET_EV_HUNGRY: return "I'm hungry!";
+    case PET_EV_THIRSTY: return "Water please!";
+    case PET_EV_FELL_ASLEEP: return "Good night...";
+    case PET_EV_WOKE_UP: return "Good morning!";
+    default: return NULL;
+    }
+}
+
+static void handle_events(void)
+{
+    pet_event_t e;
+    while ((e = pet_next_event(&ui.pet)) != PET_EV_NONE) {
+        ui.dirty = true;
+        if (e == PET_EV_GONE) {
+            beep(PET_BEEP_SAD);
+            save();
+            if (ui.screen != SCR_ANIM) go_home();
+            continue;
+        }
+        if (e == PET_EV_NEEDS_POTTY || e == PET_EV_ACCIDENT || e == PET_EV_SICK || e == PET_EV_HUNGRY ||
+            e == PET_EV_THIRSTY)
+            beep(PET_BEEP_ATTENTION);
+        if (e == PET_EV_HATCHED || e == PET_EV_GREW) beep(PET_BEEP_HAPPY);
+        if (ui.screen == SCR_HOME) say(event_text(e), 3500);
+    }
+}
+
+/* ---------------------------------------------------------------- public */
+
+void pet_ui_button(pet_button_t btn, pet_press_t press)
+{
+    ui.last_input_ms = ui.now_ms;
+    bool boot = btn == PET_BTN_BOOT, click = press == PET_PRESS_CLICK;
+    if (!boot && !click) return; /* PWR long belongs to the firmware */
+    beep(PET_BEEP_CLICK);
+
+    switch (ui.screen) {
+    case SCR_HOME:
+        if (ui.bubble_until) hide_bubble();
+        if (boot) {
+            ui.sel = click ? (ui.sel + 1) % ICON_COUNT : (ui.sel + ICON_COUNT - 1) % ICON_COUNT;
+            update_bar();
+        } else {
+            activate(ui.sel);
+        }
+        break;
+    case SCR_FOOD:
+        if (boot && click) { ui.msel = (ui.msel + 1) % ui.ov_nrows; menu_highlight(); }
+        else if (boot) go_home();
+        else if (ui.msel == PET_FOOD_COUNT) go_home();
+        else run_action(PET_ACT_FEED, ui.msel);
+        break;
+    case SCR_LOG:
+        if (boot && click) { ui.msel = (ui.msel + 1) % ui.ov_nrows; menu_highlight(); }
+        else if (boot || ui.msel == 1) go_home();
+        else { ui.bristol = 4; show_bristol_picker(); }
+        break;
+    case SCR_BRISTOL:
+        if (boot && click) { ui.bristol = ui.bristol % 7 + 1; show_bristol_picker(); }
+        else if (boot) show_log();
+        else run_action(PET_ACT_LOG_POOP, ui.bristol);
+        break;
+    case SCR_GAME:
+        game_guess(boot ? -1 : 1);
+        break;
+    case SCR_ANIM:
+        end_anim();
+        break;
+    case SCR_GONE:
+        if (!boot) pet_ui_new_egg();
+        break;
+    case SCR_STATS:
+    case SCR_RESULT:
+    default:
+        go_home();
+        break;
+    }
+}
+
+void pet_ui_tick(uint32_t ms)
+{
+    ui.now_ms = ms;
+    int64_t t = now_s();
+    if (ui.pf.utc_offset_min) ui.pet.utc_offset_min = (int16_t)ui.pf.utc_offset_min();
+    pet_update(&ui.pet, t);
+    handle_events();
+
+    if (ui.bubble_until && ms >= ui.bubble_until) hide_bubble();
+
+    switch (ui.screen) {
+    case SCR_ANIM: anim_tick(); break;
+    case SCR_GAME:
+        game_tick();
+        if (ui.screen == SCR_GAME && ms - ui.last_input_ms > MENU_IDLE_MS) go_home();
+        break;
+    case SCR_HOME: break;
+    default:
+        if (ms - ui.last_input_ms > MENU_IDLE_MS && ui.screen != SCR_GONE) go_home();
+        break;
+    }
+
+    uint32_t period = ui.pf.idle_frame_ms ? ui.pf.idle_frame_ms : 1000;
+    if ((int32_t)(ms - ui.next_frame_ms) >= 0) {
+        ui.next_frame_ms = ms + period;
+        ui.frame++;
+        if (ui.screen == SCR_HOME) ui.dirty = true;
+    }
+    if (ui.dirty && ui.screen == SCR_HOME) {
+        update_top();
+        draw_scene();
+    }
+    ui.dirty = false;
+    if (ms - ui.last_save_ms > SAVE_EVERY_MS) save();
+}
+
+pet_result_t pet_ui_do(pet_action_t action, int arg)
+{
+    if (action == PET_ACT_PLAY) {
+        pet_result_t r = pet_do(&ui.pet, PET_ACT_PLAY, arg, now_s());
+        start_anim(r.status == PET_OK ? ANIM_CHEER : ANIM_NO, 0, &r);
+        return r;
+    }
+    return run_action(action, arg);
+}
+
+void pet_ui_say(const char *text, uint32_t ms)
+{
+    if (ui.screen != SCR_HOME) go_home();
+    say(text, ms);
+}
+
+void pet_ui_new_egg(void)
+{
+    pet_init(&ui.pet, "Cacca", now_s(), rnd());
+    if (ui.pf.utc_offset_min) ui.pet.utc_offset_min = (int16_t)ui.pf.utc_offset_min();
+    save();
+    ui.sel = 0;
+    go_home();
+    say("A new egg!", 0);
+}
+
+pet_t *pet_ui_pet(void) { return &ui.pet; }
+
+void pet_ui_save(void) { save(); }
+
+void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform)
+{
+    memset(&ui, 0, sizeof(ui));
+    ui.pf = *platform;
+    ui.floor_override = -1;
+
+    size_t n = ui.pf.load ? ui.pf.load(&ui.pet, sizeof(ui.pet)) : 0;
+    pet_t loaded;
+    if (!n || !pet_load(&loaded, &ui.pet, n)) pet_init(&ui.pet, "Cacca", now_s(), rnd());
+    else ui.pet = loaded;
+
+    /* images */
+    gimg_init(&scene_img, scene_mem, GFX_SCENE_W, GFX_SCENE_H, false);
+    for (int i = 0; i < ICON_COUNT; i++) {
+        for (int inv = 0; inv < 2; inv++) {
+            gimg_init(&icon_img[i][inv], icon_mem[i][inv], 16, 16, inv);
+            gfx_sprite(&icon_img[i][inv].g, gfx_icons[i], 0, 0, 1, false);
+        }
+    }
+    gimg_init(&big_img, big_mem, 96, 24, false);
+    gimg_init(&pet_img, pet_mem, 72, 72, false);
+    for (int i = 0; i < 3; i++) {
+        gimg_init(&item_img[i], item_mem[i], 24, 20, false);
+        gfx_draw_item(&item_img[i].g, ITEM_MEAL + i, 0, 19);
+    }
+
+    ui.root = mk_box(parent, 0, 0, W, H);
+
+    lv_obj_t *top = mk_box(ui.root, 0, 0, W, TOP_H);
+    ui.top_left = mk_label(top, FONT_S, "");
+    lv_obj_align(ui.top_left, LV_ALIGN_LEFT_MID, 3, 0);
+    ui.top_right = mk_label(top, FONT_S, "");
+    lv_obj_align(ui.top_right, LV_ALIGN_RIGHT_MID, -3, 0);
+    ui.attn = mk_box(top, 140, 2, 12, 12);
+    lv_obj_set_style_bg_color(ui.attn, lv_color_black(), 0);
+    lv_obj_set_style_radius(ui.attn, 2, 0);
+    lv_obj_t *ex = mk_label(ui.attn, FONT_S, "!");
+    lv_obj_set_style_text_color(ex, lv_color_white(), 0);
+    lv_obj_center(ex);
+    lv_obj_t *line = mk_box(ui.root, 0, TOP_H, W, 1);
+    lv_obj_set_style_bg_color(line, lv_color_black(), 0);
+
+    ui.scene = lv_image_create(ui.root);
+    lv_obj_set_pos(ui.scene, 0, SCENE_Y);
+    lv_image_set_src(ui.scene, &scene_img.dsc);
+
+    ui.bubble = mk_box(ui.root, 0, 0, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_border_width(ui.bubble, 2, 0);
+    lv_obj_set_style_border_color(ui.bubble, lv_color_black(), 0);
+    lv_obj_set_style_radius(ui.bubble, 6, 0);
+    lv_obj_set_style_pad_all(ui.bubble, 5, 0);
+    lv_obj_set_style_max_width(ui.bubble, 150, 0);
+    ui.bubble_label = mk_label(ui.bubble, FONT_S, "");
+    lv_obj_set_style_max_width(ui.bubble_label, 140, 0);
+    lv_label_set_long_mode(ui.bubble_label, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_align(ui.bubble, LV_ALIGN_TOP_RIGHT, -4, SCENE_Y + 4);
+    lv_obj_add_flag(ui.bubble, LV_OBJ_FLAG_HIDDEN);
+
+    ui.sel_label = mk_label(ui.root, FONT_S, "");
+    lv_obj_set_width(ui.sel_label, W);
+    lv_obj_set_style_text_align(ui.sel_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(ui.sel_label, 0, LABEL_Y);
+
+    lv_obj_t *line2 = mk_box(ui.root, 0, BAR_Y - 2, W, 2);
+    lv_obj_set_style_bg_color(line2, lv_color_black(), 0);
+    for (int i = 0; i < ICON_COUNT; i++) {
+        ui.cells[i] = mk_box(ui.root, i * 25, BAR_Y + 3, 25, 28);
+        lv_obj_set_style_radius(ui.cells[i], 3, 0);
+        ui.icons[i] = lv_image_create(ui.cells[i]);
+        lv_obj_center(ui.icons[i]);
+    }
+
+    go_home();
+    if (ui.pet.stage == PET_STAGE_EGG) say("An egg! Keep it\ncompany a moment.", 4000);
+}

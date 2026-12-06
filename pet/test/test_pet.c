@@ -1,0 +1,187 @@
+/* Mechanics tests for the pet core. Build and run:
+ *   cc -I pet/include pet/test/test_pet.c pet/src/pet.c -o test_pet && ./test_pet
+ */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "pet.h"
+
+#define HOUR 3600
+#define T0 1764991800 /* 2025-12-06 03:30 UTC, i.e. 12:30 at UTC+9 */
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+
+static void hatch(pet_t *p, int64_t *t)
+{
+    pet_init(p, "Test", *t, 42);
+    p->utc_offset_min = 9 * 60; /* daytime for the next hours */
+    *t += 180;
+    pet_update(p, *t);
+}
+
+static void test_hatch(void)
+{
+    int64_t t = T0;
+    pet_t p;
+    pet_init(&p, "Test", t, 1);
+    p.utc_offset_min = 9 * 60;
+    CHECK(p.stage == PET_STAGE_EGG);
+    CHECK(pet_do(&p, PET_ACT_FEED, PET_FOOD_MEAL, t).status == PET_INVALID);
+    pet_update(&p, t + 200);
+    CHECK(p.stage == PET_STAGE_BABY);
+    CHECK(pet_next_event(&p) == PET_EV_HATCHED);
+}
+
+static void test_neglect_makes_accidents(void)
+{
+    int64_t t = T0;
+    pet_t p;
+    hatch(&p, &t);
+    /* fed and watered every 2 hours, never taken to the potty */
+    for (int i = 0; i < 5; i++) {
+        pet_do(&p, PET_ACT_FEED, PET_FOOD_MEAL, t);
+        pet_do(&p, PET_ACT_DRINK, 0, t);
+        t += 2 * HOUR;
+        pet_update(&p, t);
+    }
+    CHECK(p.floor_poops >= 1);
+    CHECK(p.accidents >= 1);
+    pet_result_t r = pet_do(&p, PET_ACT_FLUSH, 0, t);
+    CHECK(r.status == PET_OK && p.floor_poops == 0);
+    CHECK(pet_do(&p, PET_ACT_FLUSH, 0, t).status == PET_REFUSED);
+}
+
+static void test_good_diet_gives_golden_poop(void)
+{
+    int64_t t = T0;
+    pet_t p;
+    hatch(&p, &t);
+    p.hydration = 80;
+    p.fiber = 60;
+    p.junk = 0;
+    pet_do(&p, PET_ACT_FEED, PET_FOOD_MEAL, t);
+    pet_do(&p, PET_ACT_FEED, PET_FOOD_VEGGIES, t);
+    pet_do(&p, PET_ACT_DRINK, 0, t);
+    t += 3 * HOUR;
+    pet_update(&p, t);
+    CHECK(p.bowel >= 25);
+    pet_result_t r = pet_do(&p, PET_ACT_POTTY, 0, t);
+    CHECK(r.status == PET_OK);
+    CHECK(r.bristol == 4 && r.golden);
+    CHECK(p.golden_poops == 1 && p.bowel == 0);
+    CHECK(pet_log_get(&p, 0)->bristol == 4);
+}
+
+static void test_dehydration_gives_hard_poop(void)
+{
+    int64_t t = T0;
+    pet_t p;
+    hatch(&p, &t);
+    p.hydration = 5;
+    p.fiber = 5;
+    p.bowel = 50;
+    pet_result_t r = pet_do(&p, PET_ACT_POTTY, 0, t);
+    CHECK(r.status == PET_OK && r.bristol <= 2);
+}
+
+static void test_potty_needs_something(void)
+{
+    int64_t t = T0;
+    pet_t p;
+    hatch(&p, &t);
+    p.bowel = 0;
+    CHECK(pet_do(&p, PET_ACT_POTTY, 0, t).status == PET_REFUSED);
+}
+
+static void test_sickness_and_medicine(void)
+{
+    int64_t t = T0;
+    pet_t p;
+    hatch(&p, &t);
+    CHECK(pet_do(&p, PET_ACT_MEDICINE, 0, t).status == PET_REFUSED);
+    p.health = 37;
+    p.floor_poops = 4;
+    t += 2 * HOUR;
+    pet_update(&p, t);
+    CHECK(p.sick);
+    CHECK(pet_mood(&p) == PET_MOOD_SICK);
+    CHECK(pet_do(&p, PET_ACT_MEDICINE, 0, t).status == PET_OK);
+    CHECK(!p.sick);
+}
+
+static void test_total_neglect_is_gone(void)
+{
+    int64_t t = T0;
+    pet_t p;
+    hatch(&p, &t);
+    t += 12 * HOUR;
+    pet_update(&p, t);
+    CHECK(p.stage != PET_STAGE_GONE); /* a day at work is fine */
+    t += 5 * 86400;
+    pet_update(&p, t);
+    CHECK(p.stage == PET_STAGE_GONE);
+    CHECK(pet_do(&p, PET_ACT_DRINK, 0, t).status == PET_INVALID);
+}
+
+static void test_sleeps_at_night(void)
+{
+    int64_t t = T0;
+    pet_t p;
+    hatch(&p, &t);
+    CHECK(!p.asleep);
+    t += 10 * HOUR; /* 22:30 local */
+    pet_update(&p, t);
+    CHECK(p.asleep);
+    CHECK(pet_do(&p, PET_ACT_PLAY, 3, t).status == PET_REFUSED);
+}
+
+static void test_owner_log_and_args(void)
+{
+    int64_t t = T0;
+    pet_t p;
+    hatch(&p, &t);
+    CHECK(pet_do(&p, PET_ACT_LOG_POOP, 0, t).status == PET_INVALID);
+    CHECK(pet_do(&p, PET_ACT_LOG_POOP, 8, t).status == PET_INVALID);
+    CHECK(pet_do(&p, PET_ACT_LOG_POOP, 4, t).status == PET_OK);
+    CHECK(p.owner_logs == 1);
+    CHECK(pet_log_get(&p, 0)->where == PET_POOP_OWNER);
+    for (int a = 0; a < PET_ACT_COUNT; a++) CHECK(pet_action_info((pet_action_t)a)->name != NULL);
+}
+
+static void test_save_roundtrip(void)
+{
+    int64_t t = T0;
+    pet_t p, q;
+    hatch(&p, &t);
+    pet_do(&p, PET_ACT_FEED, PET_FOOD_SNACK, t);
+    CHECK(pet_load(&q, &p, sizeof p));
+    CHECK(q.junk == p.junk);
+    uint8_t junk[sizeof p];
+    memset(junk, 0xAB, sizeof junk);
+    CHECK(!pet_load(&q, junk, sizeof junk));
+    char buf[512];
+    int n = pet_status_json(&p, t, buf, sizeof buf);
+    CHECK(n > 0 && n < (int)sizeof buf && strstr(buf, "\"stage\":\"baby\""));
+}
+
+int main(void)
+{
+    test_hatch();
+    test_neglect_makes_accidents();
+    test_good_diet_gives_golden_poop();
+    test_dehydration_gives_hard_poop();
+    test_potty_needs_something();
+    test_sickness_and_medicine();
+    test_total_neglect_is_gone();
+    test_sleeps_at_night();
+    test_owner_log_and_args();
+    test_save_roundtrip();
+    if (failures) {
+        printf("%d check(s) failed\n", failures);
+        return 1;
+    }
+    printf("all pet tests passed\n");
+    return 0;
+}

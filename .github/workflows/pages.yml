@@ -1,0 +1,108 @@
+name: Pages
+
+# Builds the pet simulator (pet UI compiled to WebAssembly) and adds it to the
+# gh-pages branch with a normal commit:
+#   /sim/                   from main
+#   /preview/<branch>/sim/  from any other branch, to try changes on a phone
+# Everything else on gh-pages (flasher, firmware/, usb-test.html, vendor/)
+# belongs to release.yml and is never touched here.
+# Pull requests only build and test (branch pushes already get a preview).
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["firmware/**", "emulator/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  LVGL_TAG: v9.5.0
+  EMSDK_VERSION: 7.0.3
+
+jobs:
+  simulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pet mechanics tests
+        run: |
+          cc -Wall -Wextra -Werror -I pet/include pet/test/test_pet.c pet/src/pet.c -o test_pet
+          ./test_pet
+
+      - name: Get LVGL ${{ env.LVGL_TAG }}
+        run: git clone -q --depth 1 --branch "$LVGL_TAG" https://github.com/lvgl/lvgl.git "$RUNNER_TEMP/lvgl"
+
+      - name: Native smoke test (headless UI run)
+        run: |
+          cmake -S sim -B build-native -DLVGL_DIR="$RUNNER_TEMP/lvgl" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-native -j
+          ./build-native/caccagotchi screen.pbm "hhhpbbpbbbbbbpp"
+
+      - name: Install Emscripten ${{ env.EMSDK_VERSION }}
+        run: |
+          git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+
+      - name: Build WebAssembly
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcmake cmake -S sim -B build-web -DLVGL_DIR="$RUNNER_TEMP/lvgl" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-web -j
+          mkdir -p out/sim
+          cp sim/web/*.html sim/web/*.css sim/web/*.js sim/web/*.wasm sim/web/*.webmanifest sim/web/*.png out/sim/
+          build="${GITHUB_SHA::7}"
+          sed -i "s/caccagotchi-sim-dev/caccagotchi-sim-$build/" out/sim/sw.js
+          sed -i "s|<span id=\"build\">dev</span>|<span id=\"build\">build $build</span>|" out/sim/index.html
+          ls -la out/sim
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simulator
+          path: out/sim
+
+  publish:
+    needs: simulator
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: simulator
+          path: sim-new
+
+      - name: Add the simulator to gh-pages (other files untouched)
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            dest=sim
+          else
+            dest="preview/$(echo "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._\n-' '-')/sim"
+          fi
+          for attempt in 1 2 3 4; do
+            rm -rf pages
+            git clone -q --depth 1 --branch gh-pages \
+              "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" pages
+            cd pages
+            rm -rf "$dest"
+            mkdir -p "$(dirname "$dest")"
+            cp -r ../sim-new "$dest"
+            touch .nojekyll
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -q -m "Simulator $GITHUB_REF_NAME ${GITHUB_SHA::7}" || exit 0
+            if git push -q origin gh-pages; then
+              echo "Live at https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/$dest/" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            cd ..
+            sleep $((attempt * 5))
+          done
+          exit 1
