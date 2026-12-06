@@ -21,3 +21,8 @@ PSRAM: the real V2 board has octal PSRAM, but Espressif's QEMU (9.2.2) crashes
 with octal PSRAM, so this emulator build uses quad PSRAM.
 Flash mode is DIO for the same reason: the app asserts at startup in QEMU with
 the QIO mode the real board uses (the emulated flash refuses the QE bit).
+The secondary USB-Serial/JTAG console is off: its connection monitor
+re-calibrates the PLL at startup, and QEMU never reports the calibration done.
+The emulator's eFuse image (emulator/qemu_efuse_esp32s3.bin) sets
+BLK_VERSION_MAJOR=1 so ADC calibration comes from eFuse; otherwise the startup
+ADC self-calibration waits forever on hardware QEMU doesn't model.
