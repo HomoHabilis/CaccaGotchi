@@ -6,7 +6,8 @@ Nothing here touches real hardware. Two scenarios:
   boot  Boot the emulator build, wait for the e-paper panel to refresh, and save
         screenshots of the emulated 200x200 screen.
 
-  ota   Exercise the over-the-air update path end to end:
+  ota   Exercise the over-the-air update path end to end (offers come from our
+        own manifest; the AI server's firmware offers must be ignored):
           1. good update   2.6.0 -> newer version, reboot, new version marks itself valid
           2. broken file   a corrupted download must be rejected, old version keeps running
           3. bad firmware  an update that crashes on boot must be rolled back by the bootloader
@@ -86,14 +87,21 @@ def ppm_to_png(ppm_path: Path, png_path: Path, scale: int = 2) -> None:
 
 
 # --------------------------------------------------------------------------
-# A fake OTA server that speaks the subset of the XiaoZhi OTA protocol the
-# firmware needs: POST /xiaozhi/ota/ -> {"firmware": {"version", "url"}}.
+# A fake server standing in for both backends:
+#   POST /xiaozhi/ota/               the AI server (xiaozhi.me). Like the real
+#                                    one, it also offers a "stock" firmware,
+#                                    which CaccaGotchi must ignore.
+#   GET  /caccagotchi/manifest.json  our own update manifest (GitHub Pages)
 # --------------------------------------------------------------------------
+BOARD_NAME = "caccagotchi-qemu"
+STOCK_FW_PATH = "/fw/stock-xiaozhi.bin"
 class OtaServer:
     def __init__(self, files: dict):
         self.files = files            # url path -> bytes
-        self.offer = None             # (version, url path) or None
+        self.offer = None             # (version, url path) or None, via our manifest
         self.requests = []            # reported versions, in order
+        self.manifest_requests = 0
+        self.stock_downloads = 0      # must stay 0: the AI server's offer is ignored
         self.lock = threading.Lock()
         server = self
 
@@ -109,11 +117,8 @@ class OtaServer:
                 with server.lock:
                     server.requests.append(reported)
                     offer = server.offer
-                if offer:
-                    version, path = offer
-                    fw = {"version": version, "url": HOST_FROM_GUEST + path}
-                else:
-                    fw = {"version": reported, "url": ""}
+                # The AI server always tempts the device with a newer stock firmware.
+                fw = {"version": "99.0.0", "url": HOST_FROM_GUEST + STOCK_FW_PATH}
                 payload = json.dumps({
                     "firmware": fw,
                     "server_time": {"timestamp": int(time.time() * 1000), "timezone_offset": 60},
@@ -129,9 +134,30 @@ class OtaServer:
                     return self._check_version()
                 self.send_error(404)
 
+            def _manifest(self):
+                with server.lock:
+                    server.manifest_requests += 1
+                    offer = server.offer
+                builds = {}
+                if offer:
+                    version, path = offer
+                    builds[BOARD_NAME] = {"version": version, "url": HOST_FROM_GUEST + path}
+                payload = json.dumps({"builds": builds}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
             def do_GET(self):
                 if self.path.startswith("/xiaozhi/ota"):
                     return self._check_version()
+                if self.path.startswith("/caccagotchi/manifest.json"):
+                    return self._manifest()
+                if self.path == STOCK_FW_PATH:
+                    with server.lock:
+                        server.stock_downloads += 1
+                    return self.send_error(404)
                 body = server.files.get(self.path)
                 if body is None:
                     return self.send_error(404)
@@ -159,6 +185,9 @@ class Qemu:
     def __init__(self, flash: Path, workdir: Path, log_path: Path, octal_psram: bool):
         self.workdir = workdir
         self.monitor_path = workdir / "qemu-monitor.sock"
+        self.serial_path = workdir / "qemu-serial.raw"
+        if self.serial_path.exists():
+            self.serial_path.unlink()
         if self.monitor_path.exists():
             self.monitor_path.unlink()
         efuse = workdir / "qemu_efuse.bin"
@@ -173,24 +202,42 @@ class Qemu:
             "-nic", "user,model=open_eth",
             "-display", "none",
             "-monitor", f"unix:{self.monitor_path},server,nowait",
-            "-serial", "stdio",
+            # Serial goes to a file that we tail: "-serial stdio" drops output
+            # when stdin is not a terminal (as under CI).
+            "-serial", f"file:{self.serial_path}",
         ]
         if octal_psram:
             args += ["-global", "driver=ssi_psram,property=is_octal,value=true"]
         self.log = open(log_path, "a", encoding="utf-8")
         self.lines = queue.Queue()
         self.history = []
-        self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        self.qemu_out = open(workdir / "qemu-stderr.log", "a", encoding="utf-8")
+        self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=self.qemu_out,
                                      stderr=subprocess.STDOUT)
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self):
-        for raw in iter(self.proc.stdout.readline, b""):
-            line = ANSI.sub("", raw.decode("utf-8", "replace")).rstrip("\r\n")
-            self.log.write(line + "\n")
-            self.log.flush()
-            self.history.append(line)
-            self.lines.put(line)
+        while not self.serial_path.exists():
+            if self.proc.poll() is not None:
+                return
+            time.sleep(0.1)
+        pending = b""
+        with open(self.serial_path, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    if self.proc.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                    continue
+                pending += chunk
+                *lines, pending = pending.split(b"\n")
+                for raw in lines:
+                    line = ANSI.sub("", raw.decode("utf-8", "replace")).rstrip("\r")
+                    self.log.write(line + "\n")
+                    self.log.flush()
+                    self.history.append(line)
+                    self.lines.put(line)
 
     def expect(self, pattern: str, timeout: float, fail_on=None) -> re.Match:
         """Wait for a serial log line matching pattern; return the match."""
@@ -202,7 +249,8 @@ class Qemu:
                 line = self.lines.get(timeout=0.5)
             except queue.Empty:
                 if self.proc.poll() is not None:
-                    raise RuntimeError(f"QEMU exited while waiting for /{pattern}/")
+                    tail = (self.workdir / "qemu-stderr.log").read_text(errors="replace")[-2000:]
+                    raise RuntimeError(f"QEMU exited while waiting for /{pattern}/: {tail}")
                 continue
             if bad and bad.search(line):
                 raise RuntimeError(f"unexpected line while waiting for /{pattern}/: {line}")
@@ -246,6 +294,7 @@ class Qemu:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         self.log.close()
+        self.qemu_out.close()
 
 
 # --------------------------------------------------------------------------
@@ -302,8 +351,12 @@ def run_boot(args) -> dict:
         results["idle_seconds"] = args.idle_seconds
         results["idle_refreshes"] = len(idle)
         results["ota_checks"] = server.requests
+        results["manifest_checks"] = server.manifest_requests
+        results["stock_firmware_downloads"] = server.stock_downloads
+        results["ignored_ai_server_offer"] = any("Ignoring firmware offer" in l for l in q.history)
         results["panics"] = [l for l in q.history if "Guru Meditation" in l or "abort()" in l]
-        results["ok"] = not results["panics"]
+        results["ok"] = (not results["panics"] and results["stock_firmware_downloads"] == 0
+                         and results["ignored_ai_server_offer"])
     finally:
         q.stop()
         server.stop()
@@ -387,6 +440,8 @@ def run_ota(args) -> dict:
         step("scenario error", False, repr(e))
     finally:
         server.stop()
+    step("stock firmware from the AI server is never downloaded", server.stock_downloads == 0,
+         f"{server.stock_downloads} download attempts")
     return {"steps": steps, "ok": bool(steps) and all(s["ok"] for s in steps),
             "ota_checks": server.requests}
 

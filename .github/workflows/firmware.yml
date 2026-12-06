@@ -84,6 +84,19 @@ jobs:
           . $IDF_PATH/export.sh
           python3 emulator/qemu_test.py ota --octal-psram --flash emu/base-merged.bin \
             --good-app emu/good-app.bin --crash-app emu/crash-app.bin --out emu/ota
+      - name: Show emulator logs and screenshots
+        if: always()
+        shell: bash
+        run: |
+          for f in emu/*/*-serial.log emu/*/qemu-stderr.log emu/*/*-results.json; do
+            [ -f "$f" ] || continue
+            echo "::group::$f"; tail -n 150 "$f"; echo "::endgroup::"
+          done
+          # Screenshots as base64 so they can be read from the job log too
+          for f in emu/*/*.png; do
+            [ -f "$f" ] || continue
+            echo "=====PNG $f"; base64 -w 0 "$f"; echo; echo "=====END"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
