@@ -326,7 +326,10 @@ NetworkResult<> Ota::CheckVersion() {
 #if CONFIG_CACCAGOTCHI_OWN_UPDATES
 // CaccaGotchi: firmware updates come from our own manifest, published with each
 // GitHub release. Format:
-//   {"builds": {"<BOARD_NAME>": {"version": "1.2.3", "url": "https://..."}}}
+//   {"builds": {"<BOARD_NAME>": {"version": "1.2.3", "url": "https://...",
+//       "assets": {"url": "https://...", "checksum": 12345, "length": 67890}}}}
+// "assets" is the assets partition image (speech models such as the wake word, sounds,
+// fonts). App updates never rewrite that partition, so it is compared on its own.
 // A failure here never blocks the AI connection; we just skip the update.
 void Ota::CheckOwnFirmwareManifest() {
     const char* url = CONFIG_CACCAGOTCHI_FIRMWARE_MANIFEST_URL;
@@ -362,6 +365,50 @@ void Ota::CheckOwnFirmwareManifest() {
     has_new_version_ = IsNewVersionAvailable(current_version_, firmware_version_);
     ESP_LOGI(TAG, "Firmware manifest: latest %s for %s (%s)", firmware_version_.c_str(), BOARD_NAME,
              has_new_version_ ? "update available" : "up to date");
+    // A newer app first: it brings its own idea of which assets it needs.
+    if (!has_new_version_) {
+        CheckOwnAssets(cJSON_GetObjectItem(build, "assets"));
+    }
+}
+
+// Compare the assets image in the manifest with the 12-byte header of the assets partition
+// (file count, checksum, length) and queue a download when they differ. Each manifest image
+// is tried once: a failed or mismatched download must not turn into a reboot loop.
+void Ota::CheckOwnAssets(cJSON* assets) {
+    cJSON* url = cJSON_IsObject(assets) ? cJSON_GetObjectItem(assets, "url") : nullptr;
+    cJSON* checksum = cJSON_IsObject(assets) ? cJSON_GetObjectItem(assets, "checksum") : nullptr;
+    cJSON* length = cJSON_IsObject(assets) ? cJSON_GetObjectItem(assets, "length") : nullptr;
+    if (!cJSON_IsString(url) || !IsValidUrl(url->valuestring) || !cJSON_IsNumber(checksum) ||
+        !cJSON_IsNumber(length)) {
+        return;  // older manifest without assets
+    }
+    auto partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "assets");
+    if (partition == nullptr) {
+        return;
+    }
+    uint32_t header[3] = {};
+    if (esp_partition_read(partition, 0, header, sizeof(header)) != ESP_OK) {
+        return;
+    }
+    uint32_t want_checksum = (uint32_t)checksum->valuedouble;
+    uint32_t want_length = (uint32_t)length->valuedouble;
+    if (header[1] == want_checksum && header[2] == want_length) {
+        ESP_LOGI(TAG, "Assets are up to date");
+        return;
+    }
+    char key[24];
+    snprintf(key, sizeof(key), "%08lx%08lx", (unsigned long)want_checksum, (unsigned long)want_length);
+    Settings tried("caccagotchi", true);
+    if (tried.GetString("assets_tried") == key) {
+        ESP_LOGW(TAG, "Assets %s were already tried once, not again", key);
+        return;
+    }
+    tried.SetString("assets_tried", key);
+    Settings settings("assets", true);
+    settings.SetString("download_url", url->valuestring);
+    has_assets_update_ = true;
+    ESP_LOGI(TAG, "New assets %s (have %08lx%08lx), download queued", key, (unsigned long)header[1],
+             (unsigned long)header[2]);
 }
 #endif
 

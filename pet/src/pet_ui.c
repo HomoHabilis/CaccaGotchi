@@ -17,10 +17,9 @@
 #define MENU_IDLE_MS 30000
 #define SAVE_EVERY_MS 300000
 
-LV_FONT_DECLARE(lv_font_unscii_8)
-LV_FONT_DECLARE(lv_font_unscii_16)
-#define FONT_S (&lv_font_unscii_8)
-#define FONT_L (&lv_font_unscii_16)
+/* unscii plus the accented letters Italian needs (pet_font.c) */
+#define FONT_S (&pet_font_8)
+#define FONT_L (&pet_font_16)
 
 /* ---------------------------------------------------------------- images */
 
@@ -83,8 +82,9 @@ typedef enum {
     ANIM_NONE, ANIM_EAT, ANIM_DRINK, ANIM_POTTY, ANIM_POTTY_FAIL, ANIM_FLUSH, ANIM_MEDICINE, ANIM_NO, ANIM_CHEER, ANIM_EAT_POOP,
 } anim_t;
 
-static const char *const MENU_LABELS[ICON_COUNT] = {
-    "Feed", "Drink", "Potty", "Clean", "Play", "Medicine", "Stats", "Poop log",
+static const char *const MENU_LABELS[PET_LANG_COUNT][ICON_COUNT] = {
+    {"Mangia", "Bevi", "Vasino", "Pulisci", "Gioca", "Medicina", "Stato", "Diario cacca"},
+    {"Feed", "Drink", "Potty", "Clean", "Play", "Medicine", "Stats", "Poop log"},
 };
 
 static struct {
@@ -178,6 +178,17 @@ static void save(void)
 {
     if (ui.pf.save) ui.pf.save(&ui.pet, sizeof(ui.pet));
     ui.last_save_ms = ui.now_ms;
+}
+
+/* Drop a multi-byte character that snprintf cut in half (Italian accents are 2 bytes). */
+static void utf8_trim(char *s)
+{
+    size_t n = strlen(s), i = n;
+    while (i > 0 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) i--;  /* continuation bytes */
+    if (i == 0 || ((unsigned char)s[i - 1] & 0x80) == 0) return;     /* ends in ASCII */
+    unsigned char lead = (unsigned char)s[i - 1];
+    size_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+    if (n - (i - 1) < need) s[i - 1] = '\0';
 }
 
 /* ---------------------------------------------------------------- bubble */
@@ -288,8 +299,8 @@ static void update_top(void)
     char buf[32];
     const pet_t *p = &ui.pet;
     if (ui.status[0]) snprintf(buf, sizeof buf, "%s", ui.status);
-    else if (p->stage == PET_STAGE_EGG) snprintf(buf, sizeof buf, "%s  egg", p->name);
-    else snprintf(buf, sizeof buf, "%s %s %ud", p->name, pet_stage_name((pet_stage_t)p->stage),
+    else if (p->stage == PET_STAGE_EGG) snprintf(buf, sizeof buf, PET_TR("%s  uovo", "%s  egg"), p->name);
+    else snprintf(buf, sizeof buf, PET_TR("%s %s %ugg", "%s %s %ud"), p->name, pet_stage_label((pet_stage_t)p->stage),
                   (unsigned)pet_age_days(p, now_s()));
     lv_label_set_text(ui.top_left, buf);
     int h, m;
@@ -309,7 +320,7 @@ static void update_bar(void)
         lv_obj_set_style_bg_color(ui.cells[i], on ? lv_color_black() : lv_color_white(), 0);
         lv_image_set_src(ui.icons[i], &icon_img[i][on].dsc);
     }
-    lv_label_set_text(ui.sel_label, MENU_LABELS[ui.sel]);
+    lv_label_set_text(ui.sel_label, MENU_LABELS[pet_lang][ui.sel]);
 }
 
 static void show_home_widgets(bool show)
@@ -383,11 +394,11 @@ static void show_food(void)
 {
     ui.screen = SCR_FOOD;
     ui.msel = 0;
-    open_overlay("FEED");
+    open_overlay(PET_TR("MANGIA", "FEED"));
     for (int i = 0; i < PET_FOOD_COUNT; i++) menu_row(26 + i * 36, 32, pet_food_name((pet_food_t)i), &item_img[i]);
-    menu_row(26 + 3 * 36, 24, "Back", NULL);
+    menu_row(26 + 3 * 36, 24, PET_TR("Indietro", "Back"), NULL);
     menu_highlight();
-    hint("BOOT next   PWR ok");
+    hint(PET_TR("BOOT avanti  PWR ok", "BOOT next   PWR ok"));
 }
 
 static lv_obj_t *stat_row(int y, const char *name, int value)
@@ -409,20 +420,26 @@ static void show_stats(void)
 {
     ui.screen = SCR_STATS;
     const pet_t *p = &ui.pet;
-    open_overlay("STATS");
+    open_overlay(PET_TR("STATO", "STATS"));
     int y = 26;
-    stat_row(y, "Food", (int)p->fullness); y += 17;
-    stat_row(y, "Water", (int)p->hydration); y += 17;
-    stat_row(y, "Fiber", (int)p->fiber); y += 17;
-    stat_row(y, "Fun", (int)p->happiness); y += 17;
-    stat_row(y, "Health", (int)p->health); y += 17;
-    stat_row(y, "Tummy", (int)p->bowel); y += 19;
+    stat_row(y, PET_TR("Cibo", "Food"), (int)p->fullness); y += 17;
+    stat_row(y, PET_TR("Acqua", "Water"), (int)p->hydration); y += 17;
+    stat_row(y, PET_TR("Fibre", "Fiber"), (int)p->fiber); y += 17;
+    stat_row(y, PET_TR("Gioia", "Fun"), (int)p->happiness); y += 17;
+    stat_row(y, PET_TR("Salute", "Health"), (int)p->health); y += 17;
+    stat_row(y, PET_TR("Pancia", "Tummy"), (int)p->bowel); y += 19;
     char buf[64];
-    snprintf(buf, sizeof buf, "Golden poops: %u\nAccidents: %u  Sick: %s", (unsigned)p->golden_poops,
-             (unsigned)p->accidents, p->sick ? "yes" : "no");
+    snprintf(buf, sizeof buf, PET_TR("Cacche d'oro: %u\nIncidenti: %u  Malato: %s", "Golden poops: %u\nAccidents: %u  Sick: %s"), (unsigned)p->golden_poops,
+             (unsigned)p->accidents, p->sick ? PET_TR("sì", "yes") : "no");
     lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
     lv_obj_set_pos(l, 6, y);
-    hint("any button: back");
+    /* the one setting: screen language */
+    lv_obj_t *row = mk_box(ui.ov, 4, 160, W - 8, 20);
+    lv_obj_set_style_radius(row, 4, 0);
+    l = mk_label(row, FONT_S, PET_TR("Lingua: Italiano", "Language: English"));
+    lv_obj_align(l, LV_ALIGN_LEFT_MID, 6, 0);
+    invert_box(row, true);
+    hint(PET_TR("BOOT indietro PWR lingua", "BOOT back  PWR language"));
 }
 
 static void show_log(void)
@@ -430,12 +447,12 @@ static void show_log(void)
     ui.screen = SCR_LOG;
     ui.msel = 0;
     const pet_t *p = &ui.pet;
-    open_overlay("POOP LOG");
+    open_overlay(PET_TR("DIARIO", "POOP LOG"));
     int64_t t = now_s();
     char buf[48];
     int n = p->log_count < 7 ? p->log_count : 7;
     if (!n) {
-        lv_obj_t *l = mk_label(ui.ov, FONT_S, "Nothing yet.\nThe best is\nyet to come.");
+        lv_obj_t *l = mk_label(ui.ov, FONT_S, PET_TR("Ancora niente.\nIl meglio deve\nancora venire.", "Nothing yet.\nThe best is\nyet to come."));
         lv_obj_set_pos(l, 8, 30);
     }
     for (int i = 0; i < n; i++) {
@@ -447,20 +464,20 @@ static void show_log(void)
             local_hm(e->time, &h, &m);
             snprintf(when, sizeof when, "%02d:%02d", h, m);
         } else {
-            snprintf(when, sizeof when, "%2dd ago", (int)(ago / 86400));
+            snprintf(when, sizeof when, PET_TR("%2dgg fa", "%2dd ago"), (int)(ago / 86400));
         }
-        static const char *where[] = {"pet", "floor", "you"};
+        static const char *where[PET_LANG_COUNT][3] = {{"vaso", "terra", "tu"}, {"pet", "floor", "you"}};
         char weight[8] = "";
         if (e->weight_hg) snprintf(weight, sizeof weight, "%dg", e->weight_hg * 100);
-        snprintf(buf, sizeof buf, "%-7s T%d %-5s %-5s%s", when, e->bristol, weight, where[e->where % 3],
+        snprintf(buf, sizeof buf, "%-7s T%d %-5s %-5s%s", when, e->bristol, weight, where[pet_lang][e->where % 3],
                  e->bristol == 4 && e->where == PET_POOP_TOILET ? " *" : "");
         lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
         lv_obj_set_pos(l, 6, 26 + i * 12);
     }
-    menu_row(118, 24, "Log my poop", NULL);
-    menu_row(146, 24, "Back", NULL);
+    menu_row(118, 24, PET_TR("Segna cacca", "Log my poop"), NULL);
+    menu_row(146, 24, PET_TR("Indietro", "Back"), NULL);
     menu_highlight();
-    hint("BOOT next   PWR ok");
+    hint(PET_TR("BOOT avanti  PWR ok", "BOOT next   PWR ok"));
 }
 
 static void draw_bristol_big(int type, int scale)
@@ -473,22 +490,22 @@ static void draw_bristol_big(int type, int scale)
 static const char *bristol_tip(int t)
 {
     switch (t) {
-    case 1: return "Constipated. Water\nand fiber, stat!";
-    case 2: return "A bit stuck. More\nwater please.";
-    case 3: return "Normal. Nicely\ndone.";
-    case 4: return "The ideal poop.\nFrame it!";
-    case 5: return "Soft. Could use\nmore fiber.";
-    case 6: return "Mushy. Hydrate and\ntake it easy.";
-    default: return "Liquid. Drink lots,\ndoctor if it lasts.";
+    case 1: return PET_TR("Stitichezza. Acqua\ne fibre, subito!", "Constipated. Water\nand fiber, stat!");
+    case 2: return PET_TR("Un po' bloccato.\nPiù acqua, grazie.", "A bit stuck. More\nwater please.");
+    case 3: return PET_TR("Normale.\nBen fatto.", "Normal. Nicely\ndone.");
+    case 4: return PET_TR("La cacca ideale.\nDa incorniciare!", "The ideal poop.\nFrame it!");
+    case 5: return PET_TR("Molle. Servono\npiù fibre.", "Soft. Could use\nmore fiber.");
+    case 6: return PET_TR("Pappetta. Bevi e\nvacci piano.", "Mushy. Hydrate and\ntake it easy.");
+    default: return PET_TR("Liquida. Bevi tanto,\ndottore se continua.", "Liquid. Drink lots,\ndoctor if it lasts.");
     }
 }
 
 static void show_bristol_picker(void)
 {
     ui.screen = SCR_BRISTOL;
-    open_overlay("MY POOP");
+    open_overlay(PET_TR("MIA CACCA", "MY POOP"));
     char buf[32];
-    snprintf(buf, sizeof buf, "Type %d", ui.bristol);
+    snprintf(buf, sizeof buf, PET_TR("Tipo %d", "Type %d"), ui.bristol);
     lv_obj_t *l = mk_label(ui.ov, FONT_L, buf);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 28);
     draw_bristol_big(ui.bristol, 3);
@@ -500,15 +517,15 @@ static void show_bristol_picker(void)
     l = mk_label(ui.ov, FONT_S, bristol_tip(ui.bristol));
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 110);
-    hint("BOOT next   PWR ok");
+    hint(PET_TR("BOOT avanti  PWR ok", "BOOT next   PWR ok"));
 }
 
 static void show_weight_picker(void)
 {
     ui.screen = SCR_WEIGHT;
-    open_overlay("HOW MUCH?");
+    open_overlay(PET_TR("QUANTA?", "HOW MUCH?"));
     char buf[32];
-    snprintf(buf, sizeof buf, "Type %d, %s", ui.bristol, pet_bristol_name(ui.bristol));
+    snprintf(buf, sizeof buf, PET_TR("Tipo %d, %s", "Type %d, %s"), ui.bristol, pet_bristol_name(ui.bristol));
     lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 28);
     snprintf(buf, sizeof buf, "%d g", ui.weight_hg * 100);
@@ -525,18 +542,18 @@ static void show_weight_picker(void)
     lv_obj_t *im = lv_image_create(ui.ov);
     lv_image_set_src(im, &big_img.dsc);
     lv_obj_align(im, LV_ALIGN_TOP_MID, 0, 76);
-    l = mk_label(ui.ov, FONT_S, "Your CaccaGotchi\nwill eat it. Yum?");
+    l = mk_label(ui.ov, FONT_S, PET_TR("Il tuo CaccaGotchi\nla mangerà. Gnam?", "Your CaccaGotchi\nwill eat it. Yum?"));
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 112);
-    hint("BOOT +100 g  PWR log it");
+    hint(PET_TR("BOOT +100 g  PWR segna", "BOOT +100 g  PWR log it"));
 }
 
 static void show_potty_result(const pet_result_t *r)
 {
     ui.screen = SCR_RESULT;
-    open_overlay(r->golden ? "GOLDEN POOP!" : "POTTY REPORT");
+    open_overlay(r->golden ? PET_TR("CACCA D'ORO!", "GOLDEN POOP!") : PET_TR("REFERTO", "POTTY REPORT"));
     char buf[48];
-    snprintf(buf, sizeof buf, "Bristol type %d", r->bristol);
+    snprintf(buf, sizeof buf, PET_TR("Bristol tipo %d", "Bristol type %d"), r->bristol);
     lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 28);
     draw_bristol_big(r->bristol, 3);
@@ -551,15 +568,15 @@ static void show_potty_result(const pet_result_t *r)
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 100);
     if (r->golden) {
-        snprintf(buf, sizeof buf, "Golden poops: %u", (unsigned)ui.pet.golden_poops);
+        snprintf(buf, sizeof buf, PET_TR("Cacche d'oro: %u", "Golden poops: %u"), (unsigned)ui.pet.golden_poops);
         l = mk_label(ui.ov, FONT_S, buf);
         lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 126);
         if (ui.pet.golden_poops == 5) {
-            l = mk_label(ui.ov, FONT_S, "You earned a CROWN!");
+            l = mk_label(ui.ov, FONT_S, PET_TR("Hai vinto la CORONA!", "You earned a CROWN!"));
             lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 142);
         }
     }
-    hint("any button: back");
+    hint(PET_TR("un tasto: indietro", "any button: back"));
 }
 
 static void show_gone(void)
@@ -573,16 +590,16 @@ static void show_gone(void)
     lv_image_set_src(im, &pet_img.dsc);
     lv_obj_align(im, LV_ALIGN_TOP_MID, 0, 6);
     char buf[96];
-    snprintf(buf, sizeof buf, "%s went down the drain to live with the fishies.", ui.pet.name);
+    snprintf(buf, sizeof buf, PET_TR("%s è finito nello scarico a vivere coi pesciolini.", "%s went down the drain to live with the fishies."), ui.pet.name);
     lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
     lv_obj_set_width(l, W - 20);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 86);
-    l = mk_label(ui.ov, FONT_S, "Too many poops on the\nfloor, too little care.");
+    l = mk_label(ui.ov, FONT_S, PET_TR("Troppe cacche a terra,\npoche coccole.", "Too many poops on the\nfloor, too little care."));
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 124);
-    hint("PWR: new egg");
+    hint(PET_TR("PWR: nuovo uovo", "PWR: new egg"));
 }
 
 /* ---------------------------------------------------------------- game */
@@ -591,11 +608,11 @@ static void game_labels(void)
 {
     char buf[48];
     if (ui.round >= 5) return;
-    snprintf(buf, sizeof buf, "ROUND %d/5   WINS %d", ui.round + 1, ui.wins);
+    snprintf(buf, sizeof buf, PET_TR("TURNO %d/5   VINTE %d", "ROUND %d/5   WINS %d"), ui.round + 1, ui.wins);
     lv_label_set_text(ui.top_left, buf);
     lv_label_set_text(ui.top_right, "");
-    lv_label_set_text(ui.sel_label, ui.reveal ? (ui.guess == ui.dir ? "Got it!" : "Nope!")
-                                               : "<BOOT  which way?  PWR>");
+    lv_label_set_text(ui.sel_label, ui.reveal ? (ui.guess == ui.dir ? PET_TR("Indovinato!", "Got it!") : PET_TR("No!", "Nope!"))
+                                               : PET_TR("<BOOT  dove va?  PWR>", "<BOOT  which way?  PWR>"));
 }
 
 static void start_game(void)
@@ -746,7 +763,7 @@ static void go_home(void)
 static void activate(int item)
 {
     if (ui.pet.stage == PET_STAGE_EGG && item != ICON_STATS && item != ICON_LOG) {
-        say("Shh... the egg is\nabout to hatch!", 0);
+        say(PET_TR("Shh... l'uovo sta\nper schiudersi!", "Shh... the egg is\nabout to hatch!"), 0);
         return;
     }
     switch (item) {
@@ -773,15 +790,15 @@ static const char *event_text(pet_event_t e)
 {
     static char buf[48];
     switch (e) {
-    case PET_EV_HATCHED: snprintf(buf, sizeof buf, "Hello world!\nI'm %s!", ui.pet.name); return buf;
-    case PET_EV_GREW: snprintf(buf, sizeof buf, "I grew!\nNow I'm a %s.", pet_stage_name((pet_stage_t)ui.pet.stage)); return buf;
-    case PET_EV_NEEDS_POTTY: return "I need to go!!";
-    case PET_EV_ACCIDENT: return "Oops... too late.";
-    case PET_EV_SICK: return "I don't feel\nso good...";
-    case PET_EV_HUNGRY: return "I'm hungry!";
-    case PET_EV_THIRSTY: return "Water please!";
-    case PET_EV_FELL_ASLEEP: return "Good night...";
-    case PET_EV_WOKE_UP: return "Good morning!";
+    case PET_EV_HATCHED: snprintf(buf, sizeof buf, PET_TR("Ciao mondo!\nSono %s!", "Hello world!\nI'm %s!"), ui.pet.name); return buf;
+    case PET_EV_GREW: snprintf(buf, sizeof buf, PET_TR("Sono cresciuto!\nOra sono un %s.", "I grew!\nNow I'm a %s."), pet_stage_label((pet_stage_t)ui.pet.stage)); return buf;
+    case PET_EV_NEEDS_POTTY: return PET_TR("Mi scappa!!", "I need to go!!");
+    case PET_EV_ACCIDENT: return PET_TR("Ops... troppo tardi.", "Oops... too late.");
+    case PET_EV_SICK: return PET_TR("Non mi sento\nmolto bene...", "I don't feel\nso good...");
+    case PET_EV_HUNGRY: return PET_TR("Ho fame!", "I'm hungry!");
+    case PET_EV_THIRSTY: return PET_TR("Acqua, per favore!", "Water please!");
+    case PET_EV_FELL_ASLEEP: return PET_TR("Buonanotte...", "Good night...");
+    case PET_EV_WOKE_UP: return PET_TR("Buongiorno!", "Good morning!");
     default: return NULL;
     }
 }
@@ -823,7 +840,7 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         } else if (boot) {
             /* hold BOOT on the home screen to talk */
             if (ui.pf.talk) ui.pf.talk();
-            else say("Hold BOOT on the\ndevice to talk!", 0);
+            else say(PET_TR("Tieni premuto BOOT\nper parlarmi!", "Hold BOOT on the\ndevice to talk!"), 0);
         } else {
             activate(ui.sel);
         }
@@ -859,6 +876,12 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         if (!boot) pet_ui_new_egg();
         break;
     case SCR_STATS:
+        if (boot) { go_home(); break; }
+        pet_lang = (pet_lang_t)((pet_lang + 1) % PET_LANG_COUNT);
+        if (ui.pf.save_lang) ui.pf.save_lang((int)pet_lang);
+        update_bar();
+        show_stats();
+        break;
     case SCR_RESULT:
     default:
         go_home();
@@ -937,6 +960,7 @@ void pet_ui_notice(const char *text)
 void pet_ui_set_status(const char *text)
 {
     snprintf(ui.status, sizeof ui.status, "%s", text ? text : "");
+    utf8_trim(ui.status);
     if (ui.screen == SCR_HOME) update_top();
 }
 
@@ -947,7 +971,7 @@ void pet_ui_new_egg(void)
     save();
     ui.sel = 0;
     go_home();
-    say("A new egg!", 0);
+    say(PET_TR("Un uovo nuovo!", "A new egg!"), 0);
 }
 
 pet_t *pet_ui_pet(void) { return &ui.pet; }
@@ -959,6 +983,8 @@ void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform)
     memset(&ui, 0, sizeof(ui));
     ui.pf = *platform;
     ui.floor_override = -1;
+    int lang = ui.pf.load_lang ? ui.pf.load_lang() : -1;
+    pet_lang = lang >= 0 && lang < PET_LANG_COUNT ? (pet_lang_t)lang : PET_LANG_IT;
 
     size_t n = ui.pf.load ? ui.pf.load(&ui.pet, sizeof(ui.pet)) : 0;
     pet_t loaded;
@@ -1027,5 +1053,5 @@ void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform)
     }
 
     go_home();
-    if (ui.pet.stage == PET_STAGE_EGG) say("An egg! Keep it\ncompany a moment.", 4000);
+    if (ui.pet.stage == PET_STAGE_EGG) say(PET_TR("Un uovo! Fagli\ncompagnia un po'.", "An egg! Keep it\ncompany a moment."), 4000);
 }

@@ -1022,7 +1022,7 @@ list(APPEND SOURCES ${BOARD_SOURCES})
 # pet_display.cc lives with the real board and is reused by the QEMU board.
 if(CONFIG_CACCAGOTCHI_PET)
     set(PET_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../pet)
-    list(APPEND SOURCES ${PET_DIR}/src/pet.c ${PET_DIR}/src/pet_gfx.c ${PET_DIR}/src/pet_ui.c)
+    list(APPEND SOURCES ${PET_DIR}/src/pet.c ${PET_DIR}/src/pet_gfx.c ${PET_DIR}/src/pet_ui.c ${PET_DIR}/src/pet_font.c)
     list(APPEND INCLUDE_DIRS ${PET_DIR}/include)
     set(PET_DISPLAY_SRC "${CMAKE_CURRENT_SOURCE_DIR}/boards/waveshare/esp32-s3-epaper-1.54/pet_display.cc")
     if(NOT PET_DISPLAY_SRC IN_LIST SOURCES)

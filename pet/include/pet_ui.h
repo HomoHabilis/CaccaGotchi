@@ -26,6 +26,10 @@
 extern "C" {
 #endif
 
+/* unscii 8/16 plus the accented letters and quotes Italian text needs (pet_font.c) */
+LV_FONT_DECLARE(pet_font_8)
+LV_FONT_DECLARE(pet_font_16)
+
 typedef enum { PET_BTN_BOOT, PET_BTN_PWR } pet_button_t;
 typedef enum { PET_PRESS_CLICK, PET_PRESS_LONG } pet_press_t;
 typedef enum { PET_BEEP_ATTENTION, PET_BEEP_HAPPY, PET_BEEP_SAD, PET_BEEP_CLICK } pet_beep_t;
@@ -39,6 +43,8 @@ typedef struct {
     uint32_t (*random)(void);
     uint32_t idle_frame_ms;         /* idle animation period, 0 = 1000 */
     void (*talk)(void);             /* optional: start/stop a voice conversation */
+    int (*load_lang)(void);         /* optional: saved pet_lang_t, -1 if none */
+    void (*save_lang)(int lang);    /* optional: kept apart from the pet, so a new egg keeps it */
 } pet_platform_t;
 
 /* Build the UI on `parent` (a 200x200 screen) and load or create the pet. */

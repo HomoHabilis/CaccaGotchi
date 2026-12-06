@@ -107,6 +107,14 @@ static void plat_save(const void *buf, size_t len)
 }
 static void plat_beep(pet_beep_t k) { js_beep((int)k); }
 
+EM_JS(int, js_load_lang, (void), {
+    const s = localStorage.getItem("caccagotchi.lang");
+    return s === null ? -1 : parseInt(s, 10);
+});
+EM_JS(void, js_save_lang, (int lang), { localStorage.setItem("caccagotchi.lang", String(lang)); });
+static int plat_load_lang(void) { return js_load_lang(); }
+static void plat_save_lang(int lang) { js_save_lang(lang); }
+
 #else
 
 static double fake_ms; /* advanced by the script */
@@ -116,6 +124,13 @@ static int plat_utc_offset(void) { return 60; }
 static size_t plat_load(void *buf, size_t len) { (void)buf; (void)len; return 0; }
 static void plat_save(const void *buf, size_t len) { (void)buf; (void)len; }
 static void plat_beep(pet_beep_t k) { (void)k; }
+/* CACCAGOTCHI_LANG=en renders the English screens */
+static int plat_load_lang(void)
+{
+    const char *l = getenv("CACCAGOTCHI_LANG");
+    return l && strcmp(l, "en") == 0 ? PET_LANG_EN : -1;
+}
+static void plat_save_lang(int lang) { (void)lang; }
 
 #endif
 
@@ -234,6 +249,8 @@ static void setup(void)
         .beep = plat_beep,
         .random = plat_random,
         .idle_frame_ms = 1000,
+        .load_lang = plat_load_lang,
+        .save_lang = plat_save_lang,
     };
     pet_ui_create(scr, &pf);
 }
