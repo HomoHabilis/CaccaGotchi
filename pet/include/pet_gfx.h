@@ -61,7 +61,7 @@ typedef struct {
 } gfx_scene_t;
 
 typedef enum {
-    ITEM_NONE, ITEM_MEAL, ITEM_VEGGIES, ITEM_SNACK, ITEM_WATER, ITEM_PILL,
+    ITEM_NONE, ITEM_MEAL, ITEM_VEGGIES, ITEM_SNACK, ITEM_WATER, ITEM_PILL, ITEM_POOP,
 } gfx_item_t;
 
 #define GFX_SCENE_W 200

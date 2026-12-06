@@ -27,6 +27,7 @@ extern "C" {
 #define PET_LOG_LEN      16
 #define PET_MAX_FLOOR    4
 #define PET_EVENT_QUEUE  8
+#define PET_POOP_MAX_HG  10 /* 1 kg */
 /* Times before 2020 mean "clock not set yet": the pet waits. */
 #define PET_MIN_VALID_TIME 1577836800
 
@@ -65,8 +66,9 @@ typedef enum {
 
 typedef struct {
     int64_t time;
-    uint8_t bristol; /* 1..7 */
-    uint8_t where;   /* pet_poop_where_t */
+    uint8_t bristol;   /* 1..7 */
+    uint8_t where;     /* pet_poop_where_t */
+    uint8_t weight_hg; /* weight in 100 g steps, 0 = not given (fits in old padding) */
 } pet_poop_t;
 
 typedef enum {
@@ -151,7 +153,8 @@ typedef enum {
     PET_ACT_FLUSH,
     PET_ACT_PLAY,     /* arg: games won out of 5 (the UI runs the game) */
     PET_ACT_MEDICINE,
-    PET_ACT_LOG_POOP, /* arg: the owner's own Bristol type 1..7 */
+    PET_ACT_LOG_POOP, /* arg: the owner's own Bristol type 1..7, arg2: weight in 100 g (0 = not given);
+                         the CaccaGotchi eats it */
     PET_ACT_COUNT,
 } pet_action_t;
 
@@ -174,9 +177,13 @@ typedef struct {
     const char *description; /* for the MCP tool / voice assistant */
     const char *arg_name;    /* NULL if no argument */
     int arg_min, arg_max;
+    const char *arg2_name;   /* optional second argument, NULL if none */
+    int arg2_min, arg2_max;
 } pet_action_info_t;
 
 const pet_action_info_t *pet_action_info(pet_action_t a);
+pet_result_t pet_do2(pet_t *p, pet_action_t a, int arg, int arg2, int64_t now);
+/* pet_do2 with arg2 = 0 */
 pet_result_t pet_do(pet_t *p, pet_action_t a, int arg, int64_t now);
 
 /* Compact JSON status for an MCP "get_status" tool. Returns bytes written. */

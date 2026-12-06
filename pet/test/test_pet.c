@@ -164,6 +164,30 @@ static void test_waits_for_clock(void)
     CHECK(p.stage == PET_STAGE_BABY && p.last_update == T0 + 200);
 }
 
+static void test_owner_poop_feeds_pet(void)
+{
+    int64_t t = T0;
+    pet_t p;
+    hatch(&p, &t);
+    p.fullness = 20;
+    p.gut = 0;
+    CHECK(pet_do2(&p, PET_ACT_LOG_POOP, 4, 11, t).status == PET_INVALID); /* > 1 kg */
+    pet_result_t r = pet_do2(&p, PET_ACT_LOG_POOP, 4, 3, t);
+    CHECK(r.status == PET_OK);
+    CHECK(p.fullness > 20 + 20 && p.gut > 10); /* 300 g is a real meal */
+    CHECK(strstr(r.msg, "300 g") != NULL);
+    CHECK(pet_log_get(&p, 0)->weight_hg == 3 && pet_log_get(&p, 0)->where == PET_POOP_OWNER);
+    float junk = p.junk;
+    pet_do2(&p, PET_ACT_LOG_POOP, 7, 2, t);
+    CHECK(p.junk > junk); /* runny poop is junk food */
+    /* no weight given still feeds, and is logged as unknown */
+    p.fullness = 20;
+    pet_do(&p, PET_ACT_LOG_POOP, 4, t);
+    CHECK(p.fullness > 20 && pet_log_get(&p, 0)->weight_hg == 0);
+    /* the struct did not grow: old saves still load */
+    CHECK(sizeof(pet_poop_t) == 16);
+}
+
 static void test_save_roundtrip(void)
 {
     int64_t t = T0;
@@ -193,6 +217,7 @@ int main(void)
     test_owner_log_and_args();
     test_save_roundtrip();
     test_waits_for_clock();
+    test_owner_poop_feeds_pet();
     if (failures) {
         printf("%d check(s) failed\n", failures);
         return 1;

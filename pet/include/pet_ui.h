@@ -46,8 +46,9 @@ void pet_ui_tick(uint32_t ms);
 void pet_ui_button(pet_button_t btn, pet_press_t press);
 
 /* Run an action as if chosen from the menu, with its animation. For MCP
- * tools and voice commands. PET_ACT_PLAY skips the game: arg = rounds won. */
-pet_result_t pet_ui_do(pet_action_t action, int arg);
+ * tools and voice commands. PET_ACT_PLAY skips the game: arg = rounds won.
+ * arg2 is the optional second argument (log_poop: weight in 100 g). */
+pet_result_t pet_ui_do(pet_action_t action, int arg, int arg2);
 /* Show a speech bubble, e.g. the assistant's reply. */
 void pet_ui_say(const char *text, uint32_t ms);
 /* Full-screen system message (Wi-Fi setup, activation code, power off).

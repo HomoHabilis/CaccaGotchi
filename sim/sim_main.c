@@ -167,9 +167,9 @@ EMSCRIPTEN_KEEPALIVE void sim_reset_clock(void)
 }
 
 /* Run an action the way an MCP tool would. Returns the status. */
-EMSCRIPTEN_KEEPALIVE int sim_do(int action, int arg)
+EMSCRIPTEN_KEEPALIVE int sim_do(int action, int arg, int arg2)
 {
-    pet_result_t r = pet_ui_do((pet_action_t)action, arg);
+    pet_result_t r = pet_ui_do((pet_action_t)action, arg, arg2);
     return (int)r.status;
 }
 

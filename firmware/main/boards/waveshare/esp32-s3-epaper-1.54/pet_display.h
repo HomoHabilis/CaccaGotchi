@@ -32,7 +32,7 @@ public:
     // Button presses from the board, called from the button task.
     void Button(pet_button_t button, pet_press_t press);
     // Runs a pet action as a voice/MCP tool would; returns the pet's answer.
-    pet_result_t Do(pet_action_t action, int arg);
+    pet_result_t Do(pet_action_t action, int arg, int arg2 = 0);
     std::string StatusJson();
 
     static void RegisterMcpTools(PetDisplay* display);

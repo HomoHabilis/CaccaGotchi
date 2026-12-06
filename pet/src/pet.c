@@ -58,12 +58,13 @@ pet_event_t pet_next_event(pet_t *p)
     return e;
 }
 
-static void log_poop(pet_t *p, int64_t t, int bristol, pet_poop_where_t where)
+static void log_poop(pet_t *p, int64_t t, int bristol, pet_poop_where_t where, int weight_hg)
 {
     pet_poop_t *e = &p->log[p->log_head];
     e->time = t;
     e->bristol = (uint8_t)bristol;
     e->where = (uint8_t)where;
+    e->weight_hg = (uint8_t)weight_hg;
     p->log_head = (p->log_head + 1) % PET_LOG_LEN;
     if (p->log_count < PET_LOG_LEN) p->log_count++;
 }
@@ -186,7 +187,7 @@ static void step(pet_t *p, int64_t t, float dt_s)
         p->accidents++;
         p->bowel = 0;
         p->happiness -= 10;
-        log_poop(p, t, b, PET_POOP_FLOOR);
+        log_poop(p, t, b, PET_POOP_FLOOR, 0);
         push_event(p, PET_EV_ACCIDENT);
     }
     warn_once(p, p->bowel >= BOWEL_URGENT, WARN_POTTY, PET_EV_NEEDS_POTTY);
@@ -292,16 +293,17 @@ const char *pet_bristol_name(int type)
 static const pet_action_info_t ACTIONS[PET_ACT_COUNT] = {
     [PET_ACT_FEED] = {"feed", "Feed",
         "Feed the pet. food: 0 = meal (filling), 1 = veggies (fiber), 2 = snack (fun, junk).",
-        "food", 0, PET_FOOD_COUNT - 1},
-    [PET_ACT_DRINK] = {"drink", "Drink", "Give the pet a glass of water.", NULL, 0, 0},
+        "food", 0, PET_FOOD_COUNT - 1, NULL, 0, 0},
+    [PET_ACT_DRINK] = {"drink", "Drink", "Give the pet a glass of water.", NULL, 0, 0, NULL, 0, 0},
     [PET_ACT_POTTY] = {"potty", "Potty",
-        "Take the pet to the toilet. Works when it needs to go; reports the Bristol type.", NULL, 0, 0},
-    [PET_ACT_FLUSH] = {"flush", "Clean", "Clean up poops left on the floor.", NULL, 0, 0},
-    [PET_ACT_PLAY] = {"play", "Play", "Play with the pet. won: rounds won out of 5.", "won", 0, 5},
-    [PET_ACT_MEDICINE] = {"medicine", "Medicine", "Give medicine. Only helps when the pet is sick.", NULL, 0, 0},
+        "Take the pet to the toilet. Works when it needs to go; reports the Bristol type.", NULL, 0, 0, NULL, 0, 0},
+    [PET_ACT_FLUSH] = {"flush", "Clean", "Clean up poops left on the floor.", NULL, 0, 0, NULL, 0, 0},
+    [PET_ACT_PLAY] = {"play", "Play", "Play with the pet. won: rounds won out of 5.", "won", 0, 5, NULL, 0, 0},
+    [PET_ACT_MEDICINE] = {"medicine", "Medicine", "Give medicine. Only helps when the pet is sick.", NULL, 0, 0, NULL, 0, 0},
     [PET_ACT_LOG_POOP] = {"log_poop", "Log mine",
-        "Log the owner's own poop on the Bristol stool scale (1 = hard lumps ... 4 = ideal ... 7 = liquid).",
-        "bristol", 1, 7},
+        "Log the owner's own poop: Bristol stool scale type (1 = hard lumps ... 4 = ideal ... 7 = liquid) "
+        "and weight in 100 g steps (1 = 100 g ... 10 = 1 kg, 0 = unknown). The CaccaGotchi eats it.",
+        "bristol", 1, 7, "weight_hg", 0, PET_POOP_MAX_HG},
 };
 
 const pet_action_info_t *pet_action_info(pet_action_t a)
@@ -317,25 +319,77 @@ static pet_result_t res(pet_status_t s, const char *msg)
 
 pet_result_t pet_do(pet_t *p, pet_action_t a, int arg, int64_t now)
 {
+    return pet_do2(p, a, arg, 0, now);
+}
+
+/* The CaccaGotchi eats its owner's poop: 100 g is a decent snack, and the
+ * Bristol type decides how good it was. */
+static pet_result_t eat_owner_poop(pet_t *p, int type, int hg, char *msg, size_t len)
+{
+    pet_result_t r = res(PET_OK, msg);
+    int grams = hg * 100;
+    if (hg == 0) hg = 2; /* weight not given: call it 200 g */
+    const char *tip;
+    if (p->fullness >= 95) {
+        snprintf(msg, len, "Stuffed! Saving it for later.");
+        return r;
+    }
+    float w = (float)hg;
+    p->fullness += 7 * w;
+    p->gut += 5 * w;
+    if (type <= 2) {
+        p->fiber += 2 * w;
+        p->hydration -= 2 * w;
+        tip = "Crunchy! You need water.";
+    } else if (type <= 4) {
+        p->fiber += 4 * w;
+        p->happiness += 2 * w + 8;
+        tip = type == 4 ? "Perfection! Proud of you." : "Yum! Textbook stuff.";
+    } else if (type == 5) {
+        p->fiber += 2 * w;
+        p->happiness += w;
+        tip = "Soft. Eat more fiber!";
+    } else {
+        p->junk += 4 * w;
+        p->hydration += 3 * w;
+        tip = "Slurp! Hydrate, doctor if it lasts.";
+    }
+    if (grams) snprintf(msg, len, "%d g! %s", grams, tip);
+    else snprintf(msg, len, "%s", tip);
+    if (p->fullness > 100) {
+        p->junk += 5;
+        snprintf(msg, len, "BURP. %s", tip);
+    }
+    return r;
+}
+
+pet_result_t pet_do2(pet_t *p, pet_action_t a, int arg, int arg2, int64_t now)
+{
+    static char msg[48];
     const pet_action_info_t *info = pet_action_info(a);
     if (!info) return res(PET_INVALID, "Unknown action.");
     if (info->arg_name && (arg < info->arg_min || arg > info->arg_max))
+        return res(PET_INVALID, "Bad argument.");
+    if (info->arg2_name && (arg2 < info->arg2_min || arg2 > info->arg2_max))
         return res(PET_INVALID, "Bad argument.");
 
     pet_update(p, now);
 
     if (a == PET_ACT_LOG_POOP) {
-        /* the human can always log, even with no pet */
-        log_poop(p, now, arg, PET_POOP_OWNER);
+        /* the human can always log, even when there is no pet to feed */
+        log_poop(p, now, arg, PET_POOP_OWNER, arg2);
         p->owner_logs++;
-        p->happiness = clampf(p->happiness + 5);
-        if (arg <= 2) return res(PET_OK, "Hard work! Drink water, eat fiber.");
-        if (arg <= 4) {
-            p->happiness = clampf(p->happiness + 10);
-            return res(PET_OK, "Textbook! I'm so proud of you.");
-        }
-        if (arg == 5) return res(PET_OK, "A bit soft. More fiber!");
-        return res(PET_OK, "Uh oh. Hydrate! Doctor if it lasts.");
+        if (p->stage == PET_STAGE_EGG || p->stage == PET_STAGE_GONE)
+            return res(PET_OK, "Logged. Nobody to eat it...");
+        p->happiness += 5;
+        pet_result_t r = eat_owner_poop(p, arg, arg2, msg, sizeof msg);
+        p->fullness = clampf(p->fullness);
+        p->hydration = clampf(p->hydration);
+        p->fiber = clampf(p->fiber);
+        p->junk = clampf(p->junk);
+        p->happiness = clampf(p->happiness);
+        if (p->gut > 100) p->gut = 100;
+        return r;
     }
 
     if (p->stage == PET_STAGE_EGG) return res(PET_INVALID, "I'm still an egg!");
@@ -369,7 +423,7 @@ pet_result_t pet_do(pet_t *p, pet_action_t a, int arg, int64_t now)
             break;
         }
         r.bristol = bristol_for(p);
-        log_poop(p, now, r.bristol, PET_POOP_TOILET);
+        log_poop(p, now, r.bristol, PET_POOP_TOILET, 0);
         p->toilet_poops++;
         p->bowel = 0;
         p->happiness += 8;
