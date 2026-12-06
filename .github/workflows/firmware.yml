@@ -151,19 +151,8 @@ jobs:
         shell: bash
         run: |
           . $IDF_PATH/export.sh
-          # DEBUG: repeat to catch the flaky failure, print full logs
-          fails=0
-          for i in 1 2 3 4 5 6; do
-            echo "########## OTA run $i"
-            python3 emulator/qemu_test.py ota --flash emu/base-merged.bin \
-              --good-app emu/good-app.bin --crash-app emu/crash-app.bin --out emu/ota-$i > emu/ota-$i.out 2>&1 || fails=$((fails+1))
-            grep "\[test\]" emu/ota-$i.out
-            for f in emu/ota-$i/*-serial.log emu/ota-$i/qemu-stderr.log; do
-              echo "::group::run $i $f"; cat "$f"; echo "::endgroup::"
-            done
-          done
-          echo "OTA failures: $fails of 6"
-          [ "$fails" = 0 ]
+          python3 emulator/qemu_test.py ota --flash emu/base-merged.bin \
+            --good-app emu/good-app.bin --crash-app emu/crash-app.bin --out emu/ota
       - name: Show emulator logs and screenshots
         if: always()
         shell: bash
@@ -188,5 +177,5 @@ jobs:
           name: emulator-results
           path: |
             emu/boot/
-            emu/ota*/
+            emu/ota/
             !emu/**/qemu_flash.bin
