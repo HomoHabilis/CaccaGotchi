@@ -27,6 +27,8 @@ extern "C" {
 #define PET_LOG_LEN      16
 #define PET_MAX_FLOOR    4
 #define PET_EVENT_QUEUE  8
+/* Times before 2020 mean "clock not set yet": the pet waits. */
+#define PET_MIN_VALID_TIME 1577836800
 
 typedef enum {
     PET_STAGE_EGG,

@@ -232,6 +232,13 @@ static void step(pet_t *p, int64_t t, float dt_s)
 
 void pet_update(pet_t *p, int64_t now)
 {
+    /* no clock yet (device before Wi-Fi): stand still */
+    if (now < PET_MIN_VALID_TIME) return;
+    /* created before the clock was set: start life now */
+    if (p->last_update < PET_MIN_VALID_TIME) {
+        p->born = p->last_update = now;
+        return;
+    }
     if (now <= p->last_update) return;
     int64_t t = p->last_update;
     if (now - t > MAX_CATCHUP_SECS) t = now - MAX_CATCHUP_SECS;
