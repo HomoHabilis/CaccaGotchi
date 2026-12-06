@@ -10,11 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, e.g. 0.1.0 (tagged v0.1.0 on the selected branch)"
+        description: "Version to release, e.g. 0.2.1 (a leading v is fine; tagged v0.2.1 on the selected branch)"
         required: true
 
 env:
-  TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
+  # "0.2.1", "v0.2.1" and a tag push all end up as TAG=v0.2.1 (see Normalize version).
+  RAW_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
 
 permissions:
   contents: write
@@ -28,6 +29,15 @@ jobs:
         variant: [v1, v2]
     steps:
       - uses: actions/checkout@v4
+      - name: Normalize version
+        shell: bash
+        run: |
+          v=$(printf '%s' "$RAW_VERSION" | sed -E 's/^[vV]+//')
+          if ! [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::Version must be numbers and dots, like 0.2.1 (got '$RAW_VERSION')"
+            exit 1
+          fi
+          echo "TAG=v$v" >> "$GITHUB_ENV"
       - name: Build ${{ matrix.variant }}
         working-directory: firmware
         shell: bash
@@ -49,6 +59,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Normalize version
+        shell: bash
+        run: |
+          v=$(printf '%s' "$RAW_VERSION" | sed -E 's/^[vV]+//')
+          if ! [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::Version must be numbers and dots, like 0.2.1 (got '$RAW_VERSION')"
+            exit 1
+          fi
+          echo "TAG=v$v" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           pattern: dist-*

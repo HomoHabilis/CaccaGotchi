@@ -523,7 +523,9 @@ bool Ota::StartUpgrade(std::function<void(int progress, size_t speed)> callback)
 // firmware instead of being reported as an error.
 std::expected<std::vector<int>, std::string> Ota::ParseVersion(const std::string& version) {
     std::vector<int> version_numbers;
-    size_t start = 0;
+    // CaccaGotchi: accept a leading "v" ("v0.2.0"), as in our release tags. Release v0.2.0 was
+    // built with that string as its version, and must still be able to update itself.
+    size_t start = (!version.empty() && (version[0] == 'v' || version[0] == 'V')) ? 1 : 0;
 
     while (true) {
         size_t end = version.find('.', start);
