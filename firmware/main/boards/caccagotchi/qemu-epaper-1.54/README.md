@@ -19,3 +19,5 @@ See `emulator/README.md` at the repository root for how to build and run it.
 
 PSRAM: the real V2 board has octal PSRAM, but Espressif's QEMU (9.2.2) crashes
 with octal PSRAM, so this emulator build uses quad PSRAM.
+Flash mode is DIO for the same reason: the app asserts at startup in QEMU with
+the QIO mode the real board uses (the emulated flash refuses the QE bit).
