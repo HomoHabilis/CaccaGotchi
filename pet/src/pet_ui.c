@@ -76,11 +76,11 @@ static gimg_t scene_img, icon_img[ICON_COUNT][2], big_img, item_img[3], pet_img;
 /* ---------------------------------------------------------------- state */
 
 typedef enum {
-    SCR_HOME, SCR_FOOD, SCR_STATS, SCR_LOG, SCR_BRISTOL, SCR_GAME, SCR_ANIM, SCR_RESULT, SCR_GONE, SCR_NOTICE,
+    SCR_HOME, SCR_FOOD, SCR_STATS, SCR_LOG, SCR_BRISTOL, SCR_GAME, SCR_ANIM, SCR_RESULT, SCR_GONE, SCR_NOTICE, SCR_WEIGHT,
 } screen_t;
 
 typedef enum {
-    ANIM_NONE, ANIM_EAT, ANIM_DRINK, ANIM_POTTY, ANIM_POTTY_FAIL, ANIM_FLUSH, ANIM_MEDICINE, ANIM_NO, ANIM_CHEER,
+    ANIM_NONE, ANIM_EAT, ANIM_DRINK, ANIM_POTTY, ANIM_POTTY_FAIL, ANIM_FLUSH, ANIM_MEDICINE, ANIM_NO, ANIM_CHEER, ANIM_EAT_POOP,
 } anim_t;
 
 static const char *const MENU_LABELS[ICON_COUNT] = {
@@ -116,8 +116,8 @@ static struct {
     bool reveal;
     uint32_t game_next;
 
-    /* bristol picker */
-    int bristol;
+    /* bristol and weight pickers */
+    int bristol, weight_hg;
 
     char status[32];
 } ui;
@@ -221,6 +221,11 @@ static void draw_scene(void)
         case ANIM_EAT:
             s.face = (st & 1) ? FACE_EAT_CLOSED : FACE_EAT_OPEN;
             if (st < 4) s.held_item = ITEM_MEAL + ui.anim_arg;
+            break;
+        case ANIM_EAT_POOP:
+            s.face = (st & 1) ? FACE_EAT_CLOSED : FACE_EAT_OPEN;
+            if (st < 4) s.held_item = ITEM_POOP;
+            if (st == 4) s.face = FACE_PROUD;
             break;
         case ANIM_DRINK:
             s.face = (st & 1) ? FACE_EAT_CLOSED : FACE_EAT_OPEN;
@@ -445,8 +450,10 @@ static void show_log(void)
             snprintf(when, sizeof when, "%2dd ago", (int)(ago / 86400));
         }
         static const char *where[] = {"pet", "floor", "you"};
-        snprintf(buf, sizeof buf, "%-7s T%d %-5s %s", when, e->bristol, where[e->where % 3],
-                 e->bristol == 4 && e->where == PET_POOP_TOILET ? "*" : "");
+        char weight[8] = "";
+        if (e->weight_hg) snprintf(weight, sizeof weight, "%dg", e->weight_hg * 100);
+        snprintf(buf, sizeof buf, "%-7s T%d %-5s %-5s%s", when, e->bristol, weight, where[e->where % 3],
+                 e->bristol == 4 && e->where == PET_POOP_TOILET ? " *" : "");
         lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
         lv_obj_set_pos(l, 6, 26 + i * 12);
     }
@@ -493,7 +500,35 @@ static void show_bristol_picker(void)
     l = mk_label(ui.ov, FONT_S, bristol_tip(ui.bristol));
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 110);
-    hint("BOOT next   PWR log it");
+    hint("BOOT next   PWR ok");
+}
+
+static void show_weight_picker(void)
+{
+    ui.screen = SCR_WEIGHT;
+    open_overlay("HOW MUCH?");
+    char buf[32];
+    snprintf(buf, sizeof buf, "Type %d, %s", ui.bristol, pet_bristol_name(ui.bristol));
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 28);
+    snprintf(buf, sizeof buf, "%d g", ui.weight_hg * 100);
+    l = mk_label(ui.ov, FONT_L, buf);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 48);
+    /* a little pile: one poop per 100 g */
+    gfx_clear(&big_img.g, GFX_WHITE);
+    int w = gfx_sprite_w(gfx_poop_small);
+    for (int i = 0; i < ui.weight_hg; i++) {
+        int row = i / 5, col = i % 5;
+        gfx_sprite(&big_img.g, gfx_poop_small, col * (w + 1) + (row ? w / 2 : 0), row ? 0 : 12, 1, i & 1);
+    }
+    gimg_changed(&big_img, NULL);
+    lv_obj_t *im = lv_image_create(ui.ov);
+    lv_image_set_src(im, &big_img.dsc);
+    lv_obj_align(im, LV_ALIGN_TOP_MID, 0, 76);
+    l = mk_label(ui.ov, FONT_S, "Your CaccaGotchi\nwill eat it. Yum?");
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 112);
+    hint("BOOT +100 g  PWR log it");
 }
 
 static void show_potty_result(const pet_result_t *r)
@@ -659,10 +694,10 @@ static void anim_tick(void)
     draw_scene();
 }
 
-static pet_result_t run_action(pet_action_t a, int arg)
+static pet_result_t run_action(pet_action_t a, int arg, int arg2)
 {
     int poops = ui.pet.floor_poops;
-    pet_result_t r = pet_do(&ui.pet, a, arg, now_s());
+    pet_result_t r = pet_do2(&ui.pet, a, arg, arg2, now_s());
     anim_t an = ANIM_NO;
     if (r.status == PET_INVALID) {
         go_home();
@@ -676,8 +711,10 @@ static pet_result_t run_action(pet_action_t a, int arg)
         case PET_ACT_POTTY: an = ANIM_POTTY; break;
         case PET_ACT_FLUSH: an = ANIM_FLUSH; ui.floor_override = poops; break;
         case PET_ACT_MEDICINE: an = ANIM_MEDICINE; break;
-        case PET_ACT_PLAY:
-        case PET_ACT_LOG_POOP: an = ANIM_CHEER; break;
+        case PET_ACT_PLAY: an = ANIM_CHEER; break;
+        case PET_ACT_LOG_POOP:
+            an = ui.pet.stage == PET_STAGE_EGG || ui.pet.stage == PET_STAGE_GONE ? ANIM_CHEER : ANIM_EAT_POOP;
+            break;
         default: break;
         }
         beep(PET_BEEP_HAPPY);
@@ -714,9 +751,9 @@ static void activate(int item)
     }
     switch (item) {
     case ICON_FEED: show_food(); break;
-    case ICON_DRINK: run_action(PET_ACT_DRINK, 0); break;
-    case ICON_POTTY: run_action(PET_ACT_POTTY, 0); break;
-    case ICON_CLEAN: run_action(PET_ACT_FLUSH, 0); break;
+    case ICON_DRINK: run_action(PET_ACT_DRINK, 0, 0); break;
+    case ICON_POTTY: run_action(PET_ACT_POTTY, 0, 0); break;
+    case ICON_CLEAN: run_action(PET_ACT_FLUSH, 0, 0); break;
     case ICON_PLAY:
         if (ui.pet.asleep) {
             pet_result_t r = pet_do(&ui.pet, PET_ACT_PLAY, 0, now_s());
@@ -725,7 +762,7 @@ static void activate(int item)
             start_game();
         }
         break;
-    case ICON_MEDICINE: run_action(PET_ACT_MEDICINE, 0); break;
+    case ICON_MEDICINE: run_action(PET_ACT_MEDICINE, 0, 0); break;
     case ICON_STATS: show_stats(); break;
     case ICON_LOG: show_log(); break;
     default: break;
@@ -780,9 +817,13 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
     switch (ui.screen) {
     case SCR_HOME:
         if (ui.bubble_until) hide_bubble();
-        if (boot) {
-            ui.sel = click ? (ui.sel + 1) % ICON_COUNT : (ui.sel + ICON_COUNT - 1) % ICON_COUNT;
+        if (boot && click) {
+            ui.sel = (ui.sel + 1) % ICON_COUNT;
             update_bar();
+        } else if (boot) {
+            /* hold BOOT on the home screen to talk */
+            if (ui.pf.talk) ui.pf.talk();
+            else say("Hold BOOT on the\ndevice to talk!", 0);
         } else {
             activate(ui.sel);
         }
@@ -791,7 +832,7 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         if (boot && click) { ui.msel = (ui.msel + 1) % ui.ov_nrows; menu_highlight(); }
         else if (boot) go_home();
         else if (ui.msel == PET_FOOD_COUNT) go_home();
-        else run_action(PET_ACT_FEED, ui.msel);
+        else run_action(PET_ACT_FEED, ui.msel, 0);
         break;
     case SCR_LOG:
         if (boot && click) { ui.msel = (ui.msel + 1) % ui.ov_nrows; menu_highlight(); }
@@ -801,7 +842,12 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
     case SCR_BRISTOL:
         if (boot && click) { ui.bristol = ui.bristol % 7 + 1; show_bristol_picker(); }
         else if (boot) show_log();
-        else run_action(PET_ACT_LOG_POOP, ui.bristol);
+        else { ui.weight_hg = 2; show_weight_picker(); }
+        break;
+    case SCR_WEIGHT:
+        if (boot && click) { ui.weight_hg = ui.weight_hg % PET_POOP_MAX_HG + 1; show_weight_picker(); }
+        else if (boot) show_bristol_picker();
+        else run_action(PET_ACT_LOG_POOP, ui.bristol, ui.weight_hg);
         break;
     case SCR_GAME:
         game_guess(boot ? -1 : 1);
@@ -856,14 +902,14 @@ void pet_ui_tick(uint32_t ms)
     if (ms - ui.last_save_ms > SAVE_EVERY_MS) save();
 }
 
-pet_result_t pet_ui_do(pet_action_t action, int arg)
+pet_result_t pet_ui_do(pet_action_t action, int arg, int arg2)
 {
     if (action == PET_ACT_PLAY) {
         pet_result_t r = pet_do(&ui.pet, PET_ACT_PLAY, arg, now_s());
         start_anim(r.status == PET_OK ? ANIM_CHEER : ANIM_NO, 0, &r);
         return r;
     }
-    return run_action(action, arg);
+    return run_action(action, arg, arg2);
 }
 
 void pet_ui_say(const char *text, uint32_t ms)

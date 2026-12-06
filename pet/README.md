@@ -26,6 +26,9 @@ long gaps such as deep sleep are caught up in 1-minute steps).
 - It sleeps at night (22:00 to 07:00, babies 20:00 to 08:00) and grows from
   baby to kid after a day and to adult after three.
 - Five golden poops earn a crown.
+- Logging your own poop (type + weight in 100 g steps) feeds it to the
+  CaccaGotchi: about 7 food points per 100 g. Types 3-4 are the good stuff
+  (fiber, joy), 1-2 are crunchy and dry it out, 6-7 count as junk food.
 
 ## Actions and MCP tools
 
@@ -41,7 +44,7 @@ device-side MCP tool:
 | `self.pet.flush` | |
 | `self.pet.play` | `won`: rounds won out of 5 |
 | `self.pet.medicine` | |
-| `self.pet.log_poop` | `bristol`: the owner's own poop, 1 to 7 |
+| `self.pet.log_poop` | `bristol`: the owner's own poop, 1 to 7; `weight_hg` (optional): weight in 100 g steps, 1 to 10 |
 | `self.pet.get_status` | returns `pet_status_json()` |
 
 `pet_ui_do()` runs an action with its animation, the same as choosing it from

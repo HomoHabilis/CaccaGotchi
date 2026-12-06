@@ -5,7 +5,8 @@
  *
  * Buttons (the board only has two):
  *   BOOT click  next item          PWR click  choose / OK
- *   BOOT long   back / previous    (PWR long stays the firmware's power-off)
+ *   BOOT long   on the home screen: talk (platform->talk); elsewhere: back
+ *   (PWR long stays the firmware's power-off)
  * In the left-or-right game, BOOT = left and PWR = right.
  *
  * Call everything from the thread that owns LVGL (hold the LVGL lock on the
@@ -37,6 +38,7 @@ typedef struct {
     void (*beep)(pet_beep_t kind);  /* optional */
     uint32_t (*random)(void);
     uint32_t idle_frame_ms;         /* idle animation period, 0 = 1000 */
+    void (*talk)(void);             /* optional: start/stop a voice conversation */
 } pet_platform_t;
 
 /* Build the UI on `parent` (a 200x200 screen) and load or create the pet. */
@@ -46,8 +48,9 @@ void pet_ui_tick(uint32_t ms);
 void pet_ui_button(pet_button_t btn, pet_press_t press);
 
 /* Run an action as if chosen from the menu, with its animation. For MCP
- * tools and voice commands. PET_ACT_PLAY skips the game: arg = rounds won. */
-pet_result_t pet_ui_do(pet_action_t action, int arg);
+ * tools and voice commands. PET_ACT_PLAY skips the game: arg = rounds won.
+ * arg2 is the optional second argument (log_poop: weight in 100 g). */
+pet_result_t pet_ui_do(pet_action_t action, int arg, int arg2);
 /* Show a speech bubble, e.g. the assistant's reply. */
 void pet_ui_say(const char *text, uint32_t ms);
 /* Full-screen system message (Wi-Fi setup, activation code, power off).

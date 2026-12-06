@@ -540,6 +540,7 @@ void gfx_draw_item(gfx_t *g, int item, int x, int y)
     case ITEM_SNACK: art = ITEM_SNACK_ART; break;
     case ITEM_WATER: art = ITEM_WATER_ART; break;
     case ITEM_PILL: art = ITEM_PILL_ART; break;
+    case ITEM_POOP: art = gfx_poop_small; break;
     default: return;
     }
     gfx_sprite(g, art, x, y - gfx_sprite_h(art) * 2, 2, false);

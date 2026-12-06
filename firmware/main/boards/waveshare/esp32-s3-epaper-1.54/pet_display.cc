@@ -26,6 +26,7 @@ namespace {
 int64_t PlatformNow() { return (int64_t)time(nullptr); }
 int PlatformUtcOffset() { return 0; }
 uint32_t PlatformRandom() { return esp_random(); }
+void PlatformTalk() { Application::GetInstance().ToggleChatState(); }  // only sets an event bit
 
 size_t PlatformLoad(void* buf, size_t len) {
     nvs_handle_t h;
@@ -64,6 +65,11 @@ void PetDisplay::SetupUI() {
         // e-paper: a partial refresh every 2 s keeps the pet alive without
         // constant flicker
         .idle_frame_ms = 2000,
+#if CONFIG_CACCAGOTCHI_BOOT_HOLD_TALKS
+        .talk = PlatformTalk,
+#else
+        .talk = nullptr,
+#endif
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);
@@ -83,9 +89,9 @@ void PetDisplay::Button(pet_button_t button, pet_press_t press) {
     pet_ui_button(button, press);
 }
 
-pet_result_t PetDisplay::Do(pet_action_t action, int arg) {
+pet_result_t PetDisplay::Do(pet_action_t action, int arg, int arg2) {
     DisplayLockGuard lock(this);
-    return pet_ui_do(action, arg);
+    return pet_ui_do(action, arg, arg2);
 }
 
 std::string PetDisplay::StatusJson() {
@@ -148,16 +154,23 @@ void PetDisplay::RegisterMcpTools(PetDisplay* display) {
     for (int a = 0; a < PET_ACT_COUNT; a++) {
         const pet_action_info_t* info = pet_action_info((pet_action_t)a);
         std::string name = std::string("self.pet.") + info->name;
-        PropertyList props;
+        std::vector<Property> list;
         if (info->arg_name) {
-            props = PropertyList({Property(info->arg_name, kPropertyTypeInteger, info->arg_min,
-                                           info->arg_max)});
+            list.push_back(Property(info->arg_name, kPropertyTypeInteger, info->arg_min, info->arg_max));
         }
+        if (info->arg2_name) {
+            // optional: defaults to 0 ("not given")
+            list.push_back(Property(info->arg2_name, kPropertyTypeInteger, 0, info->arg2_min,
+                                    info->arg2_max));
+        }
+        PropertyList props(list);
         const char* arg_name = info->arg_name;
+        const char* arg2_name = info->arg2_name;
         mcp.AddTool(name, info->description, props,
-                    [display, a, arg_name](const PropertyList& properties) -> ReturnValue {
+                    [display, a, arg_name, arg2_name](const PropertyList& properties) -> ReturnValue {
                         int arg = arg_name ? properties[arg_name].value<int>() : 0;
-                        pet_result_t r = display->Do((pet_action_t)a, arg);
+                        int arg2 = arg2_name ? properties[arg2_name].value<int>() : 0;
+                        pet_result_t r = display->Do((pet_action_t)a, arg, arg2);
                         std::string out = std::string("{\"ok\":") +
                                           (r.status == PET_OK ? "true" : "false") +
                                           ",\"pet_says\":\"" + (r.msg ? r.msg : "") + "\"";
