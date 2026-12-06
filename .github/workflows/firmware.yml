@@ -58,7 +58,7 @@ jobs:
         shell: bash
         run: |
           . $IDF_PATH/export.sh
-          python scripts/build.py --language "$LANGUAGE" \
+          python scripts/build.py --language "$LANGUAGE" --wake-word wn9_hijason_tts2 \
             --name esp32-s3-epaper-1.54-${{ matrix.variant }} waveshare/esp32-s3-epaper-1.54
           idf.py size | tee ../size-${{ matrix.variant }}.txt
           mkdir -p ../dist
