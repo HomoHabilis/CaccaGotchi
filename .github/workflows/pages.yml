@@ -6,12 +6,11 @@ name: Pages
 #   /preview/<branch>/sim/  from any other branch, to try changes on a phone
 # Everything else on gh-pages (flasher, firmware/, usb-test.html, vendor/)
 # belongs to release.yml and is never touched here.
-# Pull requests only build and test (branch pushes already get a preview).
+# Pull requests are covered by the push of their branch (build, test, preview).
 on:
   push:
     branches: ["**"]
     paths-ignore: ["firmware/**", "emulator/**"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -70,7 +69,6 @@ jobs:
 
   publish:
     needs: simulator
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
