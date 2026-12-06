@@ -43,6 +43,8 @@ typedef struct {
     uint32_t (*random)(void);
     uint32_t idle_frame_ms;         /* idle animation period, 0 = 1000 */
     void (*talk)(void);             /* optional: start/stop a voice conversation */
+    int (*load_lang)(void);         /* optional: saved pet_lang_t, -1 if none */
+    void (*save_lang)(int lang);    /* optional: kept apart from the pet, so a new egg keeps it */
 } pet_platform_t;
 
 /* Build the UI on `parent` (a 200x200 screen) and load or create the pet. */

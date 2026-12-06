@@ -28,6 +28,12 @@ extern "C" {
 #define PET_MAX_FLOOR    4
 #define PET_EVENT_QUEUE  8
 #define PET_POOP_MAX_HG  10 /* 1 kg */
+/* Screen language. Italian is the default; English can be chosen on the Stato
+ * screen. Voice prompts and MCP tool descriptions are not affected. */
+typedef enum { PET_LANG_IT, PET_LANG_EN, PET_LANG_COUNT } pet_lang_t;
+extern pet_lang_t pet_lang;
+#define PET_TR(it, en) (pet_lang == PET_LANG_EN ? (en) : (it))
+
 /* Times before 2020 mean "clock not set yet": the pet waits. */
 #define PET_MIN_VALID_TIME 1577836800
 
@@ -139,7 +145,7 @@ bool pet_load(pet_t *p, const void *data, size_t len);
 pet_mood_t pet_mood(const pet_t *p);
 uint32_t pet_age_days(const pet_t *p, int64_t now);
 const char *pet_stage_name(pet_stage_t s);   /* English, for the JSON status */
-const char *pet_stage_label(pet_stage_t s);  /* shown on screen (Italian) */
+const char *pet_stage_label(pet_stage_t s);  /* shown on screen, in pet_lang */
 const char *pet_food_name(pet_food_t f);
 /* A one-line description of a Bristol type, for the poop log. */
 const char *pet_bristol_name(int type);
