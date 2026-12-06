@@ -40,6 +40,9 @@ public:
     // sets the callback to apply a change right away.
     static int WakeMode();
     static void (*on_wake_mode_changed)();
+    // True when the wake word setting allows listening now (always on, or
+    // off at night and it is day). Menu actions get a voice reaction then too.
+    static bool VoiceAllowedNow();
     // Battery page on the Stats screen; set by the board.
     static int (*get_power)(pet_power_t* out);
 

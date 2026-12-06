@@ -1003,7 +1003,7 @@ void Application::BeginWakeWordInvoke(const std::string& wake_word) {
     ContinueWakeWordInvoke(wake_word);
 }
 
-void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
+void Application::ContinueWakeWordInvoke(const std::string& wake_word, bool send_audio) {
     // Check state again in case it was changed during scheduling
     if (GetDeviceState() != kDeviceStateConnecting) {
         return;
@@ -1021,6 +1021,13 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
             SetDeviceState(kDeviceStateIdle);
             return;
         }
+    }
+
+    if (!send_audio) {
+        // CaccaGotchi: TextInvoke, no wake word audio to send.
+        protocol_->SendWakeWordDetected(wake_word);
+        SetListeningMode(GetDefaultListeningMode());
+        return;
     }
 
     ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
@@ -1411,6 +1418,24 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
             }
         });
     }
+}
+
+// CaccaGotchi: see application.h.
+void Application::TextInvoke(const std::string& text) {
+    if (!protocol_) {
+        return;
+    }
+    Schedule([this, text]() {
+        if (GetDeviceState() != kDeviceStateIdle) {
+            return;
+        }
+        if (!SetDeviceState(kDeviceStateConnecting)) {
+            return;
+        }
+        // Let the state change reach the screen first; opening the channel
+        // may block for about a second.
+        Schedule([this, text]() { ContinueWakeWordInvoke(text, false); });
+    });
 }
 
 bool Application::CanEnterSleepMode() {

@@ -23,9 +23,6 @@
 
 #define TAG "waveshare_epaper_1_54"
 
-// Wake word "off at night" hours (local time).
-#define CACCAGOTCHI_NIGHT_FROM_H 22
-#define CACCAGOTCHI_NIGHT_TO_H 7
 
 // Battery voltage in mV (ADC1 channel 3 behind a 1:2 divider).
 static uint16_t BatterygetVoltage(void) {
@@ -205,22 +202,7 @@ class PowerPolicy : public Led {
 #if CONFIG_CACCAGOTCHI_PET
         auto& app = Application::GetInstance();
         if (app.GetDeviceState() != kDeviceStateIdle) return;
-        bool want = true;
-        switch (PetDisplay::WakeMode()) {
-            case PET_WAKE_OFF: want = false; break;
-            case PET_WAKE_NIGHT_OFF: {
-                // XiaoZhi sets the system clock to local time; before the first
-                // sync the clock is unknown, so keep listening.
-                time_t now = time(nullptr);
-                struct tm tm_now;
-                localtime_r(&now, &tm_now);
-                bool night = tm_now.tm_year + 1900 >= 2020 &&
-                             (tm_now.tm_hour >= CACCAGOTCHI_NIGHT_FROM_H || tm_now.tm_hour < CACCAGOTCHI_NIGHT_TO_H);
-                want = !night;
-                break;
-            }
-            default: break;
-        }
+        bool want = PetDisplay::VoiceAllowedNow();
         auto& audio = app.GetAudioService();
         if (audio.IsWakeWordRunning() != want) {
             Account();
