@@ -1,0 +1,70 @@
+name: Release
+
+# Push a tag like v0.1.0 to build both board variants with that version,
+# attach the images to a GitHub release, and publish the flasher page plus
+# the Wi-Fi update manifest to GitHub Pages (gh-pages branch).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:release-v6.1
+    strategy:
+      matrix:
+        variant: [v1, v2]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.variant }}
+        working-directory: firmware
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          export CACCAGOTCHI_PROJECT_VER="${GITHUB_REF_NAME#v}"
+          python scripts/build.py --language en-US \
+            --name esp32-s3-epaper-1.54-${{ matrix.variant }} waveshare/esp32-s3-epaper-1.54
+          mkdir -p ../dist
+          cp build/merged-binary.bin ../dist/caccagotchi-${{ matrix.variant }}-merged.bin
+          cp build/xiaozhi.bin ../dist/caccagotchi-${{ matrix.variant }}-app.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.variant }}
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.bin --title "CaccaGotchi $GITHUB_REF_NAME" --generate-notes
+      - name: Build site
+        run: |
+          python3 tools/make_site.py --version "${GITHUB_REF_NAME#v}" --dist dist \
+            --base-url "https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}" --out site
+      - name: Publish site to the gh-pages branch
+        # Adds our files on top of the existing branch with a normal commit, so
+        # other content there (the simulator at /sim/, PR previews) is kept.
+        run: |
+          git clone -q --depth 1 --branch gh-pages \
+            "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" pages \
+            || (mkdir pages && cd pages && git init -q -b gh-pages)
+          rm -rf pages/firmware pages/vendor
+          cp -r site/. pages/
+          cd pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Flasher and firmware for $GITHUB_REF_NAME" || echo "nothing to commit"
+          git push "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" HEAD:gh-pages

@@ -11,3 +11,13 @@ A humorous "poop health" virtual pet for the **Waveshare ESP32-S3-ePaper-1.54** 
 ## Upstream
 
 XiaoZhi is MIT licensed; see `firmware/LICENSE`. To pull upstream changes later, diff against the commit above.
+- `emulator/` — QEMU-based checks of the display and over-the-air updates, run in GitHub Actions (see `emulator/README.md`).
+
+## CaccaGotchi changes to the XiaoZhi base
+
+Kept small and marked with `CaccaGotchi` comments so upstream updates stay easy to merge:
+
+- `firmware/main/boards/caccagotchi/qemu-epaper-1.54/` — emulator-only board
+- `firmware/main/boards/waveshare/esp32-s3-epaper-1.54/custom_lcd_display.*` — SPI writes go to the emulated panel when `CONFIG_CACCAGOTCHI_QEMU=y` (no change for real hardware)
+- `firmware/main/boards/common/ethernet_board.cc` — QEMU Ethernet support
+- `firmware/CMakeLists.txt`, `firmware/main/{CMakeLists.txt,Kconfig.projbuild,idf_component.yml,main.cc}` — board wiring, version override and the crash-test option for the rollback test

@@ -565,6 +565,11 @@ choice BOARD_TYPE
     config BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v2
         bool "Waveshare ESP32-S3-e-Paper-1.54 V2"
         depends on IDF_TARGET_ESP32S3
+    config BOARD_TYPE_CACCAGOTCHI_QEMU_EPAPER_1_54
+        bool "CaccaGotchi QEMU emulator (ESP32-S3-ePaper-1.54)"
+        depends on IDF_TARGET_ESP32S3
+        help
+            Emulator-only board for Espressif QEMU. Never flash it to a device.
     config BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_3_97
         bool "Waveshare ESP32-S3-e-Paper-3.97"
         depends on IDF_TARGET_ESP32S3
@@ -710,6 +715,37 @@ config RESPEAKER_I2S_CLOCK_PROBE_ONLY
         Leave BCLK and WS as inputs and report observed external clock activity.
         This diagnostic does not initialize I2S or start the Xiaozhi application.
         Disable it and rebuild to restore normal operation.
+
+config CACCAGOTCHI_QEMU
+    bool
+    default y if BOARD_TYPE_CACCAGOTCHI_QEMU_EPAPER_1_54
+    default n
+    help
+        Build for the QEMU emulator: the e-paper driver writes to an emulated panel.
+
+config CACCAGOTCHI_OWN_UPDATES
+    bool "CaccaGotchi: take firmware updates from our own manifest"
+    default y
+    help
+        The OTA_URL server (xiaozhi.me) is then only used for AI connection
+        settings; its firmware offers are ignored. Updates come from
+        CACCAGOTCHI_FIRMWARE_MANIFEST_URL instead.
+
+config CACCAGOTCHI_FIRMWARE_MANIFEST_URL
+    string "CaccaGotchi firmware manifest URL"
+    depends on CACCAGOTCHI_OWN_UPDATES
+    default "http://10.0.2.2:8070/caccagotchi/manifest.json" if CACCAGOTCHI_QEMU
+    default "https://homohabilis.github.io/CaccaGotchi/firmware/manifest.json"
+
+config CACCAGOTCHI_QEMU_CRASH_VERSION
+    string "Emulator OTA test: version that crashes on boot"
+    depends on CACCAGOTCHI_QEMU
+    default "2.7.0"
+    help
+        Only for the emulator rollback test. A build whose app version equals
+        this string aborts at boot, so the bootloader has to roll back to the
+        previous version. Chosen at run time from the version, so every
+        emulator build shares one configuration and the compiler cache.
 
 choice XIAOZHI_NETWORK_TYPE
     prompt "Network Type"

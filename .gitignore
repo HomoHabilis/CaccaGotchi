@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+firmware/build/
+firmware/sdkconfig
+firmware/managed_components/
+firmware/releases/
+out/
+emu/

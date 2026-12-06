@@ -1,0 +1,24 @@
+{
+    "manufacturer": "caccagotchi",
+    "type": "qemu-epaper-1.54",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "caccagotchi-qemu",
+            "sdkconfig_append": [
+                "CONFIG_BOARD_TYPE_CACCAGOTCHI_QEMU_EPAPER_1_54=y",
+                "CONFIG_SPIRAM_MODE_QUAD=y",
+                "CONFIG_ESPTOOLPY_FLASHMODE_DIO=y",
+                "CONFIG_ESPTOOLPY_FLASHMODE_QIO=n",
+                "CONFIG_ESP_CONSOLE_SECONDARY_NONE=y",
+                "CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=n",
+                "CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y",
+                "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/8m.csv\"",
+                "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y",
+                "CONFIG_ETH_USE_OPENETH=y",
+                "CONFIG_OTA_URL=\"http://10.0.2.2:8070/xiaozhi/ota/\"",
+                "CONFIG_BOOTLOADER_LOG_LEVEL_INFO=y"
+            ]
+        }
+    ]
+}

@@ -279,6 +279,15 @@ NetworkResult<> Ota::CheckVersion() {
 
     has_new_version_ = false;
     cJSON *firmware = cJSON_GetObjectItem(root, "firmware");
+#if CONFIG_CACCAGOTCHI_OWN_UPDATES
+    // CaccaGotchi: this server is only used for the AI connection settings.
+    // Firmware offers come from our own manifest (CheckOwnFirmwareManifest),
+    // so stock XiaoZhi firmware can never be installed over ours.
+    if (cJSON_IsObject(firmware)) {
+        ESP_LOGW(TAG, "Ignoring firmware offer from the AI server (CaccaGotchi uses its own updates)");
+    }
+    firmware = nullptr;
+#endif
     if (cJSON_IsObject(firmware)) {
         cJSON *version = cJSON_GetObjectItem(firmware, "version");
         if (cJSON_IsString(version)) {
@@ -308,8 +317,53 @@ NetworkResult<> Ota::CheckVersion() {
     }
 
     cJSON_Delete(root);
+#if CONFIG_CACCAGOTCHI_OWN_UPDATES
+    CheckOwnFirmwareManifest();
+#endif
     return {};
 }
+
+#if CONFIG_CACCAGOTCHI_OWN_UPDATES
+// CaccaGotchi: firmware updates come from our own manifest, published with each
+// GitHub release. Format:
+//   {"builds": {"<BOARD_NAME>": {"version": "1.2.3", "url": "https://..."}}}
+// A failure here never blocks the AI connection; we just skip the update.
+void Ota::CheckOwnFirmwareManifest() {
+    const char* url = CONFIG_CACCAGOTCHI_FIRMWARE_MANIFEST_URL;
+    if (!IsValidUrl(url)) {
+        ESP_LOGW(TAG, "No valid firmware manifest URL, skipping update check");
+        return;
+    }
+    auto http = SetupHttp();
+    if (auto opened = http->Open("GET", url); !opened) {
+        ESP_LOGW(TAG, "Firmware manifest unreachable: %s", opened.error().ToString().c_str());
+        return;
+    }
+    auto status_code = http->GetStatusCode();
+    if (!status_code || *status_code != 200) {
+        ESP_LOGW(TAG, "Firmware manifest request failed");
+        http->Close();
+        return;
+    }
+    std::string body = http->ReadAll();
+    http->Close();
+
+    CJsonUniquePtr root(cJSON_Parse(body.c_str()));
+    cJSON* builds = root ? cJSON_GetObjectItem(root.get(), "builds") : nullptr;
+    cJSON* build = cJSON_IsObject(builds) ? cJSON_GetObjectItem(builds, BOARD_NAME) : nullptr;
+    cJSON* version = build ? cJSON_GetObjectItem(build, "version") : nullptr;
+    cJSON* fw_url = build ? cJSON_GetObjectItem(build, "url") : nullptr;
+    if (!cJSON_IsString(version) || !cJSON_IsString(fw_url) || !IsValidUrl(fw_url->valuestring)) {
+        ESP_LOGW(TAG, "Firmware manifest has no valid entry for %s", BOARD_NAME);
+        return;
+    }
+    firmware_version_ = version->valuestring;
+    firmware_url_ = fw_url->valuestring;
+    has_new_version_ = IsNewVersionAvailable(current_version_, firmware_version_);
+    ESP_LOGI(TAG, "Firmware manifest: latest %s for %s (%s)", firmware_version_.c_str(), BOARD_NAME,
+             has_new_version_ ? "update available" : "up to date");
+}
+#endif
 
 void Ota::MarkCurrentVersionValid() {
     auto partition = esp_ota_get_running_partition();
