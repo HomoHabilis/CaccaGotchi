@@ -120,6 +120,10 @@ static struct {
     int bristol, weight_hg;
 
     char status[32];
+
+    /* Stats screen: 0 = language row, 1 = wake word row, 2 = battery page */
+    int set_sel;
+    int wake_mode;
 } ui;
 
 /* ---------------------------------------------------------------- helpers */
@@ -416,30 +420,74 @@ static lv_obj_t *stat_row(int y, const char *name, int value)
     return bar;
 }
 
+static void show_power(void)
+{
+    ui.screen = SCR_STATS;
+    open_overlay(PET_TR("BATTERIA", "BATTERY"));
+    pet_power_t pw;
+    memset(&pw, 0, sizeof pw);
+    pw.percent = -1;
+    pw.minutes_left = -1;
+    pw.est_ma = -1;
+    if (ui.pf.power) ui.pf.power(&pw);
+    char buf[200], left[24];
+    if (pw.minutes_left == -2) snprintf(left, sizeof left, PET_TR("in carica/USB", "charging/USB"));
+    else if (pw.minutes_left < 0) snprintf(left, sizeof left, PET_TR("calcolo...", "estimating..."));
+    else snprintf(left, sizeof left, "~%dh%02d", pw.minutes_left / 60, pw.minutes_left % 60);
+    int n = 0;
+    if (pw.percent >= 0)
+        n += snprintf(buf + n, sizeof buf - n, PET_TR("Livello: %d%% %d.%02dV\n", "Level: %d%% %d.%02dV\n"), pw.percent,
+                      pw.millivolts / 1000, pw.millivolts % 1000 / 10);
+    else
+        n += snprintf(buf + n, sizeof buf - n, PET_TR("Livello: ?\n", "Level: ?\n"));
+    n += snprintf(buf + n, sizeof buf - n, PET_TR("Durata: %s\n\nDall'accensione:\n", "Time left: %s\n\nSince power-on:\n"), left);
+    n += snprintf(buf + n, sizeof buf - n, PET_TR(" Attivo   %3d%%\n Ascolto  %3d%%\n Riposo   %3d%%\n",
+                                                  " Busy     %3d%%\n Listening%3d%%\n Resting  %3d%%\n"),
+                  pw.busy_pct, pw.listen_pct, pw.rest_pct);
+    if (pw.est_ma >= 0)
+        snprintf(buf + n, sizeof buf - n, PET_TR("\nConsumo stimato: ~%d mA", "\nEstimated draw: ~%d mA"), pw.est_ma);
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
+    lv_obj_set_pos(l, 6, 28);
+    hint(PET_TR("BOOT avanti", "BOOT next"));
+}
+
 static void show_stats(void)
 {
+    if (ui.set_sel == 2) { show_power(); return; }
     ui.screen = SCR_STATS;
     const pet_t *p = &ui.pet;
     open_overlay(PET_TR("STATO", "STATS"));
     int y = 26;
-    stat_row(y, PET_TR("Cibo", "Food"), (int)p->fullness); y += 17;
-    stat_row(y, PET_TR("Acqua", "Water"), (int)p->hydration); y += 17;
-    stat_row(y, PET_TR("Fibre", "Fiber"), (int)p->fiber); y += 17;
-    stat_row(y, PET_TR("Gioia", "Fun"), (int)p->happiness); y += 17;
-    stat_row(y, PET_TR("Salute", "Health"), (int)p->health); y += 17;
-    stat_row(y, PET_TR("Pancia", "Tummy"), (int)p->bowel); y += 19;
+    stat_row(y, PET_TR("Cibo", "Food"), (int)p->fullness); y += 16;
+    stat_row(y, PET_TR("Acqua", "Water"), (int)p->hydration); y += 16;
+    stat_row(y, PET_TR("Fibre", "Fiber"), (int)p->fiber); y += 16;
+    stat_row(y, PET_TR("Gioia", "Fun"), (int)p->happiness); y += 16;
+    stat_row(y, PET_TR("Salute", "Health"), (int)p->health); y += 16;
+    stat_row(y, PET_TR("Pancia", "Tummy"), (int)p->bowel); y += 18;
     char buf[64];
     snprintf(buf, sizeof buf, PET_TR("Cacche d'oro: %u\nIncidenti: %u  Malato: %s", "Golden poops: %u\nAccidents: %u  Sick: %s"), (unsigned)p->golden_poops,
              (unsigned)p->accidents, p->sick ? PET_TR("sì", "yes") : "no");
     lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
     lv_obj_set_pos(l, 6, y);
-    /* the one setting: screen language */
-    lv_obj_t *row = mk_box(ui.ov, 4, 160, W - 8, 20);
-    lv_obj_set_style_radius(row, 4, 0);
-    l = mk_label(row, FONT_S, PET_TR("Lingua: Italiano", "Language: English"));
-    lv_obj_align(l, LV_ALIGN_LEFT_MID, 6, 0);
-    invert_box(row, true);
-    hint(PET_TR("BOOT indietro PWR lingua", "BOOT back  PWR language"));
+    /* settings: screen language and, on the device, the wake word */
+    bool has_wake = ui.pf.load_wake_mode != NULL;
+    static const char *const WAKE_LABELS[PET_LANG_COUNT][PET_WAKE_COUNT] = {
+        {"Hi Jason: sempre", "Hi Jason: non di notte", "Hi Jason: spento"},
+        {"Hi Jason: always on", "Hi Jason: night off", "Hi Jason: off"},
+    };
+    const char *labels[2] = {PET_TR("Lingua: Italiano", "Language: English"),
+                             WAKE_LABELS[pet_lang][ui.wake_mode % PET_WAKE_COUNT]};
+    int nrows = has_wake ? 2 : 1;
+    if (ui.set_sel >= nrows) ui.set_sel = 0;
+    for (int i = 0; i < nrows; i++) {
+        lv_obj_t *row = mk_box(ui.ov, 4, 145 + 20 * (2 - nrows) + 20 * i, W - 8, 18);
+        lv_obj_set_style_radius(row, 4, 0);
+        l = mk_label(row, FONT_S, labels[i]);
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 6, 0);
+        invert_box(row, i == ui.set_sel);
+    }
+    if (has_wake) hint(PET_TR("BOOT avanti PWR cambia", "BOOT next  PWR change"));
+    else hint(PET_TR("BOOT indietro PWR lingua", "BOOT back  PWR language"));
 }
 
 static void show_log(void)
@@ -780,7 +828,7 @@ static void activate(int item)
         }
         break;
     case ICON_MEDICINE: run_action(PET_ACT_MEDICINE, 0, 0); break;
-    case ICON_STATS: show_stats(); break;
+    case ICON_STATS: ui.set_sel = 0; show_stats(); break;
     case ICON_LOG: show_log(); break;
     default: break;
     }
@@ -876,10 +924,17 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         if (!boot) pet_ui_new_egg();
         break;
     case SCR_STATS:
-        if (boot) { go_home(); break; }
-        pet_lang = (pet_lang_t)((pet_lang + 1) % PET_LANG_COUNT);
-        if (ui.pf.save_lang) ui.pf.save_lang((int)pet_lang);
-        update_bar();
+        if (boot && (!click || !ui.pf.load_wake_mode)) { go_home(); break; }
+        if (boot) { ui.set_sel = (ui.set_sel + 1) % (ui.pf.power ? 3 : 2); show_stats(); break; }
+        if (ui.set_sel == 2) break; /* battery page: nothing to change */
+        if (ui.set_sel == 1) {
+            ui.wake_mode = (ui.wake_mode + 1) % PET_WAKE_COUNT;
+            if (ui.pf.save_wake_mode) ui.pf.save_wake_mode(ui.wake_mode);
+        } else {
+            pet_lang = (pet_lang_t)((pet_lang + 1) % PET_LANG_COUNT);
+            if (ui.pf.save_lang) ui.pf.save_lang((int)pet_lang);
+            update_bar();
+        }
         show_stats();
         break;
     case SCR_RESULT:
@@ -888,6 +943,14 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         break;
     }
 }
+
+/* Battery: after QUIET_AFTER_MS with no buttons, no talking, no speech bubble and
+ * no menu open, the idle animation slows to one frame every QUIET_FRAME_MS. Any of
+ * those brings the normal pace back at once, and events still draw right away. */
+#define QUIET_AFTER_MS 120000
+#define QUIET_FRAME_MS 20000
+
+static uint32_t last_active_ms;
 
 void pet_ui_tick(uint32_t ms)
 {
@@ -912,6 +975,11 @@ void pet_ui_tick(uint32_t ms)
     }
 
     uint32_t period = ui.pf.idle_frame_ms ? ui.pf.idle_frame_ms : 1000;
+    bool active = ui.screen != SCR_HOME || ui.status[0] || ui.bubble_until ||
+                  ms - ui.last_input_ms < QUIET_AFTER_MS || !last_active_ms;
+    if (active) last_active_ms = ms ? ms : 1;
+    if (ms - last_active_ms >= QUIET_AFTER_MS && period < QUIET_FRAME_MS) period = QUIET_FRAME_MS;
+    else if ((int32_t)(ui.next_frame_ms - ms) > (int32_t)period) ui.next_frame_ms = ms; /* woke up */
     if ((int32_t)(ms - ui.next_frame_ms) >= 0) {
         ui.next_frame_ms = ms + period;
         ui.frame++;
@@ -983,6 +1051,8 @@ void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform)
     memset(&ui, 0, sizeof(ui));
     ui.pf = *platform;
     ui.floor_override = -1;
+    int wake = ui.pf.load_wake_mode ? ui.pf.load_wake_mode() : -1;
+    ui.wake_mode = wake >= 0 && wake < PET_WAKE_COUNT ? wake : PET_WAKE_ON;
     int lang = ui.pf.load_lang ? ui.pf.load_lang() : -1;
     pet_lang = lang >= 0 && lang < PET_LANG_COUNT ? (pet_lang_t)lang : PET_LANG_IT;
 

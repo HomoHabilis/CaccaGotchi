@@ -15,8 +15,233 @@
 #include "pet_display.h"
 #endif
 #include "mcp_server.h"
+#include "led/led.h"
+#include <esp_pm.h>
+#include <esp_timer.h>
+#include <ctime>
+#include <mutex>
 
 #define TAG "waveshare_epaper_1_54"
+
+// Wake word "off at night" hours (local time).
+#define CACCAGOTCHI_NIGHT_FROM_H 22
+#define CACCAGOTCHI_NIGHT_TO_H 7
+
+// Battery voltage in mV (ADC1 channel 3 behind a 1:2 divider).
+static uint16_t BatterygetVoltage(void) {
+    static bool initialized = false;
+    static adc_oneshot_unit_handle_t adc_handle;
+    static adc_cali_handle_t cali_handle = NULL;
+    if (!initialized) {
+        adc_oneshot_unit_init_cfg_t init_config = {
+            .unit_id = ADC_UNIT_1,
+        };
+        adc_oneshot_new_unit(&init_config, &adc_handle);
+
+        adc_oneshot_chan_cfg_t ch_config = {
+            .atten = ADC_ATTEN_DB_12,
+            .bitwidth = ADC_BITWIDTH_12,
+        };
+        adc_oneshot_config_channel(adc_handle, ADC_CHANNEL_3, &ch_config);
+
+        adc_cali_curve_fitting_config_t cali_config = {
+            .unit_id = ADC_UNIT_1,
+            .atten = ADC_ATTEN_DB_12,
+            .bitwidth = ADC_BITWIDTH_12,
+        };
+        if (adc_cali_create_scheme_curve_fitting(&cali_config, &cali_handle) == ESP_OK) {
+            initialized = true;
+        }
+    }
+
+    if (initialized) {
+        int raw_value = 0;
+        int raw_voltage = 0;
+        adc_oneshot_read(adc_handle, ADC_CHANNEL_3, &raw_value);
+        adc_cali_raw_to_voltage(cali_handle, raw_value, &raw_voltage);
+        return (uint16_t)(raw_voltage * 2);
+    }
+    return 0;
+}
+
+static int BatteryAverageMv() {
+    // CaccaGotchi: the ADC is read from the button and timer tasks.
+    static std::mutex adc_mutex;
+    std::lock_guard<std::mutex> lock(adc_mutex);
+    int voltage = 0;
+    for (int i = 0; i < 10; i++) voltage += BatterygetVoltage();
+    return voltage / 10;
+}
+
+static int BatteryPercentFromMv(int voltage) {
+    int percent = (-1 * voltage * voltage + 9016 * voltage - 19189000) / 10000;
+    return (percent > 100) ? 100 : (percent < 0) ? 0 : percent;
+}
+
+// CaccaGotchi (battery): the device's power policy. The LED interface is used
+// because the application tells it about every state change.
+// - CPU: may slow down to CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ while idle, full speed
+//   in every other state (starting, connecting, talking, updating...).
+// - Wake word: follows the Stats screen setting (always on / off at night /
+//   always off). While it is off and the device is idle, the chip may
+//   light-sleep between Wi-Fi beacons; buttons and hold BOOT to talk still work.
+class PowerPolicy : public Led {
+  public:
+    PowerPolicy() {
+#if CONFIG_PM_ENABLE
+        if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "caccagotchi_busy", &lock_) == ESP_OK) {
+            esp_pm_lock_acquire(lock_);
+            held_ = true;
+        }
+#endif
+        last_us_ = esp_timer_get_time();
+        SampleBattery();
+#if CONFIG_CACCAGOTCHI_PET
+        PetDisplay::on_wake_mode_changed = [] { ScheduleApply(); };
+        PetDisplay::get_power = [](pet_power_t* out) { return GetPower(out); };
+        esp_timer_create_args_t args = {};
+        args.callback = [](void*) {
+            Account();
+            SampleBattery();
+            ScheduleApply();
+        };
+        args.name = "wake_word_policy";
+        esp_timer_handle_t timer;
+        if (esp_timer_create(&args, &timer) == ESP_OK) esp_timer_start_periodic(timer, 60 * 1000000LL);
+#endif
+    }
+
+    void OnStateChanged() override {
+        Account();
+        bool busy = Application::GetInstance().GetDeviceState() != kDeviceStateIdle;
+#if CONFIG_PM_ENABLE
+        if (lock_ && busy && !held_) {
+            esp_pm_lock_acquire(lock_);
+        } else if (lock_ && !busy && held_) {
+            esp_pm_lock_release(lock_);
+        }
+        held_ = busy;
+#endif
+        // Runs after the application's own idle handling, which turns the
+        // wake word back on.
+        if (!busy) ScheduleApply();
+    }
+
+  private:
+#if CONFIG_PM_ENABLE
+    esp_pm_lock_handle_t lock_ = nullptr;
+    bool held_ = false;
+#endif
+
+    // ---- power stats for the battery page (Stats screen) ----
+    enum { kBusy, kListen, kRest, kModes };
+    static inline std::mutex stats_mutex_;
+    static inline int64_t mode_us_[kModes] = {};
+    static inline int64_t last_us_ = 0;
+    static constexpr int kSamples = 60;  // one a minute: the last hour
+    static inline int16_t mv_[kSamples] = {};
+    static inline int n_samples_ = 0, next_sample_ = 0;
+
+    // Adds the time since the last call to the mode the device was in.
+    static void Account() {
+        auto& app = Application::GetInstance();
+        int mode = app.GetDeviceState() != kDeviceStateIdle      ? kBusy
+                   : app.GetAudioService().IsWakeWordRunning() ? kListen
+                                                                : kRest;
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        int64_t now = esp_timer_get_time();
+        mode_us_[mode] += now - last_us_;
+        last_us_ = now;
+    }
+
+    static void SampleBattery() {
+        int mv = BatteryAverageMv();
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        mv_[next_sample_] = (int16_t)mv;
+        next_sample_ = (next_sample_ + 1) % kSamples;
+        if (n_samples_ < kSamples) n_samples_++;
+    }
+
+#if CONFIG_CACCAGOTCHI_PET
+    static int GetPower(pet_power_t* out) {
+        Account();
+        int mv = BatteryAverageMv();
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        out->millivolts = mv;
+        out->percent = mv > 0 ? BatteryPercentFromMv(mv) : -1;
+        // Time left: least-squares slope of the battery % over the last hour.
+        out->minutes_left = -1;
+        if (mv >= 4150) out->minutes_left = -2;  // full, on USB or no battery
+        if (n_samples_ >= 15 && out->minutes_left == -1) {
+            double sx = 0, sy = 0, sxx = 0, sxy = 0;
+            int first = n_samples_ < kSamples ? 0 : next_sample_;
+            for (int i = 0; i < n_samples_; i++) {
+                double y = BatteryPercentFromMv(mv_[(first + i) % kSamples]);
+                sx += i; sy += y; sxx += (double)i * i; sxy += i * y;
+            }
+            double n = n_samples_;
+            double slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);  // % per minute
+            if (slope > 0.02) out->minutes_left = -2;  // charging
+            else if (slope < -0.01) out->minutes_left = (int)(out->percent / -slope);
+        }
+        int64_t total = mode_us_[kBusy] + mode_us_[kListen] + mode_us_[kRest];
+        if (total <= 0) total = 1;
+        out->busy_pct = (int)(mode_us_[kBusy] * 100 / total);
+        out->listen_pct = (int)(mode_us_[kListen] * 100 / total);
+        out->rest_pct = 100 - out->busy_pct - out->listen_pct;
+        // Rough figures for this board (not measured): busy ~150 mA, listening
+        // for the wake word ~80 mA, resting with the wake word off ~15 mA.
+        out->est_ma = (int)((mode_us_[kBusy] * 150 + mode_us_[kListen] * 80 + mode_us_[kRest] * 15) / total);
+        return 1;
+    }
+#endif
+
+    static void ScheduleApply() {
+        Application::GetInstance().Schedule([] { Apply(); });
+    }
+
+    // In the main task.
+    static void Apply() {
+#if CONFIG_CACCAGOTCHI_PET
+        auto& app = Application::GetInstance();
+        if (app.GetDeviceState() != kDeviceStateIdle) return;
+        bool want = true;
+        switch (PetDisplay::WakeMode()) {
+            case PET_WAKE_OFF: want = false; break;
+            case PET_WAKE_NIGHT_OFF: {
+                // XiaoZhi sets the system clock to local time; before the first
+                // sync the clock is unknown, so keep listening.
+                time_t now = time(nullptr);
+                struct tm tm_now;
+                localtime_r(&now, &tm_now);
+                bool night = tm_now.tm_year + 1900 >= 2020 &&
+                             (tm_now.tm_hour >= CACCAGOTCHI_NIGHT_FROM_H || tm_now.tm_hour < CACCAGOTCHI_NIGHT_TO_H);
+                want = !night;
+                break;
+            }
+            default: break;
+        }
+        auto& audio = app.GetAudioService();
+        if (audio.IsWakeWordRunning() != want) {
+            Account();
+            ESP_LOGI(TAG, "Wake word %s (setting %d)", want ? "on" : "off", PetDisplay::WakeMode());
+            audio.EnableWakeWordDetection(want);
+        }
+#if CONFIG_PM_ENABLE
+        static int light_sleep = -1;
+        if (light_sleep != (int)!want) {
+            light_sleep = !want;
+            esp_pm_config_t pm_config = {
+                .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+                .min_freq_mhz = want ? CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ : 40,
+                .light_sleep_enable = !want,
+            };
+            esp_pm_configure(&pm_config);
+        }
+#endif
+#endif
+    }
+};
 
 class CustomBoard : public WifiBoard {
   private:
@@ -139,62 +364,25 @@ class CustomBoard : public WifiBoard {
         } while (!gpio_get_level(VBAT_PWR_GPIO));
     }
 
-    uint16_t BatterygetVoltage(void) {
-        static bool initialized = false;
-        static adc_oneshot_unit_handle_t adc_handle;
-        static adc_cali_handle_t cali_handle = NULL;
-        if (!initialized) {
-            adc_oneshot_unit_init_cfg_t init_config = {
-                .unit_id = ADC_UNIT_1,
-            };
-            adc_oneshot_new_unit(&init_config, &adc_handle);
-    
-            adc_oneshot_chan_cfg_t ch_config = {
-                .atten = ADC_ATTEN_DB_12,
-                .bitwidth = ADC_BITWIDTH_12,
-            };
-            adc_oneshot_config_channel(adc_handle, ADC_CHANNEL_3, &ch_config);
-    
-            adc_cali_curve_fitting_config_t cali_config = {
-                .unit_id = ADC_UNIT_1,
-                .atten = ADC_ATTEN_DB_12,
-                .bitwidth = ADC_BITWIDTH_12,
-            };
-            if (adc_cali_create_scheme_curve_fitting(&cali_config, &cali_handle) == ESP_OK) {
-                initialized = true;
-            }
-        }
-
-        if (initialized) {
-            int raw_value = 0;
-            int raw_voltage = 0;
-            int voltage = 0; // mV
-            adc_oneshot_read(adc_handle, ADC_CHANNEL_3, &raw_value);
-            adc_cali_raw_to_voltage(cali_handle, raw_value, &raw_voltage);
-            voltage =  raw_voltage * 2;
-            // ESP_LOGI(TAG, "voltage: %dmV", voltage);
-            return (uint16_t)voltage;
-        }
-
-        return 0;
-    }
-
-    uint8_t BatterygetPercent() {
-        int voltage = 0;
-        for (uint8_t i = 0; i < 10; i++) {
-            voltage += BatterygetVoltage();
-        }
-
-        voltage /= 10;
-        int percent = (-1 * voltage * voltage + 9016 * voltage - 19189000) / 10000;
-        percent = (percent > 100) ? 100 : (percent < 0) ? 0 : percent;
-        // ESP_LOGI(TAG, "voltage: %dmV, percentage: %d%%", voltage, percent);
-        return (uint8_t)percent;
+    void InitializePowerManagement() {
+#if CONFIG_PM_ENABLE
+        // No light sleep: the always-on wake word keeps the microphone running.
+        esp_pm_config_t pm_config = {
+            .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+            .min_freq_mhz = CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ,
+            .light_sleep_enable = false,
+        };
+        esp_err_t err = esp_pm_configure(&pm_config);
+        ESP_LOGI(TAG, "CPU %d-%d MHz: %s", pm_config.min_freq_mhz, pm_config.max_freq_mhz, esp_err_to_name(err));
+#endif
     }
 
   public:
-    CustomBoard() : boot_button_(BOOT_BUTTON_GPIO), pwr_button_(VBAT_PWR_GPIO) {
+    // CaccaGotchi (battery): buttons wake on an interrupt instead of being
+    // checked every 5 ms (enable_power_save).
+    CustomBoard() : boot_button_(BOOT_BUTTON_GPIO, false, 0, 0, true), pwr_button_(VBAT_PWR_GPIO, false, 0, 0, true) {
         Power_Init();
+        InitializePowerManagement();
         InitializeI2c();
         InitializeButtons();
         InitializeTools();
@@ -206,6 +394,11 @@ class CustomBoard : public WifiBoard {
         return &audio_codec;
     }
 
+    virtual Led *GetLed() override {
+        static PowerPolicy power_policy;
+        return &power_policy;
+    }
+
     virtual Display *GetDisplay() override {
         return display_;
     }
@@ -213,7 +406,7 @@ class CustomBoard : public WifiBoard {
     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
         charging = false;
         discharging = !charging;
-        level = (int)BatterygetPercent();
+        level = BatteryPercentFromMv(BatteryAverageMv());
 
         return true;
     }

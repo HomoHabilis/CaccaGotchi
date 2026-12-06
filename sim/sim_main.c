@@ -134,6 +134,23 @@ static void plat_save_lang(int lang) { (void)lang; }
 
 #endif
 
+/* The wake word setting only matters on the device; the sim keeps it for the session. */
+static int sim_wake_mode = -1;
+static int plat_load_wake_mode(void) { return sim_wake_mode; }
+static void plat_save_wake_mode(int mode) { sim_wake_mode = mode; }
+/* Sample battery numbers, so the battery page can be previewed. */
+static int plat_power(pet_power_t *out)
+{
+    out->percent = 78;
+    out->millivolts = 3952;
+    out->minutes_left = 125;
+    out->busy_pct = 6;
+    out->listen_pct = 81;
+    out->rest_pct = 13;
+    out->est_ma = 76;
+    return 1;
+}
+
 /* ---- exported to JavaScript ---- */
 
 EMSCRIPTEN_KEEPALIVE uint8_t *sim_framebuffer(void) { return mono; }
@@ -251,6 +268,9 @@ static void setup(void)
         .idle_frame_ms = 1000,
         .load_lang = plat_load_lang,
         .save_lang = plat_save_lang,
+        .load_wake_mode = plat_load_wake_mode,
+        .save_wake_mode = plat_save_wake_mode,
+        .power = plat_power,
     };
     pet_ui_create(scr, &pf);
 }

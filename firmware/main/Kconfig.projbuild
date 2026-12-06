@@ -744,6 +744,16 @@ config CACCAGOTCHI_BOOT_HOLD_TALKS
         a conversation ends it. In the pet's menus holding BOOT still means
         "back". Off: wake word only.
 
+config CACCAGOTCHI_IDLE_CPU_MHZ
+    int "CaccaGotchi: CPU speed (MHz) while only listening for the wake word"
+    depends on PM_ENABLE
+    range 80 240
+    default 80
+    help
+        Saves battery. In every other state (talking, connecting, updating)
+        the CPU runs at full speed. Raise it if the wake word gets less
+        reliable.
+
 config CACCAGOTCHI_OWN_UPDATES
     bool "CaccaGotchi: take firmware updates from our own manifest"
     default y

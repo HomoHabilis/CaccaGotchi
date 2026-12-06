@@ -32,6 +32,16 @@ LV_FONT_DECLARE(pet_font_16)
 
 typedef enum { PET_BTN_BOOT, PET_BTN_PWR } pet_button_t;
 typedef enum { PET_PRESS_CLICK, PET_PRESS_LONG } pet_press_t;
+/* Wake word setting (Stats screen). The firmware decides what "night" means. */
+typedef enum { PET_WAKE_ON, PET_WAKE_NIGHT_OFF, PET_WAKE_OFF, PET_WAKE_COUNT } pet_wake_mode_t;
+/* Battery and power, from the device (Stats screen, second page). */
+typedef struct {
+    int percent;                         /* 0-100, -1 if unknown */
+    int millivolts;
+    int minutes_left;                    /* -1 still estimating, -2 charging or on USB */
+    int busy_pct, listen_pct, rest_pct;  /* share of time since power-on */
+    int est_ma;                          /* estimated average draw, -1 if unknown */
+} pet_power_t;
 typedef enum { PET_BEEP_ATTENTION, PET_BEEP_HAPPY, PET_BEEP_SAD, PET_BEEP_CLICK } pet_beep_t;
 
 typedef struct {
@@ -45,6 +55,9 @@ typedef struct {
     void (*talk)(void);             /* optional: start/stop a voice conversation */
     int (*load_lang)(void);         /* optional: saved pet_lang_t, -1 if none */
     void (*save_lang)(int lang);    /* optional: kept apart from the pet, so a new egg keeps it */
+    int (*load_wake_mode)(void);    /* optional: saved pet_wake_mode_t, -1 if none; NULL hides the setting */
+    void (*save_wake_mode)(int mode);
+    int (*power)(pet_power_t *out); /* optional: nonzero if filled; NULL hides the battery page */
 } pet_platform_t;
 
 /* Build the UI on `parent` (a 200x200 screen) and load or create the pet. */
