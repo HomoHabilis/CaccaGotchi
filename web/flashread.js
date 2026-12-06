@@ -4,13 +4,17 @@
 // up to 1024 packets in flight, and copies its whole buffer for every 4 KB that
 // arrives. Over WebUSB on a phone that floods the link and stalls, so the
 // backup never moves and ends with "No serial data received".
-// Here we read 64 KB at a time with few packets in flight, check every chunk
-// against the MD5 the stub sends, retry a chunk that fails, and report progress.
+// Here we walk the flash in 64 KB regions. For each one we first ask the board
+// for its MD5 (a short command/reply): an erased region (all 0xFF) needs no
+// transfer at all. Other regions are read in 16 KB pieces of 1 KB packets with
+// few packets in flight, each piece checked against the MD5 the stub sends.
+// A piece that fails is retried after re-syncing with the stub.
 
 const READ_FLASH = 0xd2;
-const CHUNK = 64 * 1024;
-const PACKET = 4096;
-const IN_FLIGHT = 4;
+const REGION = 64 * 1024;
+const CHUNK = 16 * 1024;
+const PACKET = 1024;
+const IN_FLIGHT = 2;
 const PACKET_TIMEOUT_MS = 5000;
 const ATTEMPTS = 4;
 
@@ -42,36 +46,64 @@ async function readChunk(loader, addr, len) {
     try { await t.write(new Uint8Array(u32(len))); } catch (_) { /* ignore */ }
     await new Promise((r) => setTimeout(r, 1500));
     t.flushInput();
-    throw e;
+    const msg = e?.message ?? String(e);
+    throw new Error(`${msg} after ${got} of ${len} bytes`);
   }
 }
 
-// Reads `size` bytes from address 0. onProgress(done, total) after each chunk,
+async function resync(loader, log) {
+  for (let i = 0; i < 5; i++) {
+    try { await loader.sync(); loader.transport.flushInput(); return true; } catch (_) { await new Promise((r) => setTimeout(r, 300)); }
+  }
+  log("  the board is not answering any more");
+  return false;
+}
+
+async function withRetries(what, fn, loader, log) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await fn(); } catch (e) {
+      if (attempt >= ATTEMPTS) throw new Error(`${what} failed ${ATTEMPTS} times: ${e?.message ?? e}`);
+      log(`  retrying ${what} (${e?.message ?? e})`);
+      await resync(loader, log);
+    }
+  }
+}
+
+const blankMd5 = new Map();
+function md5OfBlank(len) {
+  if (!blankMd5.has(len)) blankMd5.set(len, md5hex(new Uint8Array(len).fill(0xff)));
+  return blankMd5.get(len);
+}
+
+// Reads `size` bytes from address 0. onProgress(done, total) after each region,
 // log(text) for progress lines and retries. Returns a Uint8Array.
 export async function readFlashChunked(loader, size, { onProgress = () => {}, log = () => {} } = {}) {
   const out = new Uint8Array(size);
   const t0 = Date.now();
-  let lastLog = 0;
-  for (let addr = 0; addr < size; addr += CHUNK) {
-    const len = Math.min(CHUNK, size - addr);
-    for (let attempt = 1; ; attempt++) {
-      try {
-        out.set(await readChunk(loader, addr, len), addr);
-        break;
-      } catch (e) {
-        if (attempt >= ATTEMPTS) throw new Error(`reading 0x${addr.toString(16)} failed ${ATTEMPTS} times: ${e?.message ?? e}`);
-        log(`  retrying 0x${addr.toString(16)} (${e?.message ?? e})`);
+  let lastLog = 0, blank = 0, transferred = 0;
+  for (let region = 0; region < size; region += REGION) {
+    const rlen = Math.min(REGION, size - region);
+    const hex = (a) => `0x${a.toString(16)}`;
+    const sum = await withRetries(`checksum ${hex(region)}`, () => loader.flashMd5sum(region, rlen), loader, log);
+    if (sum === md5OfBlank(rlen)) {
+      out.fill(0xff, region, region + rlen);
+      blank += rlen;
+    } else {
+      for (let addr = region; addr < region + rlen; addr += CHUNK) {
+        const len = Math.min(CHUNK, region + rlen - addr);
+        out.set(await withRetries(`reading ${hex(addr)}`, () => readChunk(loader, addr, len), loader, log), addr);
+        transferred += len;
       }
+      if (md5hex(out.subarray(region, region + rlen)) !== sum) throw new Error(`region ${hex(region)} does not match the board`);
     }
-    const done = addr + len;
+    const done = region + rlen;
     onProgress(done, size);
     const now = Date.now();
     if (now - lastLog > 3000 || done === size) {
       lastLog = now;
       const secs = (now - t0) / 1000;
-      const rate = done / 1024 / Math.max(secs, 0.001);
-      const left = Math.round((size - done) / 1024 / Math.max(rate, 0.001));
-      log(`  ${(done / 1048576).toFixed(2)} / ${(size / 1048576).toFixed(0)} MB (${Math.floor(done * 100 / size)}%), ${rate.toFixed(0)} KB/s, about ${left} s left`);
+      const left = Math.round(secs / done * (size - done));
+      log(`  ${(done / 1048576).toFixed(2)} / ${(size / 1048576).toFixed(0)} MB (${Math.floor(done * 100 / size)}%): ${(transferred / 1024).toFixed(0)} KB copied, ${(blank / 1024).toFixed(0)} KB empty, about ${left} s left`);
     }
   }
   return out;
