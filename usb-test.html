@@ -28,18 +28,26 @@
 <button class="primary" id="usb">Connect over USB (Android)</button>
 <button id="ser">Connect over Web Serial (computer)</button>
 <button id="backup" disabled>Save full backup (8 MB)</button>
+<button id="link" disabled>Link test (30 s)</button>
 <progress id="prog" value="0" max="1" hidden></progress>
 <pre id="log"></pre>
 <script type="module">
 import { ESPLoader, Transport } from "./vendor/esptool-js-0.7.1.js";
 import { serial as usbSerial } from "./vendor/web-serial-polyfill-1.0.15.js";
-import { readFlashChunked, saveFile, disableWatchdogs, PAGE_VERSION } from "./flashread.js?v=4";
+import { readFlashChunked, saveFile, disableWatchdogs, PAGE_VERSION, tuning, linkTest } from "./flashread.js?v=5";
 document.getElementById("pagever").textContent = `Page version ${PAGE_VERSION}`;
 
 const logEl = document.getElementById("log");
 const log = (s) => { logEl.textContent += s + "\n"; logEl.scrollTop = logEl.scrollHeight; };
 const terminal = { clean() {}, writeLine: log, write: (s) => { logEl.textContent += s; } };
 let loader = null, flashSize = 8 * 1024 * 1024;
+const t0page = Date.now();
+const stamp = () => `[${((Date.now() - t0page) / 1000).toFixed(1)} s]`;
+const q = new URLSearchParams(location.search);
+for (const [k, key] of [["pkt", "packet"], ["inflight", "inflight"], ["chunk", "chunk"], ["pace", "paceMs"]]) {
+  if (q.has(k)) tuning[key] = parseInt(q.get(k));
+}
+if (navigator.usb) navigator.usb.addEventListener("disconnect", () => log(`${stamp()} USB: the board disconnected (it reset, or the cable moved).`));
 
 log(`navigator.usb: ${"usb" in navigator ? "yes" : "no"}, navigator.serial: ${"serial" in navigator ? "yes" : "no"}`);
 
@@ -62,6 +70,8 @@ async function connect(viaUsb) {
     log(size === "8MB" ? "=> This is a V2 board (8 MB). 🎉" : size === "4MB" ? "=> This is a V1 board (4 MB)." : "");
     log("\nUSB works from this device. You can save a backup now.");
     document.getElementById("backup").disabled = false;
+    document.getElementById("link").disabled = false;
+    log(`${stamp()} connected`);
   } catch (e) {
     log(`Error: ${e && e.message ? e.message : e}`);
   }
@@ -73,15 +83,21 @@ document.getElementById("backup").onclick = async () => {
   const prog = document.getElementById("prog");
   prog.hidden = false;
   try {
-    log(`\nReading ${flashSize / 1048576} MB, keep the board plugged in...`);
+    log(`\n${stamp()} Reading ${flashSize / 1048576} MB, keep the board plugged in...`);
     const t0 = Date.now();
     const data = await readFlashChunked(loader, flashSize, { onProgress: (got, total) => { prog.value = got / total; }, log });
     log(`Done in ${Math.round((Date.now() - t0) / 1000)} s, every block checked. Saving file...`);
     saveFile(data, `caccagotchi-factory-backup-${new Date().toISOString().slice(0, 10)}.bin`);
     log("Backup saved to your Downloads folder. Keep it safe.");
   } catch (e) {
-    log(`Backup failed: ${e && e.message ? e.message : e}`);
+    log(`${stamp()} Backup failed: ${e && e.message ? e.message : e}`);
+    log("Did the board's screen change (restart into the demo)? Please tell me.");
   }
+};
+document.getElementById("link").onclick = async () => {
+  log(`\n${stamp()} Link test: 30 s of small requests...`);
+  try { await linkTest(loader, 30, (m) => log(`${stamp()}${m}`)); }
+  catch (e) { log(`${stamp()} Link test failed: ${e?.message ?? e}`); }
 };
 </script>
 </body>
