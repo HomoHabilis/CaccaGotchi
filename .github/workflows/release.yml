@@ -44,11 +44,12 @@ jobs:
         run: |
           . $IDF_PATH/export.sh
           export CACCAGOTCHI_PROJECT_VER="${TAG#v}"
-          python scripts/build.py --language en-US --wake-word wn9_hijason_tts2 \
+          python scripts/build.py --language it-IT --wake-word wn9_hijason_tts2 \
             --name esp32-s3-epaper-1.54-${{ matrix.variant }} waveshare/esp32-s3-epaper-1.54
           mkdir -p ../dist
           cp build/merged-binary.bin ../dist/caccagotchi-${{ matrix.variant }}-merged.bin
           cp build/xiaozhi.bin ../dist/caccagotchi-${{ matrix.variant }}-app.bin
+          cp build/generated_assets.bin ../dist/caccagotchi-${{ matrix.variant }}-assets.bin
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.variant }}

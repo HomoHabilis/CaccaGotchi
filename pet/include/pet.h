@@ -138,7 +138,8 @@ bool pet_load(pet_t *p, const void *data, size_t len);
 
 pet_mood_t pet_mood(const pet_t *p);
 uint32_t pet_age_days(const pet_t *p, int64_t now);
-const char *pet_stage_name(pet_stage_t s);
+const char *pet_stage_name(pet_stage_t s);   /* English, for the JSON status */
+const char *pet_stage_label(pet_stage_t s);  /* shown on screen (Italian) */
 const char *pet_food_name(pet_food_t f);
 /* A one-line description of a Bristol type, for the poop log. */
 const char *pet_bristol_name(int type);

@@ -276,17 +276,24 @@ const char *pet_stage_name(pet_stage_t s)
     return s <= PET_STAGE_GONE ? n[s] : "?";
 }
 
+/* What the screen shows; pet_stage_name() stays English for the JSON status. */
+const char *pet_stage_label(pet_stage_t s)
+{
+    static const char *n[] = {"uovo", "bebè", "bimbo", "adulto", "andato"};
+    return s <= PET_STAGE_GONE ? n[s] : "?";
+}
+
 const char *pet_food_name(pet_food_t f)
 {
-    static const char *n[] = {"Meal", "Veggies", "Snack"};
+    static const char *n[] = {"Pasto", "Verdure", "Snack"};
     return f < PET_FOOD_COUNT ? n[f] : "?";
 }
 
 const char *pet_bristol_name(int type)
 {
     static const char *n[] = {"?",
-        "Rabbit pellets", "Lumpy log", "Cracked log", "Smooth snake",
-        "Soft blobs", "Mushy", "Pure liquid"};
+        "Sassolini", "Grumosa", "Screpolata", "Serpentello",
+        "Morbidelli", "Pappetta", "Liquida"};
     return type >= 1 && type <= 7 ? n[type] : n[0];
 }
 
@@ -331,7 +338,7 @@ static pet_result_t eat_owner_poop(pet_t *p, int type, int hg, char *msg, size_t
     if (hg == 0) hg = 2; /* weight not given: call it 200 g */
     const char *tip;
     if (p->fullness >= 95) {
-        snprintf(msg, len, "Stuffed! Saving it for later.");
+        snprintf(msg, len, "Pieno! La tengo per dopo.");
         return r;
     }
     float w = (float)hg;
@@ -340,19 +347,19 @@ static pet_result_t eat_owner_poop(pet_t *p, int type, int hg, char *msg, size_t
     if (type <= 2) {
         p->fiber += 2 * w;
         p->hydration -= 2 * w;
-        tip = "Crunchy! You need water.";
+        tip = "Croccante! Ti serve acqua.";
     } else if (type <= 4) {
         p->fiber += 4 * w;
         p->happiness += 2 * w + 8;
-        tip = type == 4 ? "Perfection! Proud of you." : "Yum! Textbook stuff.";
+        tip = type == 4 ? "Perfetta! Fiero di te." : "Gnam! Da manuale.";
     } else if (type == 5) {
         p->fiber += 2 * w;
         p->happiness += w;
-        tip = "Soft. Eat more fiber!";
+        tip = "Molle. Mangia più fibre!";
     } else {
         p->junk += 4 * w;
         p->hydration += 3 * w;
-        tip = "Slurp! Hydrate, doctor if it lasts.";
+        tip = "Slurp! Bevi, e dottore se dura.";
     }
     if (grams) snprintf(msg, len, "%d g! %s", grams, tip);
     else snprintf(msg, len, "%s", tip);
@@ -367,11 +374,11 @@ pet_result_t pet_do2(pet_t *p, pet_action_t a, int arg, int arg2, int64_t now)
 {
     static char msg[48];
     const pet_action_info_t *info = pet_action_info(a);
-    if (!info) return res(PET_INVALID, "Unknown action.");
+    if (!info) return res(PET_INVALID, "Azione sconosciuta.");
     if (info->arg_name && (arg < info->arg_min || arg > info->arg_max))
-        return res(PET_INVALID, "Bad argument.");
+        return res(PET_INVALID, "Valore non valido.");
     if (info->arg2_name && (arg2 < info->arg2_min || arg2 > info->arg2_max))
-        return res(PET_INVALID, "Bad argument.");
+        return res(PET_INVALID, "Valore non valido.");
 
     pet_update(p, now);
 
@@ -380,7 +387,7 @@ pet_result_t pet_do2(pet_t *p, pet_action_t a, int arg, int arg2, int64_t now)
         log_poop(p, now, arg, PET_POOP_OWNER, arg2);
         p->owner_logs++;
         if (p->stage == PET_STAGE_EGG || p->stage == PET_STAGE_GONE)
-            return res(PET_OK, "Logged. Nobody to eat it...");
+            return res(PET_OK, "Annotata. Nessuno la mangia...");
         p->happiness += 5;
         pet_result_t r = eat_owner_poop(p, arg, arg2, msg, sizeof msg);
         p->fullness = clampf(p->fullness);
@@ -392,34 +399,34 @@ pet_result_t pet_do2(pet_t *p, pet_action_t a, int arg, int arg2, int64_t now)
         return r;
     }
 
-    if (p->stage == PET_STAGE_EGG) return res(PET_INVALID, "I'm still an egg!");
-    if (p->stage == PET_STAGE_GONE) return res(PET_INVALID, "Gone down the drain...");
+    if (p->stage == PET_STAGE_EGG) return res(PET_INVALID, "Sono ancora un uovo!");
+    if (p->stage == PET_STAGE_GONE) return res(PET_INVALID, "Finito nello scarico...");
 
     pet_result_t r = res(PET_OK, "");
     switch (a) {
     case PET_ACT_FEED:
-        if (p->fullness >= 95 && arg != PET_FOOD_SNACK) return res(PET_REFUSED, "I'm stuffed!");
+        if (p->fullness >= 95 && arg != PET_FOOD_SNACK) return res(PET_REFUSED, "Sono pieno!");
         if (arg == PET_FOOD_MEAL) {
             p->fullness += 30; p->gut += 30; p->fiber += 8; p->happiness += 3;
-            r.msg = "Yum! Pasta!";
+            r.msg = "Gnam! Pasta!";
         } else if (arg == PET_FOOD_VEGGIES) {
             p->fullness += 15; p->gut += 20; p->fiber += 35; p->happiness -= 4;
-            r.msg = "Ew, broccoli... fine.";
+            r.msg = "Bleah, broccoli... va be'.";
         } else {
             p->fullness += 10; p->gut += 10; p->junk += 25; p->happiness += 12;
-            r.msg = "Chips! Crunch crunch!";
+            r.msg = "Patatine! Crunch crunch!";
         }
-        if (p->fullness > 100) { p->junk += 10; r.msg = "BURP. Too much!"; }
+        if (p->fullness > 100) { p->junk += 10; r.msg = "BURP. Troppo!"; }
         break;
     case PET_ACT_DRINK:
-        if (p->hydration >= 95) return res(PET_REFUSED, "Not thirsty.");
+        if (p->hydration >= 95) return res(PET_REFUSED, "Non ho sete.");
         p->hydration += 30;
         r.msg = "Glug glug glug!";
         break;
     case PET_ACT_POTTY:
         if (p->bowel < BOWEL_MIN_POTTY) {
             p->happiness -= 2;
-            r = res(PET_REFUSED, "Nothing comes out...");
+            r = res(PET_REFUSED, "Non esce niente...");
             break;
         }
         r.bristol = bristol_for(p);
@@ -431,43 +438,43 @@ pet_result_t pet_do2(pet_t *p, pet_action_t a, int arg, int arg2, int64_t now)
             r.golden = true;
             p->golden_poops++;
             p->happiness += 5;
-            r.msg = "GOLDEN POOP! Perfect!";
+            r.msg = "CACCA D'ORO! Perfetta!";
         } else if (r.bristol <= 2) {
-            r.msg = "Ngh... so hard! Water?";
+            r.msg = "Ngh... che dura! Acqua?";
         } else if (r.bristol == 3) {
-            r.msg = "Pretty good one!";
+            r.msg = "Niente male!";
         } else if (r.bristol == 5) {
-            r.msg = "Bit soft. Veggies?";
+            r.msg = "Un po' molle. Verdure?";
         } else {
-            r.msg = "Splash! Too much junk?";
+            r.msg = "Splash! Troppo cibo spazzatura?";
         }
         break;
     case PET_ACT_FLUSH:
-        if (!p->floor_poops) return res(PET_REFUSED, "Already spotless!");
+        if (!p->floor_poops) return res(PET_REFUSED, "Già pulitissimo!");
         p->floor_poops = 0;
         p->happiness += 5;
-        r.msg = "Sparkling clean!";
+        r.msg = "Pulito che brilla!";
         break;
     case PET_ACT_PLAY:
-        if (p->asleep) return res(PET_REFUSED, "Zzz... let me sleep.");
+        if (p->asleep) return res(PET_REFUSED, "Zzz... fammi dormire.");
         p->happiness += 4 + 4 * arg;
         p->fullness -= 5;
         p->hydration -= 5;
         p->bowel += 8; /* jiggles things along */
-        r.msg = arg >= 3 ? "I win! Again, again!" : "You're too good!";
+        r.msg = arg >= 3 ? "Ho vinto! Ancora, ancora!" : "Sei troppo forte!";
         break;
     case PET_ACT_MEDICINE:
         if (!p->sick) {
             p->happiness -= 3;
-            return res(PET_REFUSED, "I'm not sick!");
+            return res(PET_REFUSED, "Non sono malato!");
         }
         p->sick = 0;
         p->health += 30;
         p->happiness -= 8;
-        r.msg = "Bleh! Feeling better.";
+        r.msg = "Bleah! Sto meglio.";
         break;
     default:
-        return res(PET_INVALID, "Unknown action.");
+        return res(PET_INVALID, "Azione sconosciuta.");
     }
     p->fullness = clampf(p->fullness);
     p->hydration = clampf(p->hydration);

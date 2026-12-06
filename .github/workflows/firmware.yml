@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  LANGUAGE: en-US
+  LANGUAGE: it-IT
   # Compiler cache, kept between runs with actions/cache, so a commit only
   # recompiles the files it changed.
   IDF_CCACHE_ENABLE: 1

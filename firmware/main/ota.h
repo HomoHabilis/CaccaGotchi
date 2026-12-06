@@ -5,6 +5,7 @@
 #include <expected>
 #include <functional>
 #include <string>
+#include <cJSON.h>
 #include <string_view>
 #include <vector>
 
@@ -29,6 +30,10 @@ public:
     esp_err_t Activate();
     bool HasActivationChallenge() { return has_activation_challenge_; }
     bool HasNewVersion() { return has_new_version_; }
+#if CONFIG_CACCAGOTCHI_OWN_UPDATES
+    // New speech models / assets were queued for download at the next boot.
+    bool HasAssetsUpdate() const { return has_assets_update_; }
+#endif
     bool HasMqttConfig() { return has_mqtt_config_; }
     bool HasWebsocketConfig() { return has_websocket_config_; }
     bool HasActivationCode() { return has_activation_code_; }
@@ -48,6 +53,9 @@ private:
     std::string activation_message_;
     std::string activation_code_;
     bool has_new_version_ = false;
+#if CONFIG_CACCAGOTCHI_OWN_UPDATES
+    bool has_assets_update_ = false;
+#endif
     bool has_mqtt_config_ = false;
     bool has_websocket_config_ = false;
     bool has_server_time_ = false;
@@ -66,6 +74,7 @@ private:
     bool IsNewVersionAvailable(const std::string& currentVersion, const std::string& newVersion);
 #if CONFIG_CACCAGOTCHI_OWN_UPDATES
     void CheckOwnFirmwareManifest();
+    void CheckOwnAssets(cJSON* assets);
 #endif
     std::string GetActivationPayload();
     std::unique_ptr<Http> SetupHttp();

@@ -140,7 +140,11 @@ void PetDisplay::SetChatMessage(const char* role, const char* content) {
     if (empty) return;
     // Keep bubbles short enough for the 200x200 screen.
     std::string text(content);
-    if (text.size() > 90) text = text.substr(0, 87) + "...";
+    if (text.size() > 90) {
+        size_t cut = 87;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) cut--;  // UTF-8
+        text = text.substr(0, cut) + "...";
+    }
     pet_ui_say(text.c_str(), strcmp(role, "assistant") == 0 ? 6000 : 3000);
 }
 

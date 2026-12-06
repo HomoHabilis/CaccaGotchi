@@ -538,6 +538,16 @@ void Application::CheckNewVersion() {
 
         // No new version, mark the current version as valid
         ota_->MarkCurrentVersionValid();
+#if CONFIG_CACCAGOTCHI_OWN_UPDATES
+        // CaccaGotchi: new speech models (wake word...) are written at the next boot, before
+        // anything uses the assets partition.
+        if (ota_->HasAssetsUpdate()) {
+            ESP_LOGI(TAG, "Rebooting to install new assets");
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            Reboot();
+            return;
+        }
+#endif
         if (!ota_->HasActivationCode() && !ota_->HasActivationChallenge()) {
             // Exit the loop if done checking new version
             break;
