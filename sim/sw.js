@@ -1,6 +1,6 @@
 // Offline support: network first (so updates show up right away), cache as
 // the fallback. The workflow replaces the build id on each deploy.
-const CACHE = "caccagotchi-sim-e3b318f";
+const CACHE = "caccagotchi-sim-16e928b";
 const FILES = ["./", "index.html", "style.css", "app.js", "caccagotchi.js", "caccagotchi.wasm",
                "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
