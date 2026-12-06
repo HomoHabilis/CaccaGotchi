@@ -199,6 +199,14 @@ class Qemu:
             "-drive", f"file={efuse},if=none,format=raw,id=efuse",
             "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
             "-global", "driver=timer.esp32s3.timg,property=wdt_disable,value=true",
+            # One host thread runs both emulated cores. With the default
+            # multi-threaded TCG each core gets its own host thread, and Espressif's
+            # flash cache/MMU model is not safe against that: while one core writes
+            # flash (OTA) or remaps the cache, the other can see a half-changed memory
+            # map. That gave random guest panics (LoadStorePIFAddrError on valid
+            # addresses, garbage reads from mmapped flash) and QEMU aborts with
+            # "Bad ram pointer". Real hardware stalls the other core instead.
+            "-accel", "tcg,thread=single",
             "-nic", "user,model=open_eth",
             # A display backend is needed: the virtual framebuffer only finishes
             # a refresh when QEMU's display loop runs, and "-display none" has
@@ -415,6 +423,14 @@ def run_ota(args) -> dict:
         steps.append({"step": name, "ok": ok, "detail": detail})
         print(f"[test] {'PASS' if ok else 'FAIL'} {name} {detail}")
 
+    def no_crash(name, q, expected_aborts=0):
+        """Any panic the scenario did not cause on purpose fails the run: a crash
+        and reboot can otherwise hide behind a passing step."""
+        guru = [l for l in q.history if "Guru Meditation" in l]
+        aborts = [l for l in q.history if "abort() was called" in l]
+        bad = guru + aborts[expected_aborts:]
+        step(f"{name}: no unexpected crash", not bad, "; ".join(bad[:3]))
+
     try:
         # Step 1: good update
         server.offer = (good_ver, "/fw/good.bin")
@@ -431,6 +447,7 @@ def run_ota(args) -> dict:
             time.sleep(5)
             q.screenshot(out / "ota-1b-after-update.png")
             step("good update installs and boots", new == good_ver, f"{base} -> {new}")
+            no_crash("good update", q)
         finally:
             q.stop()
             print(f"[test] otadata: {otadata(flash)}")
@@ -447,6 +464,7 @@ def run_ota(args) -> dict:
             rebooted = sum("App version:" in l for l in q.history) > 1
             step("corrupted update is rejected, device keeps running", v == good_ver and not rebooted,
                  f"still on {v}")
+            no_crash("corrupted update", q)
         finally:
             q.stop()
             print(f"[test] otadata: {otadata(flash)}")
@@ -464,6 +482,8 @@ def run_ota(args) -> dict:
             time.sleep(5)
             q.screenshot(out / "ota-3-after-rollback.png")
             step("crashing update is rolled back", back == good_ver, f"crashed {crash_ver}, back on {back}")
+            # The bad firmware aborts once on purpose; the bootloader must not try it again.
+            no_crash("crashing update", q, expected_aborts=1)
         finally:
             q.stop()
             print(f"[test] otadata: {otadata(flash)}")
