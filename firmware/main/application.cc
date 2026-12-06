@@ -1084,6 +1084,14 @@ void Application::HandleStateChangedEvent() {
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
+            // CaccaGotchi: TextInvoke that had to close a conversation first.
+            if (!pending_text_invoke_.empty()) {
+                std::string text = std::move(pending_text_invoke_);
+                pending_text_invoke_.clear();
+                if (esp_timer_get_time() - pending_text_invoke_us_ < 5 * 1000000LL) {
+                    TextInvoke(text);
+                }
+            }
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -1437,7 +1445,16 @@ void Application::TextInvoke(const std::string& text) {
         return;
     }
     Schedule([this, text]() {
-        if (GetDeviceState() != kDeviceStateIdle) {
+        auto state = GetDeviceState();
+        if (state == kDeviceStateListening || state == kDeviceStateSpeaking) {
+            // A conversation is open: end it, and start this one once the
+            // device is back to idle (see the idle state handler).
+            pending_text_invoke_ = text;
+            pending_text_invoke_us_ = esp_timer_get_time();
+            protocol_->CloseAudioChannel();
+            return;
+        }
+        if (state != kDeviceStateIdle) {
             return;
         }
         if (!SetDeviceState(kDeviceStateConnecting)) {

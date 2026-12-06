@@ -173,7 +173,11 @@ int64_t g_just_at_us = 0;
 void PlatformActed(pet_action_t action, int arg, int arg2, const pet_result_t* r) {
     if (!PetDisplay::VoiceAllowedNow()) return;
     auto& app = Application::GetInstance();
-    if (app.GetDeviceState() != kDeviceStateIdle) return;
+    auto state = app.GetDeviceState();
+    // From idle, or in the middle of a conversation (TextInvoke restarts it).
+    if (state != kDeviceStateIdle && state != kDeviceStateListening && state != kDeviceStateSpeaking) {
+        return;
+    }
     std::string what;
     // Short opener per action: the server takes it as the owner's first words
     // and answers in character. It must stay wake-word short (~10 chars).
