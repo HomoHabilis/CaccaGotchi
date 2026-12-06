@@ -121,7 +121,7 @@ static struct {
 
     char status[32];
 
-    /* settings on the Stats screen: 0 = language, 1 = wake word */
+    /* Stats screen: 0 = language row, 1 = wake word row, 2 = battery page */
     int set_sel;
     int wake_mode;
 } ui;
@@ -420,8 +420,40 @@ static lv_obj_t *stat_row(int y, const char *name, int value)
     return bar;
 }
 
+static void show_power(void)
+{
+    ui.screen = SCR_STATS;
+    open_overlay(PET_TR("BATTERIA", "BATTERY"));
+    pet_power_t pw;
+    memset(&pw, 0, sizeof pw);
+    pw.percent = -1;
+    pw.minutes_left = -1;
+    pw.est_ma = -1;
+    if (ui.pf.power) ui.pf.power(&pw);
+    char buf[200], left[24];
+    if (pw.minutes_left == -2) snprintf(left, sizeof left, PET_TR("in carica/USB", "charging/USB"));
+    else if (pw.minutes_left < 0) snprintf(left, sizeof left, PET_TR("calcolo...", "estimating..."));
+    else snprintf(left, sizeof left, "~%dh%02d", pw.minutes_left / 60, pw.minutes_left % 60);
+    int n = 0;
+    if (pw.percent >= 0)
+        n += snprintf(buf + n, sizeof buf - n, PET_TR("Livello: %d%% %d.%02dV\n", "Level: %d%% %d.%02dV\n"), pw.percent,
+                      pw.millivolts / 1000, pw.millivolts % 1000 / 10);
+    else
+        n += snprintf(buf + n, sizeof buf - n, PET_TR("Livello: ?\n", "Level: ?\n"));
+    n += snprintf(buf + n, sizeof buf - n, PET_TR("Durata: %s\n\nDall'accensione:\n", "Time left: %s\n\nSince power-on:\n"), left);
+    n += snprintf(buf + n, sizeof buf - n, PET_TR(" Attivo   %3d%%\n Ascolto  %3d%%\n Riposo   %3d%%\n",
+                                                  " Busy     %3d%%\n Listening%3d%%\n Resting  %3d%%\n"),
+                  pw.busy_pct, pw.listen_pct, pw.rest_pct);
+    if (pw.est_ma >= 0)
+        snprintf(buf + n, sizeof buf - n, PET_TR("\nConsumo stimato: ~%d mA", "\nEstimated draw: ~%d mA"), pw.est_ma);
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
+    lv_obj_set_pos(l, 6, 28);
+    hint(PET_TR("BOOT avanti", "BOOT next"));
+}
+
 static void show_stats(void)
 {
+    if (ui.set_sel == 2) { show_power(); return; }
     ui.screen = SCR_STATS;
     const pet_t *p = &ui.pet;
     open_overlay(PET_TR("STATO", "STATS"));
@@ -893,7 +925,8 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         break;
     case SCR_STATS:
         if (boot && (!click || !ui.pf.load_wake_mode)) { go_home(); break; }
-        if (boot) { ui.set_sel = (ui.set_sel + 1) % 2; show_stats(); break; }
+        if (boot) { ui.set_sel = (ui.set_sel + 1) % (ui.pf.power ? 3 : 2); show_stats(); break; }
+        if (ui.set_sel == 2) break; /* battery page: nothing to change */
         if (ui.set_sel == 1) {
             ui.wake_mode = (ui.wake_mode + 1) % PET_WAKE_COUNT;
             if (ui.pf.save_wake_mode) ui.pf.save_wake_mode(ui.wake_mode);

@@ -40,6 +40,8 @@ public:
     // sets the callback to apply a change right away.
     static int WakeMode();
     static void (*on_wake_mode_changed)();
+    // Battery page on the Stats screen; set by the board.
+    static int (*get_power)(pet_power_t* out);
 
 private:
     lv_timer_t* tick_timer_ = nullptr;

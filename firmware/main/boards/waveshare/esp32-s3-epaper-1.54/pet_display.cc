@@ -89,6 +89,8 @@ void PlatformSaveWakeMode(int mode) {
     if (PetDisplay::on_wake_mode_changed) PetDisplay::on_wake_mode_changed();
 }
 
+int PlatformPower(pet_power_t* out) { return PetDisplay::get_power ? PetDisplay::get_power(out) : 0; }
+
 // Match `text` against an English template whose only placeholders are %s / %d, and on a
 // match write the Italian template with the same values into `out`.
 bool MatchTemplate(const char* tmpl, const char* it, const std::string& text, std::string& out) {
@@ -153,6 +155,7 @@ bool ShowsNotice(DeviceState s) {
 }  // namespace
 
 void (*PetDisplay::on_wake_mode_changed)() = nullptr;
+int (*PetDisplay::get_power)(pet_power_t* out) = nullptr;
 
 int PetDisplay::WakeMode() { return g_wake_mode; }
 
@@ -179,6 +182,7 @@ void PetDisplay::SetupUI() {
         .save_lang = PlatformSaveLang,
         .load_wake_mode = PlatformLoadWakeMode,
         .save_wake_mode = PlatformSaveWakeMode,
+        .power = PlatformPower,
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);
