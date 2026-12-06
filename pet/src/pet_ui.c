@@ -817,9 +817,13 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
     switch (ui.screen) {
     case SCR_HOME:
         if (ui.bubble_until) hide_bubble();
-        if (boot) {
-            ui.sel = click ? (ui.sel + 1) % ICON_COUNT : (ui.sel + ICON_COUNT - 1) % ICON_COUNT;
+        if (boot && click) {
+            ui.sel = (ui.sel + 1) % ICON_COUNT;
             update_bar();
+        } else if (boot) {
+            /* hold BOOT on the home screen to talk */
+            if (ui.pf.talk) ui.pf.talk();
+            else say("Hold BOOT on the\ndevice to talk!", 0);
         } else {
             activate(ui.sel);
         }

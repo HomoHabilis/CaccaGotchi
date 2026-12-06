@@ -26,6 +26,7 @@ namespace {
 int64_t PlatformNow() { return (int64_t)time(nullptr); }
 int PlatformUtcOffset() { return 0; }
 uint32_t PlatformRandom() { return esp_random(); }
+void PlatformTalk() { Application::GetInstance().ToggleChatState(); }  // only sets an event bit
 
 size_t PlatformLoad(void* buf, size_t len) {
     nvs_handle_t h;
@@ -64,6 +65,11 @@ void PetDisplay::SetupUI() {
         // e-paper: a partial refresh every 2 s keeps the pet alive without
         // constant flicker
         .idle_frame_ms = 2000,
+#if CONFIG_CACCAGOTCHI_BOOT_HOLD_TALKS
+        .talk = PlatformTalk,
+#else
+        .talk = nullptr,
+#endif
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);

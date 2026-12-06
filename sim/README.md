@@ -12,6 +12,7 @@ the branch name become dashes) a few minutes after each push. On Android, open i
 in Chrome and choose "Add to Home screen" / "Install app".
 
 - Tap **BOOT** for the next item, hold it for back. Tap **PWR** to choose.
+  On the home screen, holding BOOT talks to the assistant (on the device).
   Keyboard: left arrow or B, right arrow or P.
 - **Developer tools** under the device: fast-forward time, call actions the
   way voice/MCP tools would, cheats (needs potty, sick, floor poops), and the

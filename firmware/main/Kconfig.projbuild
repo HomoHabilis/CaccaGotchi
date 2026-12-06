@@ -737,10 +737,12 @@ config CACCAGOTCHI_PET
 config CACCAGOTCHI_BOOT_HOLD_TALKS
     bool "CaccaGotchi: hold BOOT to talk"
     depends on CACCAGOTCHI_PET
-    default n
+    default y
     help
-        Off: talk with the wake word only, and holding BOOT means "back" in
-        the pet's menus. On: holding BOOT starts or stops a conversation.
+        On: holding BOOT on the pet's home screen starts a conversation (a
+        fallback when the wake word does not trigger), and holding it during
+        a conversation ends it. In the pet's menus holding BOOT still means
+        "back". Off: wake word only.
 
 config CACCAGOTCHI_OWN_UPDATES
     bool "CaccaGotchi: take firmware updates from our own manifest"

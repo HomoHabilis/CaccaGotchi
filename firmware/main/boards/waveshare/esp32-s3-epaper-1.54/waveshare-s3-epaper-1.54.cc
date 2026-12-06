@@ -47,9 +47,9 @@ class CustomBoard : public WifiBoard {
 
     void InitializeButtons() {
 #if CONFIG_CACCAGOTCHI_PET
-        // CaccaGotchi: BOOT = next (hold: back), PWR = choose (hold: power off).
-        // Talking starts with the wake word, or by holding BOOT when
-        // CACCAGOTCHI_BOOT_HOLD_TALKS is set.
+        // CaccaGotchi: BOOT = next, PWR = choose (hold: power off).
+        // Hold BOOT: talk on the pet's home screen (or stop a conversation
+        // anywhere), back in its menus. The wake word works too.
         boot_button_.OnClick([this]() {
             auto &app = Application::GetInstance();
             if (app.GetDeviceState() == kDeviceStateStarting) {
@@ -60,10 +60,15 @@ class CustomBoard : public WifiBoard {
         });
         boot_button_.OnLongPress([this]() {
 #if CONFIG_CACCAGOTCHI_BOOT_HOLD_TALKS
-            Application::GetInstance().ToggleChatState();
-#else
-            if (PetButtonsActive()) display_->Button(PET_BTN_BOOT, PET_PRESS_LONG);
+            auto &app = Application::GetInstance();
+            auto state = app.GetDeviceState();
+            if (state == kDeviceStateListening || state == kDeviceStateSpeaking ||
+                state == kDeviceStateConnecting) {
+                app.ToggleChatState();  // end the conversation from any screen
+                return;
+            }
 #endif
+            if (PetButtonsActive()) display_->Button(PET_BTN_BOOT, PET_PRESS_LONG);
         });
         pwr_button_.OnClick([this]() {
             if (PetButtonsActive()) display_->Button(PET_BTN_PWR, PET_PRESS_CLICK);
