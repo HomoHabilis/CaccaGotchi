@@ -200,7 +200,10 @@ class Qemu:
             "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
             "-global", "driver=timer.esp32s3.timg,property=wdt_disable,value=true",
             "-nic", "user,model=open_eth",
-            "-display", "none",
+            # A display backend is needed: the virtual framebuffer only finishes
+            # a refresh when QEMU's display loop runs, and "-display none" has
+            # none. SDL with its dummy video driver gives one without a window.
+            "-display", "sdl",
             "-monitor", f"unix:{self.monitor_path},server,nowait",
             # Serial goes to a file that we tail: "-serial stdio" drops output
             # when stdin is not a terminal (as under CI).
@@ -212,7 +215,7 @@ class Qemu:
         self.lines = queue.Queue()
         self.history = []
         self.qemu_out = open(workdir / "qemu-stderr.log", "a", encoding="utf-8")
-        self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=self.qemu_out,
+        self.proc = subprocess.Popen(args, env={**os.environ, "SDL_VIDEODRIVER": os.environ.get("SDL_VIDEODRIVER", "dummy")}, stdin=subprocess.DEVNULL, stdout=self.qemu_out,
                                      stderr=subprocess.STDOUT)
         threading.Thread(target=self._pump, daemon=True).start()
 
