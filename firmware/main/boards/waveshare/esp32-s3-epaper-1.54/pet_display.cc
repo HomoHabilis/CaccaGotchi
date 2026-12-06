@@ -4,11 +4,13 @@
 #include "pet_display.h"
 
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <esp_random.h>
 #include <nvs.h>
 #include <sys/time.h>
 
 #include <atomic>
+#include <mutex>
 #include <cstring>
 #include <ctime>
 #include <string>
@@ -150,9 +152,16 @@ std::string Localize(const char* text) {
     return s;
 }
 
+// What the owner just did from the menu, for get_status ("just_happened").
+std::mutex g_just_mutex;
+std::string g_just_happened;
+int64_t g_just_at_us = 0;
+
 // The owner did something from the menu: let the pet comment on it out loud,
 // when the wake word setting allows talking now and nothing else is going on.
-// The text goes to the AI as the first words of a new conversation.
+// xiaozhi.me only accepts a wake word as a conversation opener ("Detect is
+// only for wake words"), so the device opens with its wake word and leaves
+// the details in get_status, which the role text asks the AI to check first.
 void PlatformActed(pet_action_t action, int arg, int arg2, const pet_result_t* r) {
     if (!PetDisplay::VoiceAllowedNow()) return;
     auto& app = Application::GetInstance();
@@ -178,16 +187,22 @@ void PlatformActed(pet_action_t action, int arg, int arg2, const pet_result_t* r
             break;
         default: return;
     }
-    std::string text = "(Azione dal menu, non detta a voce: il padrone " + what + ". ";
+    std::string text = "Il padrone " + what + " dal menu. ";
     text += r->status == PET_OK ? "Riuscita." : "Non riuscita.";
-    if (r->msg && *r->msg) text += std::string(" Sullo schermo ho detto: ") + r->msg + ".";
-    text += " Reagisci a voce in una frase breve, da CaccaGotchi.)";
+    if (r->msg && *r->msg) text += std::string(" Sullo schermo ho detto: ") + r->msg;
     // Goes into a JSON string as is.
     for (auto& c : text) {
-        if (c == '"' || c == '\\') c = '\'';
+        if (c == '"' || c == '\\' || (unsigned char)c < 0x20) c = '\'';
     }
-    ESP_LOGI(TAG, "Voice reaction: %s", text.c_str());
-    app.TextInvoke(text);
+    {
+        std::lock_guard<std::mutex> lock(g_just_mutex);
+        g_just_happened = text;
+        g_just_at_us = esp_timer_get_time();
+    }
+    auto words = app.GetAudioService().GetWakeWords();
+    std::string cue = words.empty() || words[0].empty() ? "Hi Jason" : words[0];
+    ESP_LOGI(TAG, "Voice reaction (%s): %s", cue.c_str(), text.c_str());
+    app.TextInvoke(cue);
 }
 
 bool ShowsNotice(DeviceState s) {
@@ -272,7 +287,16 @@ std::string PetDisplay::StatusJson() {
     DisplayLockGuard lock(this);
     char buf[512];
     pet_status_json(pet_ui_pet(), PlatformNow(), buf, sizeof buf);
-    return buf;
+    std::string json(buf);
+    // Add what the owner just did from the menu, once, if it is recent.
+    std::lock_guard<std::mutex> just_lock(g_just_mutex);
+    if (!g_just_happened.empty() && esp_timer_get_time() - g_just_at_us < 120 * 1000000LL &&
+        json.size() > 1 && json.back() == '}') {
+        json.pop_back();
+        json += ",\"just_happened\":\"" + g_just_happened + "\"}";
+    }
+    g_just_happened.clear();
+    return json;
 }
 
 void PetDisplay::SetStatus(const char* status) {
@@ -359,7 +383,9 @@ void PetDisplay::RegisterMcpTools(PetDisplay* display) {
     }
     mcp.AddTool("self.pet.get_status",
                 "Get my status (I am the CaccaGotchi): mood, hunger, thirst, health, whether I "
-                "need the potty, and my last poop's Bristol type. Check it before saying how I feel.",
+                "need the potty, and my last poop's Bristol type. Check it before saying how I feel, "
+                "and right after waking up: just_happened, when present, is what my owner just did "
+                "to me from the menu, so react to it.",
                 PropertyList(), [display](const PropertyList&) -> ReturnValue {
                     return display->StatusJson();
                 });
