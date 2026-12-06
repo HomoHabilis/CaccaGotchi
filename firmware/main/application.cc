@@ -1024,7 +1024,18 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word, bool send
     }
 
     if (!send_audio) {
-        // CaccaGotchi: TextInvoke, no wake word audio to send.
+        // CaccaGotchi: TextInvoke, no wake word audio to send. Still send a few
+        // silent Opus frames first: over MQTT+UDP the server only learns where
+        // to send its voice once the device has sent audio, so without them
+        // the reply arrives as text only.
+        for (int i = 0; i < 5; i++) {
+            auto packet = std::make_unique<AudioStreamPacket>();
+            packet->sample_rate = 16000;
+            packet->frame_duration = 20;
+            packet->timestamp = 0;
+            packet->payload = {0xF8, 0xFF, 0xFE};  // 20 ms of Opus silence
+            protocol_->SendAudio(std::move(packet));
+        }
         protocol_->SendWakeWordDetected(wake_word);
         SetListeningMode(GetDefaultListeningMode());
         return;
