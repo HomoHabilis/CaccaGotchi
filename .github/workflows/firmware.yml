@@ -120,7 +120,8 @@ jobs:
           }
           # Temporary: find out why identical builds miss the compiler cache
           export CCACHE_DEBUG=1
-          probe() { f=$(find build -path '*esp_log*' -name '*.ccache-input-text' | sort | head -1); echo "probe: $f"; cp "$f" "../emu/ccdbg-$1.txt" || true; }
+          ccache --version | head -1; ccache -p | grep -v '(default)' || true
+          probe() { f=$(find build -name '*.ccache-input-text' -path '*main.cc*' | sort | head -1); [ -n "$f" ] || f=$(find build -name '*.ccache-input-text' | sort | head -1); echo "probe: $f ($(find build -name '*ccache-input*' | wc -l) debug files)"; cp "$f" "../emu/ccdbg-$1.txt" || true; }
           build caccagotchi-qemu 2.6.0
           cp build/merged-binary.bin ../emu/base-merged.bin
           probe 1
