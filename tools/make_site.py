@@ -7,6 +7,7 @@ Expects in --dist: caccagotchi-<variant>-merged.bin and caccagotchi-<variant>-ap
 for variant in v1, v2. Writes:
   site/index.html                 flasher page (esptool-js; WebUSB on Android, Web Serial on computers)
   site/usb-test.html              read-only USB test page
+  site/flashread.js               chunked, verified flash backup
   site/vendor/                    esptool-js and web-serial-polyfill (Apache-2.0)
   site/firmware/manifest.json     Wi-Fi update manifest read by the firmware
   site/firmware/*.bin             images
@@ -47,6 +48,7 @@ def main():
     html = (ROOT / "web" / "index.html").read_text().replace("__VERSION__", a.version)
     (out / "index.html").write_text(html)
     shutil.copy(ROOT / "web" / "usb-test.html", out / "usb-test.html")
+    shutil.copy(ROOT / "web" / "flashread.js", out / "flashread.js")
     shutil.copytree(ROOT / "web" / "vendor", out / "vendor", dirs_exist_ok=True)
     (out / ".nojekyll").write_text("")
     print(f"site written to {out}")

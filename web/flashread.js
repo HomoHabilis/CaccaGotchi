@@ -1,0 +1,122 @@
+// CaccaGotchi: chunked, verified flash backup for esptool-js.
+//
+// esptool-js' own readFlash() asks the stub for the whole flash in one go with
+// up to 1024 packets in flight, and copies its whole buffer for every 4 KB that
+// arrives. Over WebUSB on a phone that floods the link and stalls, so the
+// backup never moves and ends with "No serial data received".
+// Here we read 64 KB at a time with few packets in flight, check every chunk
+// against the MD5 the stub sends, retry a chunk that fails, and report progress.
+
+const READ_FLASH = 0xd2;
+const CHUNK = 64 * 1024;
+const PACKET = 4096;
+const IN_FLIGHT = 4;
+const PACKET_TIMEOUT_MS = 5000;
+const ATTEMPTS = 4;
+
+function u32(v) { return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]; }
+
+async function readChunk(loader, addr, len) {
+  const t = loader.transport;
+  // command() flushes stale input first, then waits for the status reply.
+  await loader.checkCommand("read flash", READ_FLASH,
+    new Uint8Array([...u32(addr), ...u32(len), ...u32(PACKET), ...u32(IN_FLIGHT)]));
+  const out = new Uint8Array(len);
+  let got = 0;
+  try {
+    while (got < len) {
+      const pkt = await t.read(PACKET_TIMEOUT_MS);
+      if (!(pkt instanceof Uint8Array) || pkt.length === 0) continue;
+      if (got + pkt.length > len) throw new Error(`too much data (${got + pkt.length} > ${len})`);
+      out.set(pkt, got);
+      got += pkt.length;
+      await t.write(new Uint8Array(u32(got)));  // ack: lets the stub send more
+    }
+    const digest = await t.read(PACKET_TIMEOUT_MS);
+    const want = Array.from(digest.slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+    const have = md5hex(out);
+    if (want !== have) throw new Error(`checksum mismatch at 0x${addr.toString(16)}`);
+    return out;
+  } catch (e) {
+    // Unblock a stub that is still waiting for acks, then drop whatever it sends.
+    try { await t.write(new Uint8Array(u32(len))); } catch (_) { /* ignore */ }
+    await new Promise((r) => setTimeout(r, 1500));
+    t.flushInput();
+    throw e;
+  }
+}
+
+// Reads `size` bytes from address 0. onProgress(done, total) after each chunk,
+// log(text) for progress lines and retries. Returns a Uint8Array.
+export async function readFlashChunked(loader, size, { onProgress = () => {}, log = () => {} } = {}) {
+  const out = new Uint8Array(size);
+  const t0 = Date.now();
+  let lastLog = 0;
+  for (let addr = 0; addr < size; addr += CHUNK) {
+    const len = Math.min(CHUNK, size - addr);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        out.set(await readChunk(loader, addr, len), addr);
+        break;
+      } catch (e) {
+        if (attempt >= ATTEMPTS) throw new Error(`reading 0x${addr.toString(16)} failed ${ATTEMPTS} times: ${e?.message ?? e}`);
+        log(`  retrying 0x${addr.toString(16)} (${e?.message ?? e})`);
+      }
+    }
+    const done = addr + len;
+    onProgress(done, size);
+    const now = Date.now();
+    if (now - lastLog > 3000 || done === size) {
+      lastLog = now;
+      const secs = (now - t0) / 1000;
+      const rate = done / 1024 / Math.max(secs, 0.001);
+      const left = Math.round((size - done) / 1024 / Math.max(rate, 0.001));
+      log(`  ${(done / 1048576).toFixed(2)} / ${(size / 1048576).toFixed(0)} MB (${Math.floor(done * 100 / size)}%), ${rate.toFixed(0)} KB/s, about ${left} s left`);
+    }
+  }
+  return out;
+}
+
+// Saves bytes as a file in the browser's downloads (Android: the Downloads folder).
+export function saveFile(data, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
+}
+
+// Small MD5 (RFC 1321) for checking chunks.
+const K = new Int32Array(64).map((_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) | 0);
+const S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+export function md5hex(bytes) {
+  const n = bytes.length;
+  const padded = new Uint8Array(((n + 8) >>> 6) * 64 + 64);
+  padded.set(bytes);
+  padded[n] = 0x80;
+  const bits = n * 8;
+  const dv = new DataView(padded.buffer);
+  dv.setUint32(padded.length - 8, bits >>> 0, true);
+  dv.setUint32(padded.length - 4, Math.floor(bits / 2 ** 32), true);
+  let a0 = 0x67452301, b0 = 0xefcdab89 | 0, c0 = 0x98badcfe | 0, d0 = 0x10325476;
+  const M = new Int32Array(16);
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let i = 0; i < 16; i++) M[i] = dv.getInt32(off + i * 4, true);
+    let a = a0, b = b0, c = c0, d = d0;
+    for (let i = 0; i < 64; i++) {
+      let f, g;
+      if (i < 16) { f = (b & c) | (~b & d); g = i; }
+      else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) & 15; }
+      else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) & 15; }
+      else { f = c ^ (b | ~d); g = (7 * i) & 15; }
+      const tmp = d; d = c; c = b;
+      const x = (a + f + K[i] + M[g]) | 0;
+      const s = S[(i >> 4) * 4 + (i & 3)];
+      b = (b + ((x << s) | (x >>> (32 - s)))) | 0;
+      a = tmp;
+    }
+    a0 = (a0 + a) | 0; b0 = (b0 + b) | 0; c0 = (c0 + c) | 0; d0 = (d0 + d) | 0;
+  }
+  return [a0, b0, c0, d0].map((v) => Array.from(u32(v), (x) => x.toString(16).padStart(2, "0")).join("")).join("");
+}

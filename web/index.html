@@ -62,6 +62,7 @@
 <script type="module">
 import { ESPLoader, Transport } from "./vendor/esptool-js-0.7.1.js";
 import { serial as usbSerial } from "./vendor/web-serial-polyfill-1.0.15.js";
+import { readFlashChunked, saveFile } from "./flashread.js";
 
 const $ = (id) => document.getElementById(id);
 const log = (s) => { $("log").textContent += s + "\n"; $("log").scrollTop = $("log").scrollHeight; };
@@ -124,12 +125,9 @@ $("backup").onclick = async () => {
     const size = parseInt(flashSize) * 1048576;
     const prog = $("prog"); prog.hidden = false; prog.value = 0;
     log(`\nReading ${flashSize}, keep the board plugged in...`);
-    const data = await loader.readFlash(0, size, (_p, got, total) => { prog.value = got / total; });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
-    a.download = `caccagotchi-backup-${new Date().toISOString().slice(0, 10)}.bin`;
-    a.click();
-    log("Backup saved to your downloads.");
+    const data = await readFlashChunked(loader, size, { onProgress: (got, total) => { prog.value = got / total; }, log });
+    saveFile(data, `caccagotchi-backup-${new Date().toISOString().slice(0, 10)}.bin`);
+    log("Backup saved to your Downloads folder.");
   } catch (e) { log(`Backup failed: ${e?.message ?? e}`); }
   setBusy(false);
 };
