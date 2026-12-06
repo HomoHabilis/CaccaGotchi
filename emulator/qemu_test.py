@@ -194,7 +194,7 @@ class Qemu:
         if not efuse.exists():
             shutil.copy(EFUSE_IMAGE, efuse)
         args = [
-            "qemu-system-xtensa", "-M", "esp32s3", "-m", "32M",
+            "qemu-system-xtensa", "-M", "esp32s3", "-m", "8M",  # the real V2 board has 8 MB PSRAM; 32 MB leaves no virtual address space for flash mmap
             "-drive", f"file={flash},if=mtd,format=raw",
             "-drive", f"file={efuse},if=none,format=raw,id=efuse",
             "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
