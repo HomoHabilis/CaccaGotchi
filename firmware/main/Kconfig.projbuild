@@ -737,13 +737,15 @@ config CACCAGOTCHI_FIRMWARE_MANIFEST_URL
     default "http://10.0.2.2:8070/caccagotchi/manifest.json" if CACCAGOTCHI_QEMU
     default "https://homohabilis.github.io/CaccaGotchi/firmware/manifest.json"
 
-config CACCAGOTCHI_QEMU_CRASH_TEST
-    bool "Emulator OTA test: crash on boot"
+config CACCAGOTCHI_QEMU_CRASH_VERSION
+    string "Emulator OTA test: version that crashes on boot"
     depends on CACCAGOTCHI_QEMU
-    default n
+    default "2.7.0"
     help
-        Only for the emulator rollback test. The firmware aborts at boot so the
-        bootloader has to roll back to the previous version.
+        Only for the emulator rollback test. A build whose app version equals
+        this string aborts at boot, so the bootloader has to roll back to the
+        previous version. Chosen at run time from the version, so every
+        emulator build shares one configuration and the compiler cache.
 
 choice XIAOZHI_NETWORK_TYPE
     prompt "Network Type"

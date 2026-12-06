@@ -16,6 +16,13 @@ concurrency:
 
 env:
   LANGUAGE: en-US
+  # Compiler cache, kept between runs with actions/cache, so a commit only
+  # recompiles the files it changed.
+  IDF_CCACHE_ENABLE: 1
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_MAXSIZE: 3G
+  CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
 
 jobs:
   board:
@@ -29,6 +36,17 @@ jobs:
         variant: [v2]
     steps:
       - uses: actions/checkout@v4
+      - name: Restore compiler and component cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .ccache
+            firmware/managed_components
+          key: ccache-board-${{ matrix.variant }}-${{ github.run_id }}
+          restore-keys: ccache-board-${{ matrix.variant }}-
+      - name: Make sure ccache is installed
+        shell: bash
+        run: command -v ccache || (apt-get update -q && apt-get install -y -q ccache)
       - name: Build esp32-s3-epaper-1.54-${{ matrix.variant }}
         working-directory: firmware
         shell: bash
@@ -40,6 +58,18 @@ jobs:
           mkdir -p ../dist
           cp build/merged-binary.bin ../dist/caccagotchi-${{ matrix.variant }}-merged.bin
           cp build/xiaozhi.bin ../dist/caccagotchi-${{ matrix.variant }}-app.bin
+      - name: Save compiler and component cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .ccache
+            firmware/managed_components
+          key: ccache-board-${{ matrix.variant }}-${{ github.run_id }}
+      - name: Cache statistics
+        if: always()
+        shell: bash
+        run: ccache -s || true
       - uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ matrix.variant }}
@@ -58,6 +88,17 @@ jobs:
         run: |
           apt-get update -q && apt-get install -y -q libslirp0 libsdl2-2.0-0 libpixman-1-0 libglib2.0-0
           python3 $IDF_PATH/tools/idf_tools.py install qemu-xtensa
+      - name: Restore compiler and component cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .ccache
+            firmware/managed_components
+          key: ccache-emulator-${{ github.run_id }}
+          restore-keys: ccache-emulator-
+      - name: Make sure ccache is installed
+        shell: bash
+        run: command -v ccache || (apt-get update -q && apt-get install -y -q ccache)
       - name: Build emulator firmware (base, newer, crashing)
         working-directory: firmware
         shell: bash
@@ -73,8 +114,22 @@ jobs:
           cp build/merged-binary.bin ../emu/base-merged.bin
           build caccagotchi-qemu 2.6.1
           cp build/xiaozhi.bin ../emu/good-app.bin
-          build caccagotchi-qemu-crashtest 2.7.0
+          # Same configuration; 2.7.0 is CONFIG_CACCAGOTCHI_QEMU_CRASH_VERSION, so
+          # that build aborts at boot. All three share the compiler cache.
+          build caccagotchi-qemu 2.7.0
           cp build/xiaozhi.bin ../emu/crash-app.bin
+      - name: Save compiler and component cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .ccache
+            firmware/managed_components
+          key: ccache-emulator-${{ github.run_id }}
+      - name: Cache statistics
+        if: always()
+        shell: bash
+        run: ccache -s || true
       - name: Boot and display check
         shell: bash
         run: |

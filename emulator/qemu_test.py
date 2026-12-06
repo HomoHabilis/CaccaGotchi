@@ -458,7 +458,7 @@ def main():
     o = sub.add_parser("ota")
     o.add_argument("--flash", required=True, help="merged flash image of the base emulator build")
     o.add_argument("--good-app", required=True, help="app .bin with a newer version")
-    o.add_argument("--crash-app", required=True, help="app .bin built with CACCAGOTCHI_QEMU_CRASH_TEST")
+    o.add_argument("--crash-app", required=True, help="app .bin whose version is CONFIG_CACCAGOTCHI_QEMU_CRASH_VERSION (2.7.0)")
     o.add_argument("--out", required=True)
     o.add_argument("--octal-psram", action="store_true")
     args = p.parse_args()

@@ -1,4 +1,6 @@
 #include <cstdlib>
+#include <cstring>
+#include <esp_app_desc.h>
 #include <esp_log.h>
 #include <esp_err.h>
 #include <nvs.h>
@@ -14,11 +16,14 @@
 
 extern "C" void app_main(void)
 {
-#if CONFIG_CACCAGOTCHI_QEMU_CRASH_TEST
-    // Emulator OTA test only: a deliberately broken firmware that crashes
-    // before it can mark itself valid, so the bootloader must roll back.
-    ESP_LOGE(TAG, "CACCAGOTCHI_CRASH_TEST: crashing on purpose");
-    abort();
+#if CONFIG_CACCAGOTCHI_QEMU
+    // Emulator OTA test only: the build with this version is a deliberately
+    // broken firmware that crashes before it can mark itself valid, so the
+    // bootloader must roll back.
+    if (strcmp(esp_app_get_description()->version, CONFIG_CACCAGOTCHI_QEMU_CRASH_VERSION) == 0) {
+        ESP_LOGE(TAG, "CACCAGOTCHI_CRASH_TEST: crashing on purpose");
+        abort();
+    }
 #endif
 
     // Initialize NVS flash for WiFi configuration

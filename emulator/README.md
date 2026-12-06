@@ -31,5 +31,6 @@ python3 emulator/qemu_test.py boot --flash firmware/build/merged-binary.bin --ou
 To watch it live in a window instead: `cd firmware && idf.py qemu --graphics monitor`.
 
 For the OTA test, also build a newer version (`CACCAGOTCHI_PROJECT_VER=2.6.1`)
-and the `caccagotchi-qemu-crashtest` variant, then see the `ota` command in
+and version `2.7.0` (that version aborts at boot on purpose, see
+`CONFIG_CACCAGOTCHI_QEMU_CRASH_VERSION`), then see the `ota` command in
 `qemu_test.py --help` or the workflow file.
