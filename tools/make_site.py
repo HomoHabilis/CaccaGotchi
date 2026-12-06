@@ -5,8 +5,9 @@
 
 Expects in --dist: caccagotchi-<variant>-merged.bin and caccagotchi-<variant>-app.bin
 for variant in v1, v2. Writes:
-  site/index.html                 flasher page (ESP Web Tools)
-  site/manifest-<variant>.json    ESP Web Tools manifests (full flash over USB)
+  site/index.html                 flasher page (esptool-js; WebUSB on Android, Web Serial on computers)
+  site/usb-test.html              read-only USB test page
+  site/vendor/                    esptool-js and web-serial-polyfill (Apache-2.0)
   site/firmware/manifest.json     Wi-Fi update manifest read by the firmware
   site/firmware/*.bin             images
 """
@@ -39,19 +40,15 @@ def main():
         app = dist / f"caccagotchi-{variant}-app.bin"
         shutil.copy(merged, fw / merged.name)
         shutil.copy(app, fw / app.name)
-        (out / f"manifest-{variant}.json").write_text(json.dumps({
-            "name": f"CaccaGotchi ({variant.upper()})",
-            "version": a.version,
-            "new_install_prompt_erase": True,
-            "builds": [{"chipFamily": "ESP32-S3",
-                        "parts": [{"path": f"firmware/{merged.name}", "offset": 0}]}],
-        }, indent=2))
         if variant in OTA_VARIANTS:
             ota["builds"][board] = {"version": a.version, "url": f"{base}/firmware/{app.name}"}
     (fw / "manifest.json").write_text(json.dumps(ota, indent=2))
 
     html = (ROOT / "web" / "index.html").read_text().replace("__VERSION__", a.version)
     (out / "index.html").write_text(html)
+    shutil.copy(ROOT / "web" / "usb-test.html", out / "usb-test.html")
+    shutil.copytree(ROOT / "web" / "vendor", out / "vendor", dirs_exist_ok=True)
+    (out / ".nojekyll").write_text("")
     print(f"site written to {out}")
 
 
