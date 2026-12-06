@@ -15,8 +15,40 @@
 #include "pet_display.h"
 #endif
 #include "mcp_server.h"
+#include "led/led.h"
+#include <esp_pm.h>
 
 #define TAG "waveshare_epaper_1_54"
+
+#if CONFIG_PM_ENABLE
+// CaccaGotchi (battery): the CPU may slow down to CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ
+// while the device only listens for the wake word, and runs at full speed in
+// every other state (starting, connecting, talking, updating...). The LED
+// interface is used because the application tells it about every state change.
+class CpuSpeedByState : public Led {
+  public:
+    CpuSpeedByState() {
+        if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "caccagotchi_busy", &lock_) == ESP_OK) {
+            esp_pm_lock_acquire(lock_);
+            held_ = true;
+        }
+    }
+    void OnStateChanged() override {
+        if (!lock_) return;
+        bool busy = Application::GetInstance().GetDeviceState() != kDeviceStateIdle;
+        if (busy && !held_) {
+            esp_pm_lock_acquire(lock_);
+        } else if (!busy && held_) {
+            esp_pm_lock_release(lock_);
+        }
+        held_ = busy;
+    }
+
+  private:
+    esp_pm_lock_handle_t lock_ = nullptr;
+    bool held_ = false;
+};
+#endif
 
 class CustomBoard : public WifiBoard {
   private:
@@ -139,6 +171,19 @@ class CustomBoard : public WifiBoard {
         } while (!gpio_get_level(VBAT_PWR_GPIO));
     }
 
+    void InitializePowerManagement() {
+#if CONFIG_PM_ENABLE
+        // No light sleep: the always-on wake word keeps the microphone running.
+        esp_pm_config_t pm_config = {
+            .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+            .min_freq_mhz = CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ,
+            .light_sleep_enable = false,
+        };
+        esp_err_t err = esp_pm_configure(&pm_config);
+        ESP_LOGI(TAG, "CPU %d-%d MHz: %s", pm_config.min_freq_mhz, pm_config.max_freq_mhz, esp_err_to_name(err));
+#endif
+    }
+
     uint16_t BatterygetVoltage(void) {
         static bool initialized = false;
         static adc_oneshot_unit_handle_t adc_handle;
@@ -193,8 +238,11 @@ class CustomBoard : public WifiBoard {
     }
 
   public:
-    CustomBoard() : boot_button_(BOOT_BUTTON_GPIO), pwr_button_(VBAT_PWR_GPIO) {
+    // CaccaGotchi (battery): buttons wake on an interrupt instead of being
+    // checked every 5 ms (enable_power_save).
+    CustomBoard() : boot_button_(BOOT_BUTTON_GPIO, false, 0, 0, true), pwr_button_(VBAT_PWR_GPIO, false, 0, 0, true) {
         Power_Init();
+        InitializePowerManagement();
         InitializeI2c();
         InitializeButtons();
         InitializeTools();
@@ -205,6 +253,13 @@ class CustomBoard : public WifiBoard {
         static Es8311AudioCodec audio_codec(i2c_bus_, I2C_NUM_0, AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE, AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN, AUDIO_CODEC_PA_PIN, AUDIO_CODEC_ES8311_ADDR);
         return &audio_codec;
     }
+
+#if CONFIG_PM_ENABLE
+    virtual Led *GetLed() override {
+        static CpuSpeedByState cpu_speed;
+        return &cpu_speed;
+    }
+#endif
 
     virtual Display *GetDisplay() override {
         return display_;

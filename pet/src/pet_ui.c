@@ -866,6 +866,14 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
     }
 }
 
+/* Battery: after QUIET_AFTER_MS with no buttons, no talking, no speech bubble and
+ * no menu open, the idle animation slows to one frame every QUIET_FRAME_MS. Any of
+ * those brings the normal pace back at once, and events still draw right away. */
+#define QUIET_AFTER_MS 120000
+#define QUIET_FRAME_MS 20000
+
+static uint32_t last_active_ms;
+
 void pet_ui_tick(uint32_t ms)
 {
     ui.now_ms = ms;
@@ -889,6 +897,11 @@ void pet_ui_tick(uint32_t ms)
     }
 
     uint32_t period = ui.pf.idle_frame_ms ? ui.pf.idle_frame_ms : 1000;
+    bool active = ui.screen != SCR_HOME || ui.status[0] || ui.bubble_until ||
+                  ms - ui.last_input_ms < QUIET_AFTER_MS || !last_active_ms;
+    if (active) last_active_ms = ms ? ms : 1;
+    if (ms - last_active_ms >= QUIET_AFTER_MS && period < QUIET_FRAME_MS) period = QUIET_FRAME_MS;
+    else if ((int32_t)(ui.next_frame_ms - ms) > (int32_t)period) ui.next_frame_ms = ms; /* woke up */
     if ((int32_t)(ms - ui.next_frame_ms) >= 0) {
         ui.next_frame_ms = ms + period;
         ui.frame++;
