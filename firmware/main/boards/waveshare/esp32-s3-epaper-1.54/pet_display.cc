@@ -22,6 +22,9 @@
 #define TAG "PetDisplay"
 #define NVS_NAMESPACE "caccagotchi"
 #define NVS_KEY "pet"
+// Wake word "off at night" hours (local time).
+#define CACCAGOTCHI_NIGHT_FROM_H 22
+#define CACCAGOTCHI_NIGHT_TO_H 7
 
 namespace {
 
@@ -147,6 +150,46 @@ std::string Localize(const char* text) {
     return s;
 }
 
+// The owner did something from the menu: let the pet comment on it out loud,
+// when the wake word setting allows talking now and nothing else is going on.
+// The text goes to the AI as the first words of a new conversation.
+void PlatformActed(pet_action_t action, int arg, int arg2, const pet_result_t* r) {
+    if (!PetDisplay::VoiceAllowedNow()) return;
+    auto& app = Application::GetInstance();
+    if (app.GetDeviceState() != kDeviceStateIdle) return;
+    std::string what;
+    switch (action) {
+        case PET_ACT_FEED:
+            what = arg == PET_FOOD_VEGGIES ? "mi ha dato delle verdure"
+                   : arg == PET_FOOD_SNACK ? "mi ha dato uno snack"
+                                           : "mi ha dato un pasto";
+            break;
+        case PET_ACT_DRINK: what = "mi ha dato da bere"; break;
+        case PET_ACT_POTTY: what = "mi ha portato in bagno"; break;
+        case PET_ACT_FLUSH: what = "ha pulito le mie cacche"; break;
+        case PET_ACT_PLAY:
+            what = "ha giocato con me (round vinti: " + std::to_string(arg) + " su 5)";
+            break;
+        case PET_ACT_MEDICINE: what = "mi ha dato la medicina"; break;
+        case PET_ACT_LOG_POOP:
+            what = "ha registrato la SUA cacca, tipo Bristol " + std::to_string(arg);
+            if (arg2 > 0) what += ", " + std::to_string(arg2 * 100) + " g";
+            what += ", e io l'ho mangiata";
+            break;
+        default: return;
+    }
+    std::string text = "(Azione dal menu, non detta a voce: il padrone " + what + ". ";
+    text += r->status == PET_OK ? "Riuscita." : "Non riuscita.";
+    if (r->msg && *r->msg) text += std::string(" Sullo schermo ho detto: ") + r->msg + ".";
+    text += " Reagisci a voce in una frase breve, da CaccaGotchi.)";
+    // Goes into a JSON string as is.
+    for (auto& c : text) {
+        if (c == '"' || c == '\\') c = '\'';
+    }
+    ESP_LOGI(TAG, "Voice reaction: %s", text.c_str());
+    app.TextInvoke(text);
+}
+
 bool ShowsNotice(DeviceState s) {
     return s == kDeviceStateWifiConfiguring || s == kDeviceStateActivating ||
            s == kDeviceStateUpgrading || s == kDeviceStateFatalError;
@@ -158,6 +201,23 @@ void (*PetDisplay::on_wake_mode_changed)() = nullptr;
 int (*PetDisplay::get_power)(pet_power_t* out) = nullptr;
 
 int PetDisplay::WakeMode() { return g_wake_mode; }
+
+bool PetDisplay::VoiceAllowedNow() {
+    switch (WakeMode()) {
+        case PET_WAKE_OFF: return false;
+        case PET_WAKE_NIGHT_OFF: {
+            // XiaoZhi sets the system clock to local time; before the first
+            // sync the clock is unknown, so count it as day.
+            time_t now = time(nullptr);
+            struct tm tm_now;
+            localtime_r(&now, &tm_now);
+            bool night = tm_now.tm_year + 1900 >= 2020 &&
+                         (tm_now.tm_hour >= CACCAGOTCHI_NIGHT_FROM_H || tm_now.tm_hour < CACCAGOTCHI_NIGHT_TO_H);
+            return !night;
+        }
+        default: return true;
+    }
+}
 
 void PetDisplay::SetupUI() {
     // Deliberately not LcdDisplay::SetupUI(): the pet owns the whole screen.
@@ -183,6 +243,7 @@ void PetDisplay::SetupUI() {
         .load_wake_mode = PlatformLoadWakeMode,
         .save_wake_mode = PlatformSaveWakeMode,
         .power = PlatformPower,
+        .acted = PlatformActed,
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);

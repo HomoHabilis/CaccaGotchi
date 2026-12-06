@@ -112,6 +112,9 @@ public:
 
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
+    // CaccaGotchi: start a conversation from idle with `text` as the user's
+    // first words, sent like a wake word but without its audio.
+    void TextInvoke(const std::string& text);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
     void SendMcpMessage(const std::string& payload);
@@ -172,7 +175,7 @@ private:
     void HandleWakeWordDetectedEvent();
     void ContinueOpenAudioChannel(ListeningMode mode);
     void BeginWakeWordInvoke(const std::string& wake_word);
-    void ContinueWakeWordInvoke(const std::string& wake_word);
+    void ContinueWakeWordInvoke(const std::string& wake_word, bool send_audio = true);
     void StartListeningAudio();
     void ConfigureWakeWordForListening();
     void ShowStartupWakeWordHint();

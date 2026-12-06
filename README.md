@@ -22,3 +22,4 @@ Kept small and marked with `CaccaGotchi` comments so upstream updates stay easy 
 - `firmware/main/boards/waveshare/esp32-s3-epaper-1.54/custom_lcd_display.*` — SPI writes go to the emulated panel when `CONFIG_CACCAGOTCHI_QEMU=y` (no change for real hardware)
 - `firmware/main/boards/common/ethernet_board.cc` — QEMU Ethernet support
 - `firmware/CMakeLists.txt`, `firmware/main/{CMakeLists.txt,Kconfig.projbuild,idf_component.yml,main.cc}` — board wiring, version override and the crash-test option for the rollback test
+- `firmware/main/application.{h,cc}` — `TextInvoke()`: start a conversation with a text message instead of wake word audio (the pet reacts out loud to menu actions)

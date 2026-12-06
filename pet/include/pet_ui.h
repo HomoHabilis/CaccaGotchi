@@ -58,6 +58,9 @@ typedef struct {
     int (*load_wake_mode)(void);    /* optional: saved pet_wake_mode_t, -1 if none; NULL hides the setting */
     void (*save_wake_mode)(int mode);
     int (*power)(pet_power_t *out); /* optional: nonzero if filled; NULL hides the battery page */
+    /* optional: the owner did an action from the menu (not pet_ui_do), called
+     * once its animation is over. r->msg is what the pet said. */
+    void (*acted)(pet_action_t action, int arg, int arg2, const pet_result_t *r);
 } pet_platform_t;
 
 /* Build the UI on `parent` (a 200x200 screen) and load or create the pet. */

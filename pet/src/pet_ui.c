@@ -124,6 +124,12 @@ static struct {
     /* Stats screen: 0 = language row, 1 = wake word row, 2 = battery page */
     int set_sel;
     int wake_mode;
+
+    /* menu action waiting for its animation to end before pf.acted */
+    bool via_tool; /* inside pet_ui_do: not the owner's own menu action */
+    bool acted_pending;
+    pet_action_t acted_action;
+    int acted_arg, acted_arg2;
 } ui;
 
 /* ---------------------------------------------------------------- helpers */
@@ -678,6 +684,7 @@ static void start_game(void)
 }
 
 static void start_anim(anim_t a, int arg, const pet_result_t *r);
+static void note_acted(pet_action_t a, int arg, int arg2);
 
 static void game_guess(int dir)
 {
@@ -700,6 +707,7 @@ static void game_tick(void)
     if (ui.round >= 5) {
         lv_obj_set_y(ui.sel_label, LABEL_Y);
         pet_result_t r = pet_do(&ui.pet, PET_ACT_PLAY, ui.wins, now_s());
+        note_acted(PET_ACT_PLAY, ui.wins, 0);
         start_anim(ui.wins >= 3 ? ANIM_CHEER : ANIM_NO, 0, &r);
         return;
     }
@@ -708,6 +716,23 @@ static void game_tick(void)
 }
 
 /* ---------------------------------------------------------------- animations */
+
+/* Remember a menu action so pf.acted runs when its animation is over. */
+static void note_acted(pet_action_t a, int arg, int arg2)
+{
+    if (ui.via_tool || !ui.pf.acted) return;
+    ui.acted_pending = true;
+    ui.acted_action = a;
+    ui.acted_arg = arg;
+    ui.acted_arg2 = arg2;
+}
+
+static void fire_acted(const pet_result_t *r)
+{
+    if (!ui.acted_pending) return;
+    ui.acted_pending = false;
+    ui.pf.acted(ui.acted_action, ui.acted_arg, ui.acted_arg2, r);
+}
 
 static void start_anim(anim_t a, int arg, const pet_result_t *r)
 {
@@ -741,10 +766,12 @@ static void end_anim(void)
     if (a == ANIM_POTTY && r.status == PET_OK && r.bristol) {
         beep(r.golden ? PET_BEEP_HAPPY : PET_BEEP_CLICK);
         show_potty_result(&r);
+        fire_acted(&r);
         return;
     }
     go_home();
     if (r.msg) say(r.msg, 0);
+    fire_acted(&r);
 }
 
 static void anim_tick(void)
@@ -764,9 +791,11 @@ static pet_result_t run_action(pet_action_t a, int arg, int arg2)
     int poops = ui.pet.floor_poops;
     pet_result_t r = pet_do2(&ui.pet, a, arg, arg2, now_s());
     anim_t an = ANIM_NO;
+    note_acted(a, arg, arg2);
     if (r.status == PET_INVALID) {
         go_home();
         say(r.msg, 0);
+        fire_acted(&r);
         return r;
     }
     if (r.status == PET_OK) {
@@ -822,6 +851,7 @@ static void activate(int item)
     case ICON_PLAY:
         if (ui.pet.asleep) {
             pet_result_t r = pet_do(&ui.pet, PET_ACT_PLAY, 0, now_s());
+            note_acted(PET_ACT_PLAY, 0, 0);
             start_anim(ANIM_NO, 0, &r);
         } else {
             start_game();
@@ -995,12 +1025,16 @@ void pet_ui_tick(uint32_t ms)
 
 pet_result_t pet_ui_do(pet_action_t action, int arg, int arg2)
 {
+    ui.acted_pending = false; /* a voice command replaces a pending menu reaction */
     if (action == PET_ACT_PLAY) {
         pet_result_t r = pet_do(&ui.pet, PET_ACT_PLAY, arg, now_s());
         start_anim(r.status == PET_OK ? ANIM_CHEER : ANIM_NO, 0, &r);
         return r;
     }
-    return run_action(action, arg, arg2);
+    ui.via_tool = true;
+    pet_result_t r = run_action(action, arg, arg2);
+    ui.via_tool = false;
+    return r;
 }
 
 void pet_ui_say(const char *text, uint32_t ms)
