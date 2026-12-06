@@ -723,6 +723,20 @@ config CACCAGOTCHI_QEMU
     help
         Build for the QEMU emulator: the e-paper driver writes to an emulated panel.
 
+config CACCAGOTCHI_OWN_UPDATES
+    bool "CaccaGotchi: take firmware updates from our own manifest"
+    default y
+    help
+        The OTA_URL server (xiaozhi.me) is then only used for AI connection
+        settings; its firmware offers are ignored. Updates come from
+        CACCAGOTCHI_FIRMWARE_MANIFEST_URL instead.
+
+config CACCAGOTCHI_FIRMWARE_MANIFEST_URL
+    string "CaccaGotchi firmware manifest URL"
+    depends on CACCAGOTCHI_OWN_UPDATES
+    default "http://10.0.2.2:8070/caccagotchi/manifest.json" if CACCAGOTCHI_QEMU
+    default "https://homohabilis.github.io/CaccaGotchi/firmware/manifest.json"
+
 config CACCAGOTCHI_QEMU_CRASH_TEST
     bool "Emulator OTA test: crash on boot"
     depends on CACCAGOTCHI_QEMU
