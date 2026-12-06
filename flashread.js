@@ -10,7 +10,25 @@
 // few packets in flight, each piece checked against the MD5 the stub sends.
 // A piece that fails is retried after re-syncing with the stub.
 
+export const PAGE_VERSION = "web-4 (2026-12-06)";
+
 const READ_FLASH = 0xd2;
+
+// The ESP32-S3 ROM leaves its RTC watchdog running when it talks over the
+// built-in USB (USB-Serial/JTAG), so the chip resets itself a few seconds into
+// a long transfer. esptool (Python) turns it off after connecting; esptool-js
+// 0.7.1 does not for the S3, so we do it here. Values from esptool esp32s3.py.
+const RTC = 0x60008000;
+export async function disableWatchdogs(loader) {
+  const WDTCONFIG0 = RTC + 0x98, WDTWPROTECT = RTC + 0xb0, WDT_WKEY = 0x50d83aa1;
+  const SWD_CONF = RTC + 0xb4, SWD_WPROTECT = RTC + 0xb8, SWD_WKEY = 0x8f1d312a, SWD_AUTO_FEED = 0x80000000;
+  await loader.writeReg(WDTWPROTECT, WDT_WKEY);
+  await loader.writeReg(WDTCONFIG0, 0);
+  await loader.writeReg(WDTWPROTECT, 0);
+  await loader.writeReg(SWD_WPROTECT, SWD_WKEY);
+  await loader.writeReg(SWD_CONF, ((await loader.readReg(SWD_CONF)) | SWD_AUTO_FEED) >>> 0);
+  await loader.writeReg(SWD_WPROTECT, 0);
+}
 const REGION = 64 * 1024;
 const CHUNK = 16 * 1024;
 const PACKET = 1024;
