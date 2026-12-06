@@ -297,8 +297,8 @@ void PetDisplay::RegisterMcpTools(PetDisplay* display) {
                     });
     }
     mcp.AddTool("self.pet.get_status",
-                "Get the CaccaGotchi pet's status: mood, hunger, thirst, health, whether it "
-                "needs the potty, and its last poop's Bristol type.",
+                "Get my status (I am the CaccaGotchi): mood, hunger, thirst, health, whether I "
+                "need the potty, and my last poop's Bristol type. Check it before saying how I feel.",
                 PropertyList(), [display](const PropertyList&) -> ReturnValue {
                     return display->StatusJson();
                 });

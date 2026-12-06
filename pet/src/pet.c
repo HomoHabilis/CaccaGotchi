@@ -305,17 +305,17 @@ const char *pet_bristol_name(int type)
 
 static const pet_action_info_t ACTIONS[PET_ACT_COUNT] = {
     [PET_ACT_FEED] = {"feed", "Feed",
-        "Feed the pet. food: 0 = meal (filling), 1 = veggies (fiber), 2 = snack (fun, junk).",
+        "Feed me, the CaccaGotchi. food: 0 = meal (filling), 1 = veggies (fiber), 2 = snack (fun, junk).",
         "food", 0, PET_FOOD_COUNT - 1, NULL, 0, 0},
-    [PET_ACT_DRINK] = {"drink", "Drink", "Give the pet a glass of water.", NULL, 0, 0, NULL, 0, 0},
+    [PET_ACT_DRINK] = {"drink", "Drink", "Give me a glass of water.", NULL, 0, 0, NULL, 0, 0},
     [PET_ACT_POTTY] = {"potty", "Potty",
-        "Take the pet to the toilet. Works when it needs to go; reports the Bristol type.", NULL, 0, 0, NULL, 0, 0},
-    [PET_ACT_FLUSH] = {"flush", "Clean", "Clean up poops left on the floor.", NULL, 0, 0, NULL, 0, 0},
-    [PET_ACT_PLAY] = {"play", "Play", "Play with the pet. won: rounds won out of 5.", "won", 0, 5, NULL, 0, 0},
-    [PET_ACT_MEDICINE] = {"medicine", "Medicine", "Give medicine. Only helps when the pet is sick.", NULL, 0, 0, NULL, 0, 0},
+        "Take me to the toilet. Works when I need to go; reports the Bristol type of my poop.", NULL, 0, 0, NULL, 0, 0},
+    [PET_ACT_FLUSH] = {"flush", "Clean", "Clean up my poops left on the floor.", NULL, 0, 0, NULL, 0, 0},
+    [PET_ACT_PLAY] = {"play", "Play", "Play with me. won: rounds won out of 5.", "won", 0, 5, NULL, 0, 0},
+    [PET_ACT_MEDICINE] = {"medicine", "Medicine", "Give me medicine. Only helps when I am sick.", NULL, 0, 0, NULL, 0, 0},
     [PET_ACT_LOG_POOP] = {"log_poop", "Log mine",
-        "Log the owner's own poop: Bristol stool scale type (1 = hard lumps ... 4 = ideal ... 7 = liquid) "
-        "and weight in 100 g steps (1 = 100 g ... 10 = 1 kg, 0 = unknown). The CaccaGotchi eats it.",
+        "Log my owner's poop (the human's, not mine): Bristol stool scale type (1 = hard lumps ... 4 = ideal ... 7 = liquid) "
+        "and weight in 100 g steps (1 = 100 g ... 10 = 1 kg, 0 = unknown). I eat it.",
         "bristol", 1, 7, "weight_hg", 0, PET_POOP_MAX_HG},
 };
 
