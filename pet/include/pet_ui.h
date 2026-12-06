@@ -50,6 +50,12 @@ void pet_ui_button(pet_button_t btn, pet_press_t press);
 pet_result_t pet_ui_do(pet_action_t action, int arg);
 /* Show a speech bubble, e.g. the assistant's reply. */
 void pet_ui_say(const char *text, uint32_t ms);
+/* Full-screen system message (Wi-Fi setup, activation code, power off).
+ * NULL or "" removes it. Any button also dismisses it. */
+void pet_ui_notice(const char *text);
+/* Short status shown in the top bar instead of the pet's name, e.g.
+ * "Listening...". NULL or "" shows the name again. */
+void pet_ui_set_status(const char *text);
 void pet_ui_new_egg(void);
 pet_t *pet_ui_pet(void);
 void pet_ui_save(void);

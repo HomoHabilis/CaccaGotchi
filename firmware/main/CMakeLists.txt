@@ -1018,6 +1018,18 @@ file(GLOB BOARD_SOURCES
 )
 list(APPEND SOURCES ${BOARD_SOURCES})
 
+# CaccaGotchi: the pet screen (shared with the web simulator in /sim).
+# pet_display.cc lives with the real board and is reused by the QEMU board.
+if(CONFIG_CACCAGOTCHI_PET)
+    set(PET_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../pet)
+    list(APPEND SOURCES ${PET_DIR}/src/pet.c ${PET_DIR}/src/pet_gfx.c ${PET_DIR}/src/pet_ui.c)
+    list(APPEND INCLUDE_DIRS ${PET_DIR}/include)
+    set(PET_DISPLAY_SRC "${CMAKE_CURRENT_SOURCE_DIR}/boards/waveshare/esp32-s3-epaper-1.54/pet_display.cc")
+    if(NOT PET_DISPLAY_SRC IN_LIST SOURCES)
+        list(APPEND SOURCES ${PET_DISPLAY_SRC})
+    endif()
+endif()
+
 # Select one audio engine for each chip family
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
     list(APPEND SOURCES "audio/engines/afe_audio_engine.cc")

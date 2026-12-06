@@ -76,7 +76,7 @@ static gimg_t scene_img, icon_img[ICON_COUNT][2], big_img, item_img[3], pet_img;
 /* ---------------------------------------------------------------- state */
 
 typedef enum {
-    SCR_HOME, SCR_FOOD, SCR_STATS, SCR_LOG, SCR_BRISTOL, SCR_GAME, SCR_ANIM, SCR_RESULT, SCR_GONE,
+    SCR_HOME, SCR_FOOD, SCR_STATS, SCR_LOG, SCR_BRISTOL, SCR_GAME, SCR_ANIM, SCR_RESULT, SCR_GONE, SCR_NOTICE,
 } screen_t;
 
 typedef enum {
@@ -118,6 +118,8 @@ static struct {
 
     /* bristol picker */
     int bristol;
+
+    char status[32];
 } ui;
 
 /* ---------------------------------------------------------------- helpers */
@@ -280,13 +282,15 @@ static void update_top(void)
 {
     char buf[32];
     const pet_t *p = &ui.pet;
-    if (p->stage == PET_STAGE_EGG) snprintf(buf, sizeof buf, "%s  egg", p->name);
+    if (ui.status[0]) snprintf(buf, sizeof buf, "%s", ui.status);
+    else if (p->stage == PET_STAGE_EGG) snprintf(buf, sizeof buf, "%s  egg", p->name);
     else snprintf(buf, sizeof buf, "%s %s %ud", p->name, pet_stage_name((pet_stage_t)p->stage),
                   (unsigned)pet_age_days(p, now_s()));
     lv_label_set_text(ui.top_left, buf);
     int h, m;
     local_hm(now_s(), &h, &m);
-    snprintf(buf, sizeof buf, "%02d:%02d", h, m);
+    if (now_s() < PET_MIN_VALID_TIME) snprintf(buf, sizeof buf, "--:--");
+    else snprintf(buf, sizeof buf, "%02d:%02d", h, m);
     lv_label_set_text(ui.top_right, buf);
     if (needs_attention() && (ui.frame & 1)) lv_obj_remove_flag(ui.attn, LV_OBJ_FLAG_HIDDEN);
     else if (needs_attention()) lv_obj_remove_flag(ui.attn, LV_OBJ_FLAG_HIDDEN);
@@ -834,7 +838,7 @@ void pet_ui_tick(uint32_t ms)
         break;
     case SCR_HOME: break;
     default:
-        if (ms - ui.last_input_ms > MENU_IDLE_MS && ui.screen != SCR_GONE) go_home();
+        if (ms - ui.last_input_ms > MENU_IDLE_MS && ui.screen != SCR_GONE && ui.screen != SCR_NOTICE) go_home();
         break;
     }
 
@@ -866,6 +870,28 @@ void pet_ui_say(const char *text, uint32_t ms)
 {
     if (ui.screen != SCR_HOME) go_home();
     say(text, ms);
+}
+
+void pet_ui_notice(const char *text)
+{
+    if (!text || !*text) {
+        if (ui.screen == SCR_NOTICE) go_home();
+        return;
+    }
+    if (ui.screen == SCR_ANIM) ui.anim = ANIM_NONE;
+    ui.screen = SCR_NOTICE;
+    ui.last_input_ms = ui.now_ms;
+    open_overlay("CACCAGOTCHI");
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, text);
+    lv_obj_set_width(l, W - 12);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_pos(l, 6, 28);
+}
+
+void pet_ui_set_status(const char *text)
+{
+    snprintf(ui.status, sizeof ui.status, "%s", text ? text : "");
+    if (ui.screen == SCR_HOME) update_top();
 }
 
 void pet_ui_new_egg(void)

@@ -1,0 +1,45 @@
+// CaccaGotchi: the pet screen on the Waveshare ESP32-S3-ePaper-1.54.
+//
+// Keeps the board's e-paper driver (CustomLcdDisplay) but replaces XiaoZhi's
+// chat screen with the pet UI from /pet (shared with the web simulator).
+// XiaoZhi's status, chat and notification calls are shown the pet's way:
+// speech bubbles, a status line in the top bar, and a full-screen notice for
+// Wi-Fi setup, activation and updates.
+#ifndef CACCAGOTCHI_PET_DISPLAY_H
+#define CACCAGOTCHI_PET_DISPLAY_H
+
+#include "custom_lcd_display.h"
+#include "pet_ui.h"
+
+class PetDisplay : public CustomLcdDisplay {
+public:
+    using CustomLcdDisplay::CustomLcdDisplay;
+
+    void SetupUI() override;
+    void SetStatus(const char* status) override;
+    void ShowNotification(const char* notification, int duration_ms = 3000) override;
+    void ShowNotification(const std::string& notification, int duration_ms = 3000) override;
+    bool SetEmotion(const char* emotion) override;
+    void SetChatMessage(const char* role, const char* content) override;
+    void RemoveChatMessage(const char* role, const char* content) override {}
+    void ClearChatMessages() override;
+    void UpdateStatusBar(bool update_all = false) override {}
+    void SetPreviewImage(std::unique_ptr<LvglImage> image) override {}
+    void SetTheme(Theme* theme) override {}
+    void SetHideSubtitle(bool hide) override {}
+    bool IsMonochrome() const override { return true; }
+
+    // Button presses from the board, called from the button task.
+    void Button(pet_button_t button, pet_press_t press);
+    // Runs a pet action as a voice/MCP tool would; returns the pet's answer.
+    pet_result_t Do(pet_action_t action, int arg);
+    std::string StatusJson();
+
+    static void RegisterMcpTools(PetDisplay* display);
+
+private:
+    lv_timer_t* tick_timer_ = nullptr;
+    static void TickCb(lv_timer_t* timer);
+};
+
+#endif

@@ -11,6 +11,9 @@
 #include "board_power_bsp.h"
 #include "custom_lcd_display.h"
 #include "lvgl.h"
+#if CONFIG_CACCAGOTCHI_PET
+#include "pet_display.h"
+#endif
 #include "mcp_server.h"
 
 #define TAG "waveshare_epaper_1_54"
@@ -20,7 +23,11 @@ class CustomBoard : public WifiBoard {
     i2c_master_bus_handle_t   i2c_bus_;
     Button                    boot_button_;
     Button                    pwr_button_;
-    CustomLcdDisplay         *display_;
+#if CONFIG_CACCAGOTCHI_PET
+    PetDisplay               *display_ = nullptr;
+#else
+    CustomLcdDisplay         *display_ = nullptr;
+#endif
     BoardPowerBsp            *power_;
     adc_oneshot_unit_handle_t adc1_handle;
     adc_cali_handle_t         cali_handle;
@@ -39,6 +46,29 @@ class CustomBoard : public WifiBoard {
     }
 
     void InitializeButtons() {
+#if CONFIG_CACCAGOTCHI_PET
+        // CaccaGotchi: BOOT = next (hold: back), PWR = choose (hold: power off).
+        // Talking starts with the wake word, or by holding BOOT when
+        // CACCAGOTCHI_BOOT_HOLD_TALKS is set.
+        boot_button_.OnClick([this]() {
+            auto &app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateStarting) {
+                EnterWifiConfigMode();
+                return;
+            }
+            if (PetButtonsActive()) display_->Button(PET_BTN_BOOT, PET_PRESS_CLICK);
+        });
+        boot_button_.OnLongPress([this]() {
+#if CONFIG_CACCAGOTCHI_BOOT_HOLD_TALKS
+            Application::GetInstance().ToggleChatState();
+#else
+            if (PetButtonsActive()) display_->Button(PET_BTN_BOOT, PET_PRESS_LONG);
+#endif
+        });
+        pwr_button_.OnClick([this]() {
+            if (PetButtonsActive()) display_->Button(PET_BTN_PWR, PET_PRESS_CLICK);
+        });
+#else
         boot_button_.OnClick([this]() {
             auto &app = Application::GetInstance();
             // During startup (before connected), pressing BOOT button enters Wi-Fi config mode without reboot
@@ -48,6 +78,7 @@ class CustomBoard : public WifiBoard {
             }
             app.ToggleChatState();
         });
+#endif
 
         pwr_button_.OnLongPress([this]() {
             GetDisplay()->SetChatMessage("system", "OFF");
@@ -57,6 +88,15 @@ class CustomBoard : public WifiBoard {
             power_->VbatPowerOff();
         });
     }
+
+#if CONFIG_CACCAGOTCHI_PET
+    // Keep the Wi-Fi setup / activation / update notices on screen.
+    bool PetButtonsActive() {
+        auto state = Application::GetInstance().GetDeviceState();
+        return display_ && state != kDeviceStateWifiConfiguring && state != kDeviceStateActivating &&
+               state != kDeviceStateUpgrading;
+    }
+#endif
 
     void InitializeTools() {
         auto &mcp_server = McpServer::GetInstance();
@@ -76,7 +116,12 @@ class CustomBoard : public WifiBoard {
         lcd_spi_data.scl              = EPD_SCK_PIN;
         lcd_spi_data.spi_host         = EPD_SPI_NUM;
         lcd_spi_data.buffer_len       = 5000;
+#if CONFIG_CACCAGOTCHI_PET
+        display_                      = new PetDisplay(NULL, NULL, EXAMPLE_LCD_WIDTH, EXAMPLE_LCD_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY, lcd_spi_data);
+        PetDisplay::RegisterMcpTools(display_);
+#else
         display_                      = new CustomLcdDisplay(NULL, NULL, EXAMPLE_LCD_WIDTH, EXAMPLE_LCD_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY, lcd_spi_data);
+#endif
     }
 
     void Power_Init() {

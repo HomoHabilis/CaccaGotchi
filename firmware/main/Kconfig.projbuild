@@ -723,6 +723,25 @@ config CACCAGOTCHI_QEMU
     help
         Build for the QEMU emulator: the e-paper driver writes to an emulated panel.
 
+config CACCAGOTCHI_PET
+    bool "CaccaGotchi: show the pet instead of the chat screen"
+    depends on BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v1 || BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v2 || BOARD_TYPE_CACCAGOTCHI_QEMU_EPAPER_1_54
+    default y
+    select LV_FONT_UNSCII_8
+    select LV_FONT_UNSCII_16
+    help
+        The pet from /pet (the same code as the web simulator) takes over the
+        e-paper screen and the buttons, and its actions become MCP tools
+        (self.pet.*) the voice assistant can call.
+
+config CACCAGOTCHI_BOOT_HOLD_TALKS
+    bool "CaccaGotchi: hold BOOT to talk"
+    depends on CACCAGOTCHI_PET
+    default n
+    help
+        Off: talk with the wake word only, and holding BOOT means "back" in
+        the pet's menus. On: holding BOOT starts or stops a conversation.
+
 config CACCAGOTCHI_OWN_UPDATES
     bool "CaccaGotchi: take firmware updates from our own manifest"
     default y

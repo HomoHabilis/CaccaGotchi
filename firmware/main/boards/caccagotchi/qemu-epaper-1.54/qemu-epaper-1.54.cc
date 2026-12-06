@@ -14,6 +14,12 @@
 #include "codecs/dummy_audio_codec.h"
 #include "config.h"
 #include "custom_lcd_display.h"
+#if CONFIG_CACCAGOTCHI_PET
+#include "pet_display.h"
+using BoardDisplay = PetDisplay;
+#else
+using BoardDisplay = CustomLcdDisplay;
+#endif
 #include "ethernet_board.h"
 
 #define TAG "caccagotchi_qemu"
@@ -21,10 +27,19 @@
 class CaccaGotchiQemuBoard : public EthernetBoard {
 private:
     Button boot_button_;
-    CustomLcdDisplay* display_ = nullptr;
+    BoardDisplay* display_ = nullptr;
 
     void InitializeButtons() {
+#if CONFIG_CACCAGOTCHI_PET
+        boot_button_.OnClick([this]() {
+            if (display_) display_->Button(PET_BTN_BOOT, PET_PRESS_CLICK);
+        });
+        boot_button_.OnLongPress([this]() {
+            if (display_) display_->Button(PET_BTN_BOOT, PET_PRESS_LONG);
+        });
+#else
         boot_button_.OnClick([]() { Application::GetInstance().ToggleChatState(); });
+#endif
     }
 
     void InitializeDisplay() {
@@ -38,9 +53,12 @@ private:
         lcd_spi_data.scl = EPD_SCK_PIN;
         lcd_spi_data.spi_host = EPD_SPI_NUM;
         lcd_spi_data.buffer_len = 5000;
-        display_ = new CustomLcdDisplay(NULL, NULL, EXAMPLE_LCD_WIDTH, EXAMPLE_LCD_HEIGHT,
+        display_ = new BoardDisplay(NULL, NULL, EXAMPLE_LCD_WIDTH, EXAMPLE_LCD_HEIGHT,
                                         DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
                                         DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY, lcd_spi_data);
+#if CONFIG_CACCAGOTCHI_PET
+        PetDisplay::RegisterMcpTools(display_);
+#endif
     }
 
 public:

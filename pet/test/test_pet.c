@@ -150,6 +150,20 @@ static void test_owner_log_and_args(void)
     for (int a = 0; a < PET_ACT_COUNT; a++) CHECK(pet_action_info((pet_action_t)a)->name != NULL);
 }
 
+static void test_waits_for_clock(void)
+{
+    pet_t p;
+    pet_init(&p, "Test", 5, 1); /* device booted without a clock */
+    pet_update(&p, 600);
+    CHECK(p.stage == PET_STAGE_EGG && p.born == 5);
+    pet_update(&p, T0); /* clock arrives: life starts now, no 56-year jump */
+    CHECK(p.born == T0 && p.stage == PET_STAGE_EGG);
+    pet_update(&p, T0 + 200);
+    CHECK(p.stage == PET_STAGE_BABY);
+    pet_update(&p, 10); /* clock lost again: nothing happens */
+    CHECK(p.stage == PET_STAGE_BABY && p.last_update == T0 + 200);
+}
+
 static void test_save_roundtrip(void)
 {
     int64_t t = T0;
@@ -178,6 +192,7 @@ int main(void)
     test_sleeps_at_night();
     test_owner_log_and_args();
     test_save_roundtrip();
+    test_waits_for_clock();
     if (failures) {
         printf("%d check(s) failed\n", failures);
         return 1;
