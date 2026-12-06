@@ -25,7 +25,7 @@ python3 $IDF_PATH/tools/idf_tools.py install qemu-xtensa   # once
 cd firmware
 CACCAGOTCHI_PROJECT_VER=2.6.0 python scripts/build.py --name caccagotchi-qemu caccagotchi/qemu-epaper-1.54
 cd ..
-python3 emulator/qemu_test.py boot --octal-psram --flash firmware/build/merged-binary.bin --out out/boot
+python3 emulator/qemu_test.py boot --flash firmware/build/merged-binary.bin --out out/boot
 ```
 
 To watch it live in a window instead: `cd firmware && idf.py qemu --graphics monitor`.

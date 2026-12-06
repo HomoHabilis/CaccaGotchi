@@ -76,13 +76,13 @@ jobs:
         shell: bash
         run: |
           . $IDF_PATH/export.sh
-          python3 emulator/qemu_test.py boot --octal-psram --flash emu/base-merged.bin --out emu/boot
+          python3 emulator/qemu_test.py boot --flash emu/base-merged.bin --out emu/boot
       - name: OTA update and rollback check
         if: always()
         shell: bash
         run: |
           . $IDF_PATH/export.sh
-          python3 emulator/qemu_test.py ota --octal-psram --flash emu/base-merged.bin \
+          python3 emulator/qemu_test.py ota --flash emu/base-merged.bin \
             --good-app emu/good-app.bin --crash-app emu/crash-app.bin --out emu/ota
       - name: Show emulator logs and screenshots
         if: always()

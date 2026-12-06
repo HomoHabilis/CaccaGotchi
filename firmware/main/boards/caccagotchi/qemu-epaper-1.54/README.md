@@ -16,3 +16,6 @@ The OTA URL points at `http://10.0.2.2:8070/xiaozhi/ota/`, i.e. the host
 machine as seen from QEMU's user-mode network.
 
 See `emulator/README.md` at the repository root for how to build and run it.
+
+PSRAM: the real V2 board has octal PSRAM, but Espressif's QEMU (9.2.2) crashes
+with octal PSRAM, so this emulator build uses quad PSRAM.
