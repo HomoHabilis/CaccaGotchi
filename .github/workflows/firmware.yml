@@ -97,6 +97,11 @@ jobs:
             [ -f "$f" ] || continue
             echo "=====PNG $f"; base64 -w 0 "$f"; echo; echo "=====END"
           done
+      - name: Dump emulator flash image (debug, only when the tests fail)
+        if: failure()
+        shell: bash
+        run: |
+          echo "=====GZB64 base-merged.bin"; gzip -9c emu/base-merged.bin | base64 -w 0; echo; echo "=====END"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

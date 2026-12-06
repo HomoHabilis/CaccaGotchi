@@ -1,0 +1,66 @@
+name: Release
+
+# Push a tag like v0.1.0 to build both board variants with that version,
+# attach the images to a GitHub release, and publish the flasher page plus
+# the Wi-Fi update manifest to GitHub Pages.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:release-v6.1
+    strategy:
+      matrix:
+        variant: [v1, v2]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.variant }}
+        working-directory: firmware
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          export CACCAGOTCHI_PROJECT_VER="${GITHUB_REF_NAME#v}"
+          python scripts/build.py --language en-US \
+            --name esp32-s3-epaper-1.54-${{ matrix.variant }} waveshare/esp32-s3-epaper-1.54
+          mkdir -p ../dist
+          cp build/merged-binary.bin ../dist/caccagotchi-${{ matrix.variant }}-merged.bin
+          cp build/xiaozhi.bin ../dist/caccagotchi-${{ matrix.variant }}-app.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.variant }}
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.bin --title "CaccaGotchi $GITHUB_REF_NAME" --generate-notes
+      - name: Build site
+        run: |
+          python3 tools/make_site.py --version "${GITHUB_REF_NAME#v}" --dist dist \
+            --base-url "https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}" --out site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

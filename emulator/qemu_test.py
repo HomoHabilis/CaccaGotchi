@@ -250,7 +250,8 @@ class Qemu:
             except queue.Empty:
                 if self.proc.poll() is not None:
                     tail = (self.workdir / "qemu-stderr.log").read_text(errors="replace")[-2000:]
-                    raise RuntimeError(f"QEMU exited while waiting for /{pattern}/: {tail}")
+                    raise RuntimeError(f"QEMU exited (code {self.proc.returncode}) while waiting "
+                                       f"for /{pattern}/: {tail}")
                 continue
             if bad and bad.search(line):
                 raise RuntimeError(f"unexpected line while waiting for /{pattern}/: {line}")

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CaccaGotchi: install</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    :root { color-scheme: light dark; --fg: #1d1d1b; --bg: #fbfaf7; --muted: #6b6860; --card: #fff; --line: #e5e2da; }
+    @media (prefers-color-scheme: dark) { :root { --fg: #ecebe6; --bg: #171715; --muted: #a29f96; --card: #22211e; --line: #34322d; } }
+    body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+    main { max-width: 640px; margin: 0 auto; padding: 32px 20px 64px; }
+    h1 { font-size: 28px; margin: 0 0 4px; }
+    .sub { color: var(--muted); margin: 0 0 28px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin: 0 0 16px; }
+    .card h2 { font-size: 18px; margin: 0 0 6px; }
+    .card p { margin: 0 0 14px; color: var(--muted); }
+    ol { padding-left: 20px; margin: 0; } li { margin: 4px 0; }
+    .note { font-size: 14px; color: var(--muted); }
+    .warn { display: none; border-left: 3px solid #c0392b; padding: 8px 12px; margin: 0 0 16px; }
+    code { font-size: 14px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>CaccaGotchi</h1>
+  <p class="sub">Firmware <strong id="ver">__VERSION__</strong> for the Waveshare ESP32-S3-ePaper-1.54</p>
+
+  <div class="warn" id="unsupported">This browser can't talk to USB devices. Use Chrome or Edge on Windows, Mac, Linux or ChromeOS. On Android it depends on the phone and Chrome version. iPhone and iPad can't flash over USB.</div>
+
+  <div class="card">
+    <h2>Install over USB-C</h2>
+    <p>Plug the board in with a USB-C data cable, then press Install and pick the serial port that appears.</p>
+    <esp-web-install-button manifest="manifest-v2.json">
+      <button slot="activate">Install for V2 (8 MB, most boards)</button>
+    </esp-web-install-button>
+    <p class="note" style="margin-top:12px">Older V1 boards (4 MB flash) can only be updated this way:
+      <esp-web-install-button manifest="manifest-v1.json"><button slot="activate">Install for V1</button></esp-web-install-button>
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>If the board isn't found</h2>
+    <ol>
+      <li>Hold <strong>BOOT</strong>, plug in USB, then release BOOT. This always works, even after a failed install.</li>
+      <li>Try another cable: some USB-C cables only carry power.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>Updates</h2>
+    <p>V2 boards update themselves over Wi-Fi from this page's <a href="firmware/manifest.json">update manifest</a>. If an update fails to start, the board goes back to the previous version on its own.</p>
+  </div>
+</main>
+<script>
+  if (!("serial" in navigator) && !("usb" in navigator)) {
+    document.getElementById("unsupported").style.display = "block";
+  }
+</script>
+</body>
+</html>
