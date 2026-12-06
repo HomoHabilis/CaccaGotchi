@@ -8,6 +8,7 @@
 #include <nvs.h>
 #include <sys/time.h>
 
+#include <atomic>
 #include <cstring>
 #include <ctime>
 #include <string>
@@ -62,6 +63,30 @@ void PlatformSaveLang(int lang) {
     if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
     if (nvs_set_u8(h, "lang", (uint8_t)lang) == ESP_OK) nvs_commit(h);
     nvs_close(h);
+}
+
+// Wake word setting (pet_wake_mode_t), read by the board's power policy.
+std::atomic<int> g_wake_mode{PET_WAKE_ON};
+
+int PlatformLoadWakeMode() {
+    nvs_handle_t h;
+    int mode = -1;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v = 0;
+        if (nvs_get_u8(h, "wake", &v) == ESP_OK && v < PET_WAKE_COUNT) mode = v;
+        nvs_close(h);
+    }
+    g_wake_mode = mode >= 0 ? mode : PET_WAKE_ON;
+    return mode;
+}
+
+void PlatformSaveWakeMode(int mode) {
+    g_wake_mode = mode;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_u8(h, "wake", (uint8_t)mode) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+    if (PetDisplay::on_wake_mode_changed) PetDisplay::on_wake_mode_changed();
 }
 
 // Match `text` against an English template whose only placeholders are %s / %d, and on a
@@ -127,6 +152,10 @@ bool ShowsNotice(DeviceState s) {
 
 }  // namespace
 
+void (*PetDisplay::on_wake_mode_changed)() = nullptr;
+
+int PetDisplay::WakeMode() { return g_wake_mode; }
+
 void PetDisplay::SetupUI() {
     // Deliberately not LcdDisplay::SetupUI(): the pet owns the whole screen.
     Display::SetupUI();
@@ -148,6 +177,8 @@ void PetDisplay::SetupUI() {
 #endif
         .load_lang = PlatformLoadLang,
         .save_lang = PlatformSaveLang,
+        .load_wake_mode = PlatformLoadWakeMode,
+        .save_wake_mode = PlatformSaveWakeMode,
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);

@@ -36,6 +36,10 @@ public:
     std::string StatusJson();
 
     static void RegisterMcpTools(PetDisplay* display);
+    // Wake word setting from the Stats screen (pet_wake_mode_t); the board
+    // sets the callback to apply a change right away.
+    static int WakeMode();
+    static void (*on_wake_mode_changed)();
 
 private:
     lv_timer_t* tick_timer_ = nullptr;

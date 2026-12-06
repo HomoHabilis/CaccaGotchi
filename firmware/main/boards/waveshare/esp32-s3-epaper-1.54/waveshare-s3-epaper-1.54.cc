@@ -17,38 +17,107 @@
 #include "mcp_server.h"
 #include "led/led.h"
 #include <esp_pm.h>
+#include <esp_timer.h>
+#include <ctime>
 
 #define TAG "waveshare_epaper_1_54"
 
-#if CONFIG_PM_ENABLE
-// CaccaGotchi (battery): the CPU may slow down to CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ
-// while the device only listens for the wake word, and runs at full speed in
-// every other state (starting, connecting, talking, updating...). The LED
-// interface is used because the application tells it about every state change.
-class CpuSpeedByState : public Led {
+// Wake word "off at night" hours (local time).
+#define CACCAGOTCHI_NIGHT_FROM_H 22
+#define CACCAGOTCHI_NIGHT_TO_H 7
+
+// CaccaGotchi (battery): the device's power policy. The LED interface is used
+// because the application tells it about every state change.
+// - CPU: may slow down to CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ while idle, full speed
+//   in every other state (starting, connecting, talking, updating...).
+// - Wake word: follows the Stats screen setting (always on / off at night /
+//   always off). While it is off and the device is idle, the chip may
+//   light-sleep between Wi-Fi beacons; buttons and hold BOOT to talk still work.
+class PowerPolicy : public Led {
   public:
-    CpuSpeedByState() {
+    PowerPolicy() {
+#if CONFIG_PM_ENABLE
         if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "caccagotchi_busy", &lock_) == ESP_OK) {
             esp_pm_lock_acquire(lock_);
             held_ = true;
         }
+#endif
+#if CONFIG_CACCAGOTCHI_PET
+        PetDisplay::on_wake_mode_changed = [] { ScheduleApply(); };
+        esp_timer_create_args_t args = {};
+        args.callback = [](void*) { ScheduleApply(); };
+        args.name = "wake_word_policy";
+        esp_timer_handle_t timer;
+        if (esp_timer_create(&args, &timer) == ESP_OK) esp_timer_start_periodic(timer, 60 * 1000000LL);
+#endif
     }
+
     void OnStateChanged() override {
-        if (!lock_) return;
         bool busy = Application::GetInstance().GetDeviceState() != kDeviceStateIdle;
-        if (busy && !held_) {
+#if CONFIG_PM_ENABLE
+        if (lock_ && busy && !held_) {
             esp_pm_lock_acquire(lock_);
-        } else if (!busy && held_) {
+        } else if (lock_ && !busy && held_) {
             esp_pm_lock_release(lock_);
         }
         held_ = busy;
+#endif
+        // Runs after the application's own idle handling, which turns the
+        // wake word back on.
+        if (!busy) ScheduleApply();
     }
 
   private:
+#if CONFIG_PM_ENABLE
     esp_pm_lock_handle_t lock_ = nullptr;
     bool held_ = false;
-};
 #endif
+
+    static void ScheduleApply() {
+        Application::GetInstance().Schedule([] { Apply(); });
+    }
+
+    // In the main task.
+    static void Apply() {
+#if CONFIG_CACCAGOTCHI_PET
+        auto& app = Application::GetInstance();
+        if (app.GetDeviceState() != kDeviceStateIdle) return;
+        bool want = true;
+        switch (PetDisplay::WakeMode()) {
+            case PET_WAKE_OFF: want = false; break;
+            case PET_WAKE_NIGHT_OFF: {
+                // XiaoZhi sets the system clock to local time; before the first
+                // sync the clock is unknown, so keep listening.
+                time_t now = time(nullptr);
+                struct tm tm_now;
+                localtime_r(&now, &tm_now);
+                bool night = tm_now.tm_year + 1900 >= 2020 &&
+                             (tm_now.tm_hour >= CACCAGOTCHI_NIGHT_FROM_H || tm_now.tm_hour < CACCAGOTCHI_NIGHT_TO_H);
+                want = !night;
+                break;
+            }
+            default: break;
+        }
+        auto& audio = app.GetAudioService();
+        if (audio.IsWakeWordRunning() != want) {
+            ESP_LOGI(TAG, "Wake word %s (setting %d)", want ? "on" : "off", PetDisplay::WakeMode());
+            audio.EnableWakeWordDetection(want);
+        }
+#if CONFIG_PM_ENABLE
+        static int light_sleep = -1;
+        if (light_sleep != (int)!want) {
+            light_sleep = !want;
+            esp_pm_config_t pm_config = {
+                .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+                .min_freq_mhz = want ? CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ : 40,
+                .light_sleep_enable = !want,
+            };
+            esp_pm_configure(&pm_config);
+        }
+#endif
+#endif
+    }
+};
 
 class CustomBoard : public WifiBoard {
   private:
@@ -254,12 +323,10 @@ class CustomBoard : public WifiBoard {
         return &audio_codec;
     }
 
-#if CONFIG_PM_ENABLE
     virtual Led *GetLed() override {
-        static CpuSpeedByState cpu_speed;
-        return &cpu_speed;
+        static PowerPolicy power_policy;
+        return &power_policy;
     }
-#endif
 
     virtual Display *GetDisplay() override {
         return display_;
