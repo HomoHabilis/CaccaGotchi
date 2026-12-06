@@ -1,3 +1,4 @@
+// Modified for CaccaGotchi: see the 'CaccaGotchi patch' comment in pull().
 /*
  * Copyright 2019 Google LLC
  *
@@ -99,16 +100,14 @@ class UsbEndpointUnderlyingSource {
      * @param {ReadableByteStreamController} controller
      */
     pull(controller) {
-        (async () => {
+        // CaccaGotchi patch: return the promise so the stream waits for this
+        // transfer before asking for another one. Upstream fires and forgets,
+        // which leaves one more transferIn() pending after almost every chunk;
+        // on Android they pile up until the link stops (after a few hundred).
+        // Also ask for 16 KB at a time instead of ~256 bytes.
+        return (async () => {
             var _a;
-            let chunkSize;
-            if (controller.desiredSize) {
-                const d = controller.desiredSize / this.endpoint_.packetSize;
-                chunkSize = Math.ceil(d) * this.endpoint_.packetSize;
-            }
-            else {
-                chunkSize = this.endpoint_.packetSize;
-            }
+            const chunkSize = 256 * this.endpoint_.packetSize;
             try {
                 const result = await this.device_.transferIn(this.endpoint_.endpointNumber, chunkSize);
                 if (result.status != 'ok') {
