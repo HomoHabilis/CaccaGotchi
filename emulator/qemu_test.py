@@ -199,6 +199,14 @@ class Qemu:
             "-drive", f"file={efuse},if=none,format=raw,id=efuse",
             "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
             "-global", "driver=timer.esp32s3.timg,property=wdt_disable,value=true",
+            # One host thread runs both emulated cores. With the default
+            # multi-threaded TCG each core gets its own host thread, and Espressif's
+            # flash cache/MMU model is not safe against that: while one core writes
+            # flash (OTA) or remaps the cache, the other can see a half-changed memory
+            # map. That gave random guest panics (LoadStorePIFAddrError on valid
+            # addresses, garbage reads from mmapped flash) and QEMU aborts with
+            # "Bad ram pointer". Real hardware stalls the other core instead.
+            "-accel", "tcg,thread=single",
             "-nic", "user,model=open_eth",
             # A display backend is needed: the virtual framebuffer only finishes
             # a refresh when QEMU's display loop runs, and "-display none" has
@@ -291,12 +299,20 @@ class Qemu:
         print(f"[test] screenshot {png_path}")
 
     def stop(self):
+        t0 = time.time()
+        how = "already exited"
         if self.proc.poll() is None:
             self.proc.terminate()
+            how = "SIGTERM"
             try:
                 self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait()
+                how = "SIGKILL after SIGTERM timeout"
+        print(f"[test] qemu stopped ({how}, code {self.proc.returncode}, {time.time() - t0:.1f}s); "
+              f"boots seen: {sum('App version:' in l for l in self.history)}, "
+              f"resets: {[l for l in self.history if l.startswith('rst:')]}")
         self.log.close()
         self.qemu_out.close()
 
@@ -322,6 +338,22 @@ def app_version(path: Path) -> str:
     if magic < 0:
         raise ValueError(f"{path} is not an ESP-IDF app image")
     return data[magic + 16:magic + 48].split(b"\0")[0].decode()
+
+
+OTA_STATES = {0: "NEW", 1: "PENDING_VERIFY", 2: "VALID", 3: "INVALID", 4: "ABORTED",
+              0xFFFFFFFF: "UNDEFINED"}
+
+
+def otadata(flash: Path) -> list:
+    """Decode the two otadata entries (0xd000, 0xe000) of a flash image."""
+    data = flash.read_bytes()
+    entries = []
+    for off in (0xD000, 0xE000):
+        seq, = struct.unpack_from("<I", data, off)
+        state, crc = struct.unpack_from("<II", data, off + 24)
+        ok = seq != 0xFFFFFFFF and crc == zlib.crc32(struct.pack("<I", seq), 0xFFFFFFFF)
+        entries.append({"seq": seq, "state": OTA_STATES.get(state, hex(state)), "crc_ok": ok})
+    return entries
 
 
 def run_boot(args) -> dict:
@@ -391,6 +423,14 @@ def run_ota(args) -> dict:
         steps.append({"step": name, "ok": ok, "detail": detail})
         print(f"[test] {'PASS' if ok else 'FAIL'} {name} {detail}")
 
+    def no_crash(name, q, expected_aborts=0):
+        """Any panic the scenario did not cause on purpose fails the run: a crash
+        and reboot can otherwise hide behind a passing step."""
+        guru = [l for l in q.history if "Guru Meditation" in l]
+        aborts = [l for l in q.history if "abort() was called" in l]
+        bad = guru + aborts[expected_aborts:]
+        step(f"{name}: no unexpected crash", not bad, "; ".join(bad[:3]))
+
     try:
         # Step 1: good update
         server.offer = (good_ver, "/fw/good.bin")
@@ -407,8 +447,10 @@ def run_ota(args) -> dict:
             time.sleep(5)
             q.screenshot(out / "ota-1b-after-update.png")
             step("good update installs and boots", new == good_ver, f"{base} -> {new}")
+            no_crash("good update", q)
         finally:
             q.stop()
+            print(f"[test] otadata: {otadata(flash)}")
 
         # Step 2: corrupted download must be rejected
         server.offer = (broken_ver, "/fw/broken.bin")
@@ -422,8 +464,10 @@ def run_ota(args) -> dict:
             rebooted = sum("App version:" in l for l in q.history) > 1
             step("corrupted update is rejected, device keeps running", v == good_ver and not rebooted,
                  f"still on {v}")
+            no_crash("corrupted update", q)
         finally:
             q.stop()
+            print(f"[test] otadata: {otadata(flash)}")
 
         # Step 3: firmware that crashes on boot must be rolled back
         server.offer = (crash_ver, "/fw/crash.bin")
@@ -438,8 +482,11 @@ def run_ota(args) -> dict:
             time.sleep(5)
             q.screenshot(out / "ota-3-after-rollback.png")
             step("crashing update is rolled back", back == good_ver, f"crashed {crash_ver}, back on {back}")
+            # The bad firmware aborts once on purpose; the bootloader must not try it again.
+            no_crash("crashing update", q, expected_aborts=1)
         finally:
             q.stop()
+            print(f"[test] otadata: {otadata(flash)}")
     except Exception as e:  # noqa: BLE001 - report every failure as a failed step
         step("scenario error", False, repr(e))
     finally:
