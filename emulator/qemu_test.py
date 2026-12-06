@@ -1,0 +1,416 @@
+#!/usr/bin/env python3
+"""Run CaccaGotchi firmware in Espressif QEMU and check display + OTA updates.
+
+Nothing here touches real hardware. Two scenarios:
+
+  boot  Boot the emulator build, wait for the e-paper panel to refresh, and save
+        screenshots of the emulated 200x200 screen.
+
+  ota   Exercise the over-the-air update path end to end:
+          1. good update   2.6.0 -> newer version, reboot, new version marks itself valid
+          2. broken file   a corrupted download must be rejected, old version keeps running
+          3. bad firmware  an update that crashes on boot must be rolled back by the bootloader
+
+Usage (after building, see emulator/README.md):
+  python3 emulator/qemu_test.py boot --flash build/merged-binary.bin --out out/
+  python3 emulator/qemu_test.py ota  --flash base-merged.bin --good-app good.bin \
+      --crash-app crash.bin --out out/
+
+Requires qemu-system-xtensa from ESP-IDF (idf_tools.py install qemu-xtensa) on PATH.
+Only the Python standard library is used.
+"""
+
+import argparse
+import http.server
+import json
+import os
+import queue
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+import zlib
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+EFUSE_IMAGE = HERE / "qemu_efuse_esp32s3.bin"
+OTA_PORT = 8070
+# QEMU user-mode networking: the host is reachable from the guest at 10.0.2.2
+HOST_FROM_GUEST = f"http://10.0.2.2:{OTA_PORT}"
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+# --------------------------------------------------------------------------
+# Screenshots: QEMU writes PPM; convert to PNG (scaled up) with zlib only.
+# --------------------------------------------------------------------------
+def ppm_to_png(ppm_path: Path, png_path: Path, scale: int = 2) -> None:
+    data = ppm_path.read_bytes()
+    # Header: P6\n<w> <h>\n<max>\n
+    parts = []
+    idx = 0
+    while len(parts) < 4:
+        while data[idx:idx + 1].isspace():
+            idx += 1
+        if data[idx:idx + 1] == b"#":
+            idx = data.index(b"\n", idx) + 1
+            continue
+        end = idx
+        while not data[end:end + 1].isspace():
+            end += 1
+        parts.append(data[idx:end])
+        idx = end
+    idx += 1
+    assert parts[0] == b"P6", "expected binary PPM"
+    w, h = int(parts[1]), int(parts[2])
+    pixels = data[idx:idx + w * h * 3]
+    rows = []
+    for y in range(h):
+        row = pixels[y * w * 3:(y + 1) * w * 3]
+        scaled = b"".join(row[x * 3:x * 3 + 3] * scale for x in range(w))
+        rows.extend([b"\x00" + scaled] * scale)
+    raw = b"".join(rows)
+
+    def chunk(tag: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+
+    png = b"\x89PNG\r\n\x1a\n"
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", w * scale, h * scale, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(raw, 9))
+    png += chunk(b"IEND", b"")
+    png_path.write_bytes(png)
+
+
+# --------------------------------------------------------------------------
+# A fake OTA server that speaks the subset of the XiaoZhi OTA protocol the
+# firmware needs: POST /xiaozhi/ota/ -> {"firmware": {"version", "url"}}.
+# --------------------------------------------------------------------------
+class OtaServer:
+    def __init__(self, files: dict):
+        self.files = files            # url path -> bytes
+        self.offer = None             # (version, url path) or None
+        self.requests = []            # reported versions, in order
+        self.lock = threading.Lock()
+        server = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                sys.stdout.write("[ota-server] " + (fmt % args) + "\n")
+
+            def _check_version(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+                m = re.search(r'"application"\s*:\s*\{[^}]*?"version"\s*:\s*"([^"]+)"', body)
+                reported = m.group(1) if m else "?"
+                with server.lock:
+                    server.requests.append(reported)
+                    offer = server.offer
+                if offer:
+                    version, path = offer
+                    fw = {"version": version, "url": HOST_FROM_GUEST + path}
+                else:
+                    fw = {"version": reported, "url": ""}
+                payload = json.dumps({
+                    "firmware": fw,
+                    "server_time": {"timestamp": int(time.time() * 1000), "timezone_offset": 60},
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_POST(self):
+                if self.path.startswith("/xiaozhi/ota"):
+                    return self._check_version()
+                self.send_error(404)
+
+            def do_GET(self):
+                if self.path.startswith("/xiaozhi/ota"):
+                    return self._check_version()
+                body = server.files.get(self.path)
+                if body is None:
+                    return self.send_error(404)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        http.server.ThreadingHTTPServer.allow_reuse_address = True
+        self.httpd = http.server.ThreadingHTTPServer(("0.0.0.0", OTA_PORT), Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def stop(self):
+        self.httpd.shutdown()
+
+
+# --------------------------------------------------------------------------
+# QEMU process wrapper
+# --------------------------------------------------------------------------
+class Qemu:
+    def __init__(self, flash: Path, workdir: Path, log_path: Path, octal_psram: bool):
+        self.workdir = workdir
+        self.monitor_path = workdir / "qemu-monitor.sock"
+        if self.monitor_path.exists():
+            self.monitor_path.unlink()
+        efuse = workdir / "qemu_efuse.bin"
+        if not efuse.exists():
+            shutil.copy(EFUSE_IMAGE, efuse)
+        args = [
+            "qemu-system-xtensa", "-M", "esp32s3", "-m", "32M",
+            "-drive", f"file={flash},if=mtd,format=raw",
+            "-drive", f"file={efuse},if=none,format=raw,id=efuse",
+            "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
+            "-global", "driver=timer.esp32s3.timg,property=wdt_disable,value=true",
+            "-nic", "user,model=open_eth",
+            "-display", "none",
+            "-monitor", f"unix:{self.monitor_path},server,nowait",
+            "-serial", "stdio",
+        ]
+        if octal_psram:
+            args += ["-global", "driver=ssi_psram,property=is_octal,value=true"]
+        self.log = open(log_path, "a", encoding="utf-8")
+        self.lines = queue.Queue()
+        self.history = []
+        self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT)
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self):
+        for raw in iter(self.proc.stdout.readline, b""):
+            line = ANSI.sub("", raw.decode("utf-8", "replace")).rstrip("\r\n")
+            self.log.write(line + "\n")
+            self.log.flush()
+            self.history.append(line)
+            self.lines.put(line)
+
+    def expect(self, pattern: str, timeout: float, fail_on=None) -> re.Match:
+        """Wait for a serial log line matching pattern; return the match."""
+        rx = re.compile(pattern)
+        bad = re.compile(fail_on) if fail_on else None
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                line = self.lines.get(timeout=0.5)
+            except queue.Empty:
+                if self.proc.poll() is not None:
+                    raise RuntimeError(f"QEMU exited while waiting for /{pattern}/")
+                continue
+            if bad and bad.search(line):
+                raise RuntimeError(f"unexpected line while waiting for /{pattern}/: {line}")
+            m = rx.search(line)
+            if m:
+                return m
+        raise TimeoutError(f"timed out after {timeout:.0f}s waiting for /{pattern}/")
+
+    def monitor(self, command: str) -> None:
+        for _ in range(50):
+            if self.monitor_path.exists():
+                break
+            time.sleep(0.1)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.connect(str(self.monitor_path))
+            s.settimeout(5)
+            s.sendall((command + "\n").encode())
+            time.sleep(0.5)
+            try:
+                s.recv(65536)
+            except socket.timeout:
+                pass
+
+    def screenshot(self, png_path: Path) -> None:
+        ppm = png_path.with_suffix(".ppm")
+        self.monitor(f"screendump {ppm}")
+        for _ in range(50):
+            if ppm.exists() and ppm.stat().st_size > 0:
+                break
+            time.sleep(0.1)
+        time.sleep(0.3)
+        ppm_to_png(ppm, png_path)
+        ppm.unlink()
+        print(f"[test] screenshot {png_path}")
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.log.close()
+
+
+# --------------------------------------------------------------------------
+# Scenarios
+# --------------------------------------------------------------------------
+def prepare_flash(src: Path, out: Path) -> Path:
+    flash = out / "qemu_flash.bin"
+    shutil.copy(src, flash)
+    size = flash.stat().st_size
+    target = 8 * 1024 * 1024
+    if size < target:
+        with open(flash, "ab") as f:
+            f.write(b"\xff" * (target - size))
+    return flash
+
+
+def app_version(path: Path) -> str:
+    """Read the version string from an ESP-IDF app image (esp_app_desc_t)."""
+    data = path.read_bytes()[:4096]
+    magic = data.find(struct.pack("<I", 0xABCD5432))
+    if magic < 0:
+        raise ValueError(f"{path} is not an ESP-IDF app image")
+    return data[magic + 16:magic + 48].split(b"\0")[0].decode()
+
+
+def run_boot(args) -> dict:
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    flash = prepare_flash(Path(args.flash), out)
+    server = OtaServer({})
+    server.start()
+    q = Qemu(flash, out, out / "boot-serial.log", args.octal_psram)
+    results = {}
+    try:
+        m = q.expect(r"App version:\s+(\S+)", 60)
+        results["version"] = m.group(1)
+        q.expect(r"Emulated \d+x\d+ e-paper panel ready", 60)
+        q.expect(r"EPD_REFRESH type=full", 60)
+        q.screenshot(out / "01-first-full-refresh.png")
+        q.expect(r"EPD_REFRESH type=partial", 90)
+        time.sleep(2)
+        q.screenshot(out / "02-boot-screen.png")
+        q.expect(r"Current version: ", 120)
+        time.sleep(8)
+        q.screenshot(out / "03-after-version-check.png")
+        # Let it idle to measure how often the panel refreshes
+        idle_start = len(q.history)
+        time.sleep(args.idle_seconds)
+        q.screenshot(out / "04-idle.png")
+        refreshes = [l for l in q.history if "EPD_REFRESH" in l]
+        idle = [l for l in q.history[idle_start:] if "EPD_REFRESH" in l]
+        results["full_refreshes"] = sum("type=full" in l for l in refreshes)
+        results["partial_refreshes"] = sum("type=partial" in l for l in refreshes)
+        results["idle_seconds"] = args.idle_seconds
+        results["idle_refreshes"] = len(idle)
+        results["ota_checks"] = server.requests
+        results["panics"] = [l for l in q.history if "Guru Meditation" in l or "abort()" in l]
+        results["ok"] = not results["panics"]
+    finally:
+        q.stop()
+        server.stop()
+    return results
+
+
+def run_ota(args) -> dict:
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    flash = prepare_flash(Path(args.flash), out)
+    good = Path(args.good_app).read_bytes()
+    crash = Path(args.crash_app).read_bytes()
+    good_ver = app_version(Path(args.good_app))
+    crash_ver = app_version(Path(args.crash_app))
+    # A corrupted copy of the good image: same size, payload bytes flipped in the
+    # middle so the header looks fine but the checksum/hash cannot match.
+    broken = bytearray(good)
+    mid = len(broken) // 2
+    for i in range(mid, mid + 4096):
+        broken[i] ^= 0xFF
+    broken_ver = "9.9.9"
+    server = OtaServer({"/fw/good.bin": good, "/fw/broken.bin": bytes(broken),
+                        "/fw/crash.bin": crash})
+    server.start()
+    steps = []
+
+    def step(name, ok, detail=""):
+        steps.append({"step": name, "ok": ok, "detail": detail})
+        print(f"[test] {'PASS' if ok else 'FAIL'} {name} {detail}")
+
+    try:
+        # Step 1: good update
+        server.offer = (good_ver, "/fw/good.bin")
+        q = Qemu(flash, out, out / "ota-1-good-serial.log", args.octal_psram)
+        try:
+            base = q.expect(r"App version:\s+(\S+)", 60).group(1)
+            q.expect(r"Upgrading firmware from", 180)
+            time.sleep(3)
+            q.screenshot(out / "ota-1a-downloading.png")
+            q.expect(r"Firmware upgrade successful", 300)
+            new = q.expect(r"App version:\s+(\S+)", 60).group(1)
+            server.offer = None  # after reboot: no newer version, so it marks itself valid
+            q.expect(r"Marking firmware as valid", 180)
+            time.sleep(5)
+            q.screenshot(out / "ota-1b-after-update.png")
+            step("good update installs and boots", new == good_ver, f"{base} -> {new}")
+        finally:
+            q.stop()
+
+        # Step 2: corrupted download must be rejected
+        server.offer = (broken_ver, "/fw/broken.bin")
+        q = Qemu(flash, out, out / "ota-2-broken-serial.log", args.octal_psram)
+        try:
+            v = q.expect(r"App version:\s+(\S+)", 60).group(1)
+            q.expect(r"Firmware upgrade failed", 300)
+            server.offer = None
+            time.sleep(8)
+            q.screenshot(out / "ota-2-after-rejected-update.png")
+            rebooted = sum("App version:" in l for l in q.history) > 1
+            step("corrupted update is rejected, device keeps running", v == good_ver and not rebooted,
+                 f"still on {v}")
+        finally:
+            q.stop()
+
+        # Step 3: firmware that crashes on boot must be rolled back
+        server.offer = (crash_ver, "/fw/crash.bin")
+        q = Qemu(flash, out, out / "ota-3-crash-serial.log", args.octal_psram)
+        try:
+            q.expect(r"App version:\s+(\S+)", 60)
+            q.expect(r"Firmware upgrade successful", 300)
+            q.expect(r"CACCAGOTCHI_CRASH_TEST", 120)
+            server.offer = None
+            back = q.expect(r"App version:\s+(\S+)", 120).group(1)
+            q.expect(r"Running partition: ", 180)
+            time.sleep(5)
+            q.screenshot(out / "ota-3-after-rollback.png")
+            step("crashing update is rolled back", back == good_ver, f"crashed {crash_ver}, back on {back}")
+        finally:
+            q.stop()
+    except Exception as e:  # noqa: BLE001 - report every failure as a failed step
+        step("scenario error", False, repr(e))
+    finally:
+        server.stop()
+    return {"steps": steps, "ok": bool(steps) and all(s["ok"] for s in steps),
+            "ota_checks": server.requests}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("boot")
+    b.add_argument("--flash", required=True, help="merged flash image of the emulator build")
+    b.add_argument("--out", required=True)
+    b.add_argument("--idle-seconds", type=int, default=60)
+    b.add_argument("--octal-psram", action="store_true")
+    o = sub.add_parser("ota")
+    o.add_argument("--flash", required=True, help="merged flash image of the base emulator build")
+    o.add_argument("--good-app", required=True, help="app .bin with a newer version")
+    o.add_argument("--crash-app", required=True, help="app .bin built with CACCAGOTCHI_QEMU_CRASH_TEST")
+    o.add_argument("--out", required=True)
+    o.add_argument("--octal-psram", action="store_true")
+    args = p.parse_args()
+    results = run_boot(args) if args.cmd == "boot" else run_ota(args)
+    Path(args.out, f"{args.cmd}-results.json").write_text(json.dumps(results, indent=2))
+    print(json.dumps(results, indent=2))
+    sys.exit(0 if results.get("ok") else 1)
+
+
+if __name__ == "__main__":
+    main()

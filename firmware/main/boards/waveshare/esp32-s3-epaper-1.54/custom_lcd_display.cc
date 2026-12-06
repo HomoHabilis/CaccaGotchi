@@ -129,6 +129,9 @@ CustomLcdDisplay::~CustomLcdDisplay() {
 }
 
 void CustomLcdDisplay::spi_gpio_init() {
+#if CONFIG_CACCAGOTCHI_QEMU
+    return;  // no panel GPIOs in the emulator
+#endif
     int rst  = lcd_spi_data.rst;
     int cs   = lcd_spi_data.cs;
     int dc   = lcd_spi_data.dc;
@@ -150,6 +153,10 @@ void CustomLcdDisplay::spi_gpio_init() {
 }
 
 void CustomLcdDisplay::spi_port_init() {
+#if CONFIG_CACCAGOTCHI_QEMU
+    qemu_panel_.Init(Width, Height);
+    return;
+#endif
     int              mosi     = lcd_spi_data.mosi;
     int              scl      = lcd_spi_data.scl;
     int              spi_host = lcd_spi_data.spi_host;
@@ -175,6 +182,9 @@ void CustomLcdDisplay::spi_port_init() {
 }
 
 void CustomLcdDisplay::read_busy() {
+#if CONFIG_CACCAGOTCHI_QEMU
+    return;  // the emulated panel is never busy
+#endif
     int busy = lcd_spi_data.busy;
     while (gpio_get_level((gpio_num_t) busy) == 1) {
         vTaskDelay(pdMS_TO_TICKS(5)); // LOW: idle, HIGH: busy
@@ -182,6 +192,10 @@ void CustomLcdDisplay::read_busy() {
 }
 
 void CustomLcdDisplay::SPI_SendByte(uint8_t data) {
+#if CONFIG_CACCAGOTCHI_QEMU
+    qemu_panel_.Write(dc_level_, &data, 1);
+    return;
+#endif
     esp_err_t         ret;
     spi_transaction_t t;
     memset(&t, 0, sizeof(t));
@@ -208,6 +222,11 @@ void CustomLcdDisplay::EPD_SendCommand(uint8_t command) {
 void CustomLcdDisplay::writeBytes(uint8_t *buffer, int len) {
     set_dc_1();
     set_cs_0();
+#if CONFIG_CACCAGOTCHI_QEMU
+    qemu_panel_.Write(true, buffer, len);
+    set_cs_1();
+    return;
+#endif
     esp_err_t         ret;
     spi_transaction_t t;
     memset(&t, 0, sizeof(t));
@@ -221,6 +240,11 @@ void CustomLcdDisplay::writeBytes(uint8_t *buffer, int len) {
 void CustomLcdDisplay::writeBytes(const uint8_t *buffer, int len) {
     set_dc_1();
     set_cs_0();
+#if CONFIG_CACCAGOTCHI_QEMU
+    qemu_panel_.Write(true, buffer, len);
+    set_cs_1();
+    return;
+#endif
     esp_err_t         ret;
     spi_transaction_t t;
     memset(&t, 0, sizeof(t));

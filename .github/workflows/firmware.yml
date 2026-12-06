@@ -1,0 +1,94 @@
+name: Firmware and emulator
+
+# Builds the real board firmware (V1 and V2) and runs the QEMU emulator checks
+# for the display and the over-the-air (OTA) update path. Nothing is flashed.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LANGUAGE: en-US
+
+jobs:
+  board:
+    name: Build board ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    container: espressif/idf:release-v6.1
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [v1, v2]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build esp32-s3-epaper-1.54-${{ matrix.variant }}
+        working-directory: firmware
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          python scripts/build.py --language "$LANGUAGE" \
+            --name esp32-s3-epaper-1.54-${{ matrix.variant }} waveshare/esp32-s3-epaper-1.54
+          idf.py size | tee ../size-${{ matrix.variant }}.txt
+          mkdir -p ../dist
+          cp build/merged-binary.bin ../dist/caccagotchi-${{ matrix.variant }}-merged.bin
+          cp build/xiaozhi.bin ../dist/caccagotchi-${{ matrix.variant }}-app.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.variant }}
+          path: |
+            dist/
+            size-${{ matrix.variant }}.txt
+
+  emulator:
+    name: Emulator (display + OTA)
+    runs-on: ubuntu-latest
+    container: espressif/idf:release-v6.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU
+        shell: bash
+        run: |
+          apt-get update -q && apt-get install -y -q libslirp0 libsdl2-2.0-0 libpixman-1-0 libglib2.0-0
+          python3 $IDF_PATH/tools/idf_tools.py install qemu-xtensa
+      - name: Build emulator firmware (base, newer, crashing)
+        working-directory: firmware
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          mkdir -p ../emu
+          build() {  # $1 = build name, $2 = version
+            rm -rf build sdkconfig
+            CACCAGOTCHI_PROJECT_VER="$2" python scripts/build.py --language "$LANGUAGE" \
+              --name "$1" caccagotchi/qemu-epaper-1.54
+          }
+          build caccagotchi-qemu 2.6.0
+          cp build/merged-binary.bin ../emu/base-merged.bin
+          build caccagotchi-qemu 2.6.1
+          cp build/xiaozhi.bin ../emu/good-app.bin
+          build caccagotchi-qemu-crashtest 2.7.0
+          cp build/xiaozhi.bin ../emu/crash-app.bin
+      - name: Boot and display check
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          python3 emulator/qemu_test.py boot --octal-psram --flash emu/base-merged.bin --out emu/boot
+      - name: OTA update and rollback check
+        if: always()
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          python3 emulator/qemu_test.py ota --octal-psram --flash emu/base-merged.bin \
+            --good-app emu/good-app.bin --crash-app emu/crash-app.bin --out emu/ota
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-results
+          path: |
+            emu/boot/
+            emu/ota/
+            !emu/**/qemu_flash.bin
