@@ -49,6 +49,7 @@ jobs:
           mkdir -p ../dist
           cp build/merged-binary.bin ../dist/caccagotchi-${{ matrix.variant }}-merged.bin
           cp build/xiaozhi.bin ../dist/caccagotchi-${{ matrix.variant }}-app.bin
+          cp build/generated_assets.bin ../dist/caccagotchi-${{ matrix.variant }}-assets.bin
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.variant }}

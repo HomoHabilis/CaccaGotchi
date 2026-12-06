@@ -25,7 +25,7 @@ target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE)
 target_compile_options(lvgl PRIVATE -Os -w)
 
 set(PET_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../pet)
-add_executable(caccagotchi sim_main.c ${PET_DIR}/src/pet.c ${PET_DIR}/src/pet_gfx.c ${PET_DIR}/src/pet_ui.c)
+add_executable(caccagotchi sim_main.c ${PET_DIR}/src/pet.c ${PET_DIR}/src/pet_gfx.c ${PET_DIR}/src/pet_ui.c ${PET_DIR}/src/pet_font.c)
 target_include_directories(caccagotchi PRIVATE ${PET_DIR}/include)
 target_compile_options(caccagotchi PRIVATE -Os -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(caccagotchi lvgl)

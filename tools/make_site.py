@@ -3,8 +3,8 @@
 
   python3 tools/make_site.py --version 0.1.0 --dist dist --base-url https://homohabilis.github.io/CaccaGotchi --out site
 
-Expects in --dist: caccagotchi-<variant>-merged.bin and caccagotchi-<variant>-app.bin
-for variant in v1, v2. Writes:
+Expects in --dist: caccagotchi-<variant>-merged.bin, caccagotchi-<variant>-app.bin and
+caccagotchi-<variant>-assets.bin for variant in v1, v2. Writes:
   site/index.html                 flasher page (esptool-js; WebUSB on Android, Web Serial on computers)
   site/usb-test.html              read-only USB test page
   site/flashread.js               chunked, verified flash backup
@@ -15,6 +15,7 @@ for variant in v1, v2. Writes:
 import argparse
 import json
 import shutil
+import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,7 +43,16 @@ def main():
         shutil.copy(merged, fw / merged.name)
         shutil.copy(app, fw / app.name)
         if variant in OTA_VARIANTS:
-            ota["builds"][board] = {"version": a.version, "url": f"{base}/firmware/{app.name}"}
+            entry = {"version": a.version, "url": f"{base}/firmware/{app.name}"}
+            assets = dist / f"caccagotchi-{variant}-assets.bin"
+            if assets.exists():
+                # App updates never touch the assets partition (wake word model, sounds), so
+                # the firmware compares this header (file count, checksum, length) with its own.
+                shutil.copy(assets, fw / assets.name)
+                _, checksum, length = struct.unpack("<III", assets.read_bytes()[:12])
+                entry["assets"] = {"url": f"{base}/firmware/{assets.name}",
+                                   "checksum": checksum, "length": length}
+            ota["builds"][board] = entry
     (fw / "manifest.json").write_text(json.dumps(ota, indent=2))
 
     html = (ROOT / "web" / "index.html").read_text().replace("__VERSION__", a.version)

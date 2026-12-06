@@ -10,10 +10,13 @@
 
 #include <cstring>
 #include <ctime>
+#include <string>
+#include <vector>
 
 #include "application.h"
 #include "assets/lang_config.h"
 #include "mcp_server.h"
+#include "system_strings_it.h"
 
 #define TAG "PetDisplay"
 #define NVS_NAMESPACE "caccagotchi"
@@ -44,6 +47,79 @@ void PlatformSave(const void* buf, size_t len) {
     nvs_close(h);
 }
 
+// Screen language, kept apart from the pet blob (whose size is its format check).
+int PlatformLoadLang() {
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return -1;
+    uint8_t v = 0;
+    esp_err_t err = nvs_get_u8(h, "lang", &v);
+    nvs_close(h);
+    return err == ESP_OK ? v : -1;
+}
+
+void PlatformSaveLang(int lang) {
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_u8(h, "lang", (uint8_t)lang) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+}
+
+// Match `text` against an English template whose only placeholders are %s / %d, and on a
+// match write the Italian template with the same values into `out`.
+bool MatchTemplate(const char* tmpl, const char* it, const std::string& text, std::string& out) {
+    std::vector<std::string> parts(1), values;
+    for (const char* p = tmpl; *p; p++) {
+        if (p[0] == '%' && (p[1] == 's' || p[1] == 'd')) {
+            parts.emplace_back();
+            p++;
+        } else {
+            parts.back() += *p;
+        }
+    }
+    if (parts.size() < 2 || text.compare(0, parts[0].size(), parts[0]) != 0) return false;
+    size_t pos = parts[0].size();
+    for (size_t i = 1; i < parts.size(); i++) {
+        size_t next = i + 1 == parts.size()
+                          ? (text.size() >= parts[i].size() ? text.size() - parts[i].size() : std::string::npos)
+                          : text.find(parts[i], pos);
+        if (next == std::string::npos || next < pos || text.compare(next, parts[i].size(), parts[i]) != 0) {
+            return false;
+        }
+        values.push_back(text.substr(pos, next - pos));
+        pos = next + parts[i].size();
+    }
+    out.clear();
+    size_t v = 0;
+    for (const char* p = it; *p; p++) {
+        if (p[0] == '%' && (p[1] == 's' || p[1] == 'd') && v < values.size()) {
+            out += values[v++];
+            p++;
+        } else {
+            out += *p;
+        }
+    }
+    return true;
+}
+
+// XiaoZhi is built in English; show its system messages in Italian when that is the
+// screen language. Whole templated messages first, then every known message inside the text
+// (Wi-Fi setup notices are several messages joined together).
+std::string Localize(const char* text) {
+    std::string s(text ? text : "");
+    if (pet_lang != PET_LANG_IT || s.empty()) return s;
+    std::string out;
+    for (const auto& e : kSystemStringsIt) {
+        if (strstr(e.en, "%") && MatchTemplate(e.en, e.it, s, out)) return out;
+    }
+    for (const auto& e : kSystemStringsIt) {
+        if (strstr(e.en, "%") || strlen(e.en) < 4) continue;
+        for (size_t at = s.find(e.en); at != std::string::npos; at = s.find(e.en, at + strlen(e.it))) {
+            s.replace(at, strlen(e.en), e.it);
+        }
+    }
+    return s;
+}
+
 bool ShowsNotice(DeviceState s) {
     return s == kDeviceStateWifiConfiguring || s == kDeviceStateActivating ||
            s == kDeviceStateUpgrading || s == kDeviceStateFatalError;
@@ -70,6 +146,8 @@ void PetDisplay::SetupUI() {
 #else
         .talk = nullptr,
 #endif
+        .load_lang = PlatformLoadLang,
+        .save_lang = PlatformSaveLang,
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);
@@ -105,13 +183,13 @@ void PetDisplay::SetStatus(const char* status) {
     DisplayLockGuard lock(this);
     // "Standby" is the normal state: show the pet's name instead
     bool idle = status == nullptr || strcmp(status, Lang::Strings::STANDBY) == 0;
-    pet_ui_set_status(idle ? nullptr : status);
+    pet_ui_set_status(idle ? nullptr : Localize(status).c_str());
 }
 
 void PetDisplay::ShowNotification(const char* notification, int duration_ms) {
     if (notification == nullptr || *notification == '\0') return;
     DisplayLockGuard lock(this);
-    pet_ui_say(notification, (uint32_t)duration_ms);
+    pet_ui_say(Localize(notification).c_str(), (uint32_t)duration_ms);
 }
 
 void PetDisplay::ShowNotification(const std::string& notification, int duration_ms) {
@@ -131,16 +209,20 @@ void PetDisplay::SetChatMessage(const char* role, const char* content) {
         if (empty) {
             pet_ui_notice(nullptr);
         } else if (ShowsNotice(state)) {
-            pet_ui_notice(content);  // Wi-Fi setup steps, activation code...
+            pet_ui_notice(Localize(content).c_str());  // Wi-Fi setup steps, activation code...
         } else if (state != kDeviceStateStarting) {
-            pet_ui_say(content, 4000);  // the boot banner (user agent) is skipped
+            pet_ui_say(Localize(content).c_str(), 4000);  // the boot banner (user agent) is skipped
         }
         return;
     }
     if (empty) return;
     // Keep bubbles short enough for the 200x200 screen.
     std::string text(content);
-    if (text.size() > 90) text = text.substr(0, 87) + "...";
+    if (text.size() > 90) {
+        size_t cut = 87;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) cut--;  // UTF-8
+        text = text.substr(0, cut) + "...";
+    }
     pet_ui_say(text.c_str(), strcmp(role, "assistant") == 0 ? 6000 : 3000);
 }
 
