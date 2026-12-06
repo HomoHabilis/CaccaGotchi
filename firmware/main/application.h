@@ -112,8 +112,9 @@ public:
 
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
-    // CaccaGotchi: start a conversation from idle with `text` as the user's
-    // first words, sent like a wake word but without its audio.
+    // CaccaGotchi: start a conversation with `text` as the user's first
+    // words, sent like a wake word but without its audio. An open
+    // conversation (listening or speaking) is closed first.
     void TextInvoke(const std::string& text);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
@@ -146,6 +147,9 @@ private:
     AecMode aec_mode_ = kAecOff;
     std::string last_error_message_;
     std::string startup_wake_word_hint_message_;
+    // CaccaGotchi: TextInvoke waiting for an open conversation to close.
+    std::string pending_text_invoke_;
+    int64_t pending_text_invoke_us_ = 0;
     AudioService audio_service_;
     NotifyPlayer notify_player_;
     uint32_t notification_playback_id_ = 0;
