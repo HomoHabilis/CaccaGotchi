@@ -10,4 +10,8 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 idf_build_set_property(MINIMAL_BUILD ON)
 
 set(PROJECT_VER "2.6.0")
+# CaccaGotchi: allow the emulator OTA tests to build "newer" firmware versions
+if(DEFINED ENV{CACCAGOTCHI_PROJECT_VER})
+    set(PROJECT_VER "$ENV{CACCAGOTCHI_PROJECT_VER}")
+endif()
 project(xiaozhi)

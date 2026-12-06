@@ -3,6 +3,13 @@
 
 #include <driver/gpio.h>
 #include "lcd_display.h"
+#include "sdkconfig.h"
+
+#if CONFIG_CACCAGOTCHI_QEMU
+// CaccaGotchi emulator build: the SPI bus is replaced by a software model of
+// the panel controller that mirrors its RAM onto QEMU's virtual framebuffer.
+#include "epd_qemu_panel.h"
+#endif
 
 /* Display color */
 typedef enum {
@@ -55,8 +62,15 @@ private:
 
     void set_cs_1(){gpio_set_level((gpio_num_t)lcd_spi_data.cs,1);}
     void set_cs_0(){gpio_set_level((gpio_num_t)lcd_spi_data.cs,0);}
+#if CONFIG_CACCAGOTCHI_QEMU
+    EpdQemuPanel qemu_panel_;
+    bool dc_level_ = false;
+    void set_dc_1(){dc_level_ = true;  gpio_set_level((gpio_num_t)lcd_spi_data.dc,1);}
+    void set_dc_0(){dc_level_ = false; gpio_set_level((gpio_num_t)lcd_spi_data.dc,0);}
+#else
     void set_dc_1(){gpio_set_level((gpio_num_t)lcd_spi_data.dc,1);}
     void set_dc_0(){gpio_set_level((gpio_num_t)lcd_spi_data.dc,0);}
+#endif
     void set_rst_1(){gpio_set_level((gpio_num_t)lcd_spi_data.rst,1);}
     void set_rst_0(){gpio_set_level((gpio_num_t)lcd_spi_data.rst,0);}
 

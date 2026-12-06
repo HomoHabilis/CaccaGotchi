@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <esp_err.h>
+#include <sdkconfig.h>
 #include "board.h"
 #include "network_error.h"
 
@@ -63,6 +64,9 @@ private:
     std::function<void(int progress, size_t speed)> upgrade_callback_;
     std::expected<std::vector<int>, std::string> ParseVersion(const std::string& version);
     bool IsNewVersionAvailable(const std::string& currentVersion, const std::string& newVersion);
+#if CONFIG_CACCAGOTCHI_OWN_UPDATES
+    void CheckOwnFirmwareManifest();
+#endif
     std::string GetActivationPayload();
     std::unique_ptr<Http> SetupHttp();
 };

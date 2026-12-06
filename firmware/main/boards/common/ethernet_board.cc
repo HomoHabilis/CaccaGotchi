@@ -22,17 +22,24 @@
 #if CONFIG_XIAOZHI_ETH_PHY_IP101
 #include <esp_eth_phy_ip101.h>
 #endif
+#if CONFIG_ETH_USE_OPENETH
+// CaccaGotchi: QEMU's emulated OpenCores Ethernet MAC (emulator builds only)
+#include <esp_eth_mac_openeth.h>
+#endif
 
 static const char* TAG = "EthernetBoard";
 
 static esp_eth_phy_t* CreatePhy(const eth_phy_config_t& phy_config) {
-#if CONFIG_XIAOZHI_ETH_PHY_IP101
+#if CONFIG_ETH_USE_OPENETH
+    return esp_eth_phy_new_generic(&phy_config);
+#elif CONFIG_XIAOZHI_ETH_PHY_IP101
     return esp_eth_phy_new_ip101(&phy_config);
 #else
     return nullptr;
 #endif
 }
 
+#if CONFIG_ETH_USE_ESP32_EMAC
 static eth_esp32_emac_config_t CreateEmacConfig() {
     eth_esp32_emac_config_t config = {};
     config.smi_gpio.mdc_num = CONFIG_XIAOZHI_ETH_MDC_GPIO;
@@ -57,6 +64,7 @@ static eth_esp32_emac_config_t CreateEmacConfig() {
     config.mdc_freq_hz = 0;
     return config;
 }
+#endif  // CONFIG_ETH_USE_ESP32_EMAC
 
 std::string EthernetBoard::GetBoardType() { return "ethernet"; }
 
@@ -101,11 +109,16 @@ void EthernetBoard::NetworkTask() {
 
     eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();
     eth_phy_config_t phy_config = ETH_PHY_DEFAULT_CONFIG();
+#if CONFIG_ETH_USE_OPENETH
+    phy_config.autonego_timeout_ms = 100;
+    esp_eth_mac_t* mac = esp_eth_mac_new_openeth(&mac_config);
+#else
     phy_config.phy_addr = CONFIG_XIAOZHI_ETH_PHY_ADDR;
     phy_config.reset_gpio_num = CONFIG_XIAOZHI_ETH_PHY_RST_GPIO;
 
     eth_esp32_emac_config_t emac_config = CreateEmacConfig();
     esp_eth_mac_t* mac = esp_eth_mac_new_esp32(&emac_config, &mac_config);
+#endif
     if (mac == nullptr) {
         ESP_LOGE(TAG, "Failed to create Ethernet MAC");
         OnNetworkEvent(NetworkEvent::Disconnected);

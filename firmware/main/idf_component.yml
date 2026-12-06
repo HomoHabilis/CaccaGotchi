@@ -84,6 +84,11 @@ dependencies:
     - if: target in [esp32p4] || ((target == esp32c5 && $CONFIG{BOARD_TYPE_WAVESHARE_ESP32_C5_TOUCH_LCD_2_8} == True) || (target == esp32c6 && $CONFIG{BOARD_TYPE_WAVESHARE_ESP32_C6_TOUCH_LCD_2_8} == True))
   lvgl/lvgl: ~9.5.0
   esp_lvgl_port: ~2.9.0
+  # CaccaGotchi: QEMU virtual framebuffer, emulator board only
+  espressif/esp_lcd_qemu_rgb:
+    version: ^1.0.2
+    rules:
+    - if: $CONFIG{BOARD_TYPE_CACCAGOTCHI_QEMU_EPAPER_1_54} == True
   espressif/esp_io_expander_tca95xx_16bit: ^2.0.2
   espressif2022/image_player: ^1.1.1
   espressif2022/esp_emote_expression: ^1.0.2
