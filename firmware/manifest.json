@@ -1,12 +1,12 @@
 {
-  "version": "0.3.1",
+  "version": "0.3.2",
   "builds": {
     "esp32-s3-epaper-1.54-v2": {
-      "version": "0.3.1",
+      "version": "0.3.2",
       "url": "https://homohabilis.github.io/CaccaGotchi/firmware/caccagotchi-v2-app.bin",
       "assets": {
         "url": "https://homohabilis.github.io/CaccaGotchi/firmware/caccagotchi-v2-assets.bin",
-        "checksum": 32958,
+        "checksum": 32842,
         "length": 1578866
       }
     }
