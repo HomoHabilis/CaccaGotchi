@@ -114,7 +114,7 @@
   document.querySelectorAll("[data-skip]").forEach((b) => b.onclick = () => M._sim_skip(Number(b.dataset.skip)));
   document.getElementById("realtime").onclick = () => { M._sim_reset_clock(); markSpeed(); };
   document.querySelectorAll("[data-act]").forEach((b) => b.onclick = () =>
-    M._sim_do(Number(b.dataset.act), Number(b.dataset.arg || 0)));
+    M._sim_do(Number(b.dataset.act), Number(b.dataset.arg || 0), Number(b.dataset.arg2 || 0)));
   document.querySelectorAll("[data-stat]").forEach((b) => b.onclick = () =>
     M._sim_set_stat(Number(b.dataset.stat), Number(b.dataset.val)));
   document.getElementById("egg").onclick = () => {
