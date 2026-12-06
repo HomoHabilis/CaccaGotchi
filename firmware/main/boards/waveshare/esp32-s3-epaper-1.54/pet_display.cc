@@ -167,28 +167,38 @@ int64_t g_just_at_us = 0;
 
 // The owner did something from the menu: let the pet comment on it out loud,
 // when the wake word setting allows talking now and nothing else is going on.
-// xiaozhi.me only accepts a wake word as a conversation opener ("Detect is
-// only for wake words"), so the device opens with its wake word and leaves
-// the details in get_status, which the role text asks the AI to check first.
+// xiaozhi.me only accepts a wake-word-sized opener ("Detect is only for wake
+// words, do not send long texts"), so the device opens with a short cue word
+// and leaves the details in get_status.
 void PlatformActed(pet_action_t action, int arg, int arg2, const pet_result_t* r) {
     if (!PetDisplay::VoiceAllowedNow()) return;
     auto& app = Application::GetInstance();
     if (app.GetDeviceState() != kDeviceStateIdle) return;
     std::string what;
+    // Short opener per action: the server takes it as the owner's first words
+    // and answers in character. It must stay wake-word short (~10 chars).
+    const char* cue = nullptr;
     switch (action) {
         case PET_ACT_FEED:
+            cue = "Pappa!";
             what = arg == PET_FOOD_VEGGIES ? "mi ha dato delle verdure"
                    : arg == PET_FOOD_SNACK ? "mi ha dato uno snack"
                                            : "mi ha dato un pasto";
             break;
-        case PET_ACT_DRINK: what = "mi ha dato da bere"; break;
-        case PET_ACT_POTTY: what = "mi ha portato in bagno"; break;
-        case PET_ACT_FLUSH: what = "ha pulito le mie cacche"; break;
+        case PET_ACT_DRINK:
+            cue = "Acqua!"; what = "mi ha dato da bere"; break;
+        case PET_ACT_POTTY:
+            cue = "Vasino!"; what = "mi ha portato in bagno"; break;
+        case PET_ACT_FLUSH:
+            cue = "Pulizie!"; what = "ha pulito le mie cacche"; break;
         case PET_ACT_PLAY:
+            cue = "Giochiamo!";
             what = "ha giocato con me (round vinti: " + std::to_string(arg) + " su 5)";
             break;
-        case PET_ACT_MEDICINE: what = "mi ha dato la medicina"; break;
+        case PET_ACT_MEDICINE:
+            cue = "Medicina!"; what = "mi ha dato la medicina"; break;
         case PET_ACT_LOG_POOP:
+            cue = "Mia cacca!";
             what = "ha registrato la SUA cacca, tipo Bristol " + std::to_string(arg);
             if (arg2 > 0) what += ", " + std::to_string(arg2 * 100) + " g";
             what += ", e io l'ho mangiata";
@@ -207,9 +217,7 @@ void PlatformActed(pet_action_t action, int arg, int arg2, const pet_result_t* r
         g_just_happened = text;
         g_just_at_us = esp_timer_get_time();
     }
-    auto words = app.GetAudioService().GetWakeWords();
-    std::string cue = words.empty() || words[0].empty() ? "Hi Jason" : words[0];
-    ESP_LOGI(TAG, "Voice reaction (%s): %s", cue.c_str(), text.c_str());
+    ESP_LOGI(TAG, "Voice reaction (%s): %s", cue, text.c_str());
     app.TextInvoke(cue);
 }
 
