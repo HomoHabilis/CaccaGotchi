@@ -10,7 +10,7 @@
 // few packets in flight, each piece checked against the MD5 the stub sends.
 // A piece that fails is retried after re-syncing with the stub.
 
-export const PAGE_VERSION = "web-4 (2026-12-06)";
+export const PAGE_VERSION = "web-5 (2026-12-06)";
 
 const READ_FLASH = 0xd2;
 
@@ -30,9 +30,9 @@ export async function disableWatchdogs(loader) {
   await loader.writeReg(SWD_WPROTECT, 0);
 }
 const REGION = 64 * 1024;
-const CHUNK = 16 * 1024;
-const PACKET = 1024;
-const IN_FLIGHT = 2;
+// Tunable from the page URL for experiments, e.g. usb-test.html?pkt=256&inflight=1&chunk=4096&pace=20
+export const tuning = { chunk: 16 * 1024, packet: 1024, inflight: 2, paceMs: 0 };
+export const stats = { bytesIn: 0, lastDataAt: 0 };
 const PACKET_TIMEOUT_MS = 5000;
 const ATTEMPTS = 4;
 
@@ -42,7 +42,7 @@ async function readChunk(loader, addr, len) {
   const t = loader.transport;
   // command() flushes stale input first, then waits for the status reply.
   await loader.checkCommand("read flash", READ_FLASH,
-    new Uint8Array([...u32(addr), ...u32(len), ...u32(PACKET), ...u32(IN_FLIGHT)]));
+    new Uint8Array([...u32(addr), ...u32(len), ...u32(tuning.packet), ...u32(tuning.inflight)]));
   const out = new Uint8Array(len);
   let got = 0;
   try {
@@ -52,6 +52,9 @@ async function readChunk(loader, addr, len) {
       if (got + pkt.length > len) throw new Error(`too much data (${got + pkt.length} > ${len})`);
       out.set(pkt, got);
       got += pkt.length;
+      stats.bytesIn += pkt.length;
+      stats.lastDataAt = Date.now();
+      if (tuning.paceMs) await new Promise((r) => setTimeout(r, tuning.paceMs));
       await t.write(new Uint8Array(u32(got)));  // ack: lets the stub send more
     }
     const digest = await t.read(PACKET_TIMEOUT_MS);
@@ -65,7 +68,8 @@ async function readChunk(loader, addr, len) {
     await new Promise((r) => setTimeout(r, 1500));
     t.flushInput();
     const msg = e?.message ?? String(e);
-    throw new Error(`${msg} after ${got} of ${len} bytes`);
+    const quiet = stats.lastDataAt ? ((Date.now() - stats.lastDataAt) / 1000).toFixed(1) : "?";
+    throw new Error(`${msg} after ${got} of ${len} bytes; ${(stats.bytesIn / 1024).toFixed(0)} KB received in total, last data ${quiet} s ago`);
   }
 }
 
@@ -96,6 +100,7 @@ function md5OfBlank(len) {
 // Reads `size` bytes from address 0. onProgress(done, total) after each region,
 // log(text) for progress lines and retries. Returns a Uint8Array.
 export async function readFlashChunked(loader, size, { onProgress = () => {}, log = () => {} } = {}) {
+  log(`  settings: packet ${tuning.packet} B, ${tuning.inflight} in flight, ${tuning.chunk} B per read, pause ${tuning.paceMs} ms`);
   const out = new Uint8Array(size);
   const t0 = Date.now();
   let lastLog = 0, blank = 0, transferred = 0;
@@ -107,8 +112,8 @@ export async function readFlashChunked(loader, size, { onProgress = () => {}, lo
       out.fill(0xff, region, region + rlen);
       blank += rlen;
     } else {
-      for (let addr = region; addr < region + rlen; addr += CHUNK) {
-        const len = Math.min(CHUNK, region + rlen - addr);
+      for (let addr = region; addr < region + rlen; addr += tuning.chunk) {
+        const len = Math.min(tuning.chunk, region + rlen - addr);
         out.set(await withRetries(`reading ${hex(addr)}`, () => readChunk(loader, addr, len), loader, log), addr);
         transferred += len;
       }
@@ -125,6 +130,19 @@ export async function readFlashChunked(loader, size, { onProgress = () => {}, lo
     }
   }
   return out;
+}
+
+// Link test: small command/reply traffic for `seconds`, to tell a board that
+// resets after some time from a link that dies after some amount of data.
+export async function linkTest(loader, seconds, log) {
+  const t0 = Date.now();
+  let n = 0, lastLog = t0;
+  while (Date.now() - t0 < seconds * 1000) {
+    await loader.flashMd5sum(n * 4096 % 0x100000, 4096);
+    n++;
+    if (Date.now() - lastLog > 5000) { lastLog = Date.now(); log(`  ${Math.round((lastLog - t0) / 1000)} s: ${n} checksums OK`); }
+  }
+  log(`  link test passed: ${n} checksums in ${seconds} s`);
 }
 
 // Saves bytes as a file in the browser's downloads (Android: the Downloads folder).
