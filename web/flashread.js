@@ -10,7 +10,7 @@
 // few packets in flight, each piece checked against the MD5 the stub sends.
 // A piece that fails is retried after re-syncing with the stub.
 
-export const PAGE_VERSION = "web-6 (2026-12-06)";
+export const PAGE_VERSION = "web-7 (2026-12-06)";
 
 const READ_FLASH = 0xd2;
 

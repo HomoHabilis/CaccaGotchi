@@ -33,8 +33,8 @@
 <pre id="log"></pre>
 <script type="module">
 import { ESPLoader, Transport } from "./vendor/esptool-js-0.7.1.js";
-import { serial as usbSerial } from "./vendor/web-serial-polyfill-1.0.15.js";
-import { readFlashChunked, saveFile, disableWatchdogs, PAGE_VERSION, tuning, linkTest } from "./flashread.js?v=6";
+import { serial as usbSerial } from "./vendor/web-serial-polyfill-1.0.15.js?v=7";
+import { readFlashChunked, saveFile, disableWatchdogs, PAGE_VERSION, tuning, linkTest } from "./flashread.js?v=7";
 document.getElementById("pagever").textContent = `Page version ${PAGE_VERSION}`;
 
 const logEl = document.getElementById("log");
