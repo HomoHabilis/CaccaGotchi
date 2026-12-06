@@ -62,7 +62,7 @@
 <script type="module">
 import { ESPLoader, Transport } from "./vendor/esptool-js-0.7.1.js";
 import { serial as usbSerial } from "./vendor/web-serial-polyfill-1.0.15.js";
-import { readFlashChunked, saveFile } from "./flashread.js";
+import { readFlashChunked, saveFile } from "./flashread.js?v=3";
 
 const $ = (id) => document.getElementById(id);
 const log = (s) => { $("log").textContent += s + "\n"; $("log").scrollTop = $("log").scrollHeight; };
