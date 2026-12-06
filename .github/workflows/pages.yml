@@ -5,11 +5,14 @@ name: Pages
 #   /sim/           simulator PWA (this workflow)
 #   / , /firmware/  flasher page and Wi-Fi update manifest, rebuilt by
 #                   tools/make_site.py from the latest release when there is one
+#   /preview/<branch>/sim/  the simulator from any other branch, to try
+#                   changes on a phone before merging
 # Everything else already on gh-pages (e.g. usb-test.html) is kept.
-# Pull requests only build and test.
+# Pull requests only build and test (branch pushes already get a preview).
 on:
   push:
-    branches: [main]
+    branches: ["**"]
+    paths-ignore: ["firmware/**", "emulator/**"]
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -68,9 +71,44 @@ jobs:
           name: simulator
           path: out/sim
 
+  preview:
+    needs: simulator
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: simulator
+          path: sim-new
+
+      - name: Add preview to gh-pages (other files untouched)
+        run: |
+          slug=$(echo "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._\n-' '-')
+          for attempt in 1 2 3 4; do
+            rm -rf pages
+            git clone -q --depth 1 --branch gh-pages \
+              "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" pages
+            cd pages
+            rm -rf "preview/$slug/sim"
+            mkdir -p "preview/$slug"
+            cp -r ../sim-new "preview/$slug/sim"
+            touch .nojekyll
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -q -m "Preview $GITHUB_REF_NAME ${GITHUB_SHA::7}" || exit 0
+            if git push -q origin gh-pages; then
+              echo "Live at https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/preview/$slug/sim/" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            cd ..
+            sleep $((attempt * 5))
+          done
+          exit 1
+
   publish:
     needs: simulator
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -6,7 +6,9 @@ firmware, and draws the screen with the same black/white rule as the board's
 e-paper driver.
 
 Live at https://homohabilis.github.io/CaccaGotchi/sim/ once merged to main
-(`.github/workflows/pages.yml` builds and publishes it). On Android, open it
+(`.github/workflows/pages.yml` builds and publishes it). Every other branch
+gets its own preview at `.../CaccaGotchi/preview/<branch>/sim/` (slashes in
+the branch name become dashes) a few minutes after each push. On Android, open it
 in Chrome and choose "Add to Home screen" / "Install app".
 
 - Tap **BOOT** for the next item, hold it for back. Tap **PWR** to choose.
