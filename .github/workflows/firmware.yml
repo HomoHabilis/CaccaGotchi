@@ -1,11 +1,13 @@
 name: Firmware and emulator
 
-# Builds the real board firmware (V1 and V2) and runs the QEMU emulator checks
+# Builds the real board firmware (V2) and runs the QEMU emulator checks
 # for the display and the over-the-air (OTA) update path. Nothing is flashed.
 on:
   push:
     branches: [main]
+    paths-ignore: ["web/**", "tools/make_site.py", "**/*.md"]
   pull_request:
+    paths-ignore: ["web/**", "tools/make_site.py", "**/*.md"]
   workflow_dispatch:
 
 concurrency:
@@ -23,7 +25,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [v1, v2]
+        # The gift board is V2. V1 (4 MB, no OTA) is still built for releases.
+        variant: [v2]
     steps:
       - uses: actions/checkout@v4
       - name: Build esp32-s3-epaper-1.54-${{ matrix.variant }}
