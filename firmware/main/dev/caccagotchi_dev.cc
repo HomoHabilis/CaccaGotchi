@@ -12,8 +12,8 @@
 #include <driver/usb_serial_jtag.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
-#include <esp_timer.h>
 #include <esp_private/esp_clk.h>
+#include <esp_timer.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -33,7 +33,8 @@ static int WifiRssi() {
 // (packets can wait up to a beacon interval, ~100 ms or more).
 static const char* WifiPs() {
     wifi_ps_type_t ps;
-    if (esp_wifi_get_ps(&ps) != ESP_OK) return "?";
+    if (esp_wifi_get_ps(&ps) != ESP_OK)
+        return "?";
     return ps == WIFI_PS_NONE ? "none" : ps == WIFI_PS_MIN_MODEM ? "min" : "max";
 }
 
@@ -47,7 +48,8 @@ static char prio_task_[configMAX_TASK_NAME_LEN] = "";
 static int prio_value_ = -1;
 
 static void ApplyPriorityOverride() {
-    if (prio_value_ < 0 || !prio_task_[0]) return;
+    if (prio_value_ < 0 || !prio_task_[0])
+        return;
     TaskHandle_t t = xTaskGetHandle(prio_task_);
     if (t && (int)uxTaskPriorityGet(t) != prio_value_) {
         vTaskPrioritySet(t, prio_value_);
@@ -75,14 +77,14 @@ static void ExperimentTask(void*) {
 struct CutEvent {
     int64_t t_us;
     int32_t gap_ms;
-    int32_t recent_pkt_gap_ms; // longest gap between packets in the last second
-    int32_t srv_ts_delta;      // server timestamp step across that gap
-    int32_t epd_busy_ms;       // e-paper refresh time overlapping the cut
-    int32_t last_in_gap_ms;   // time between the last two network packets
-    int32_t since_in_ms;      // time since the last network packet
+    int32_t recent_pkt_gap_ms;  // longest gap between packets in the last second
+    int32_t srv_ts_delta;       // server timestamp step across that gap
+    int32_t epd_busy_ms;        // e-paper refresh time overlapping the cut
+    int32_t last_in_gap_ms;     // time between the last two network packets
+    int32_t since_in_ms;        // time since the last network packet
     int32_t decode_queue;
     int32_t playback_queue;
-    int32_t decode_us_max;    // slowest decode in the last period
+    int32_t decode_us_max;  // slowest decode in the last period
 };
 
 static constexpr int kRing = 16;
@@ -97,7 +99,7 @@ static std::atomic<int32_t> decq_min_{1 << 30}, decq_max_{0}, cut_ms_total_{0};
 static std::atomic<int64_t> last_activity_us_{0};
 
 // Output task state (only touched by the audio output task)
-static int64_t play_end_us_ = 0;   // when the audio written so far runs out
+static int64_t play_end_us_ = 0;  // when the audio written so far runs out
 static int64_t out_start_us_ = 0;
 // Packet arrival (only touched by the network receive path)
 static std::atomic<int64_t> last_in_us_{0};
@@ -130,7 +132,8 @@ static int32_t EpdBusyOverlapMs(int64_t from, int64_t to) {
     int64_t s = epd_busy_since_us_.load();
     int64_t a = s ? s : epd_last_start_us_.load();
     int64_t b = s ? to : epd_last_end_us_.load();
-    if (a == 0) return 0;
+    if (a == 0)
+        return 0;
     int64_t lo = a > from ? a : from, hi = b < to ? b : to;
     return hi > lo ? (int32_t)((hi - lo) / 1000) : 0;
 }
@@ -141,7 +144,8 @@ static int32_t RecentPacketGapMs(int64_t now, int32_t* ts_delta) {
     uint32_t h = gap_head_.load();
     for (int i = 0; i < kGaps && i < (int)h; i++) {
         int k = (h - 1 - i) % kGaps;
-        if (now - gap_at_us_[k] > 1000000) break;
+        if (now - gap_at_us_[k] > 1000000)
+            break;
         if (gap_ms_[k] > m) {
             m = gap_ms_[k];
             *ts_delta = gap_ts_delta_[k];
@@ -206,7 +210,8 @@ void AudioPacketIn(bool accepted, size_t decode_queue_size, uint32_t server_time
         }
     }
     pkts_in_++;
-    if (!accepted) pkts_dropped_++;
+    if (!accepted)
+        pkts_dropped_++;
     AtomicMin(decq_min_, (int32_t)decode_queue_size);
     AtomicMax(decq_max_, (int32_t)decode_queue_size);
     last_activity_us_ = now;
@@ -259,19 +264,20 @@ void AudioOutputStart(size_t samples, int sample_rate, size_t decode_queue_size,
     last_activity_us_ = now;
 }
 
-void AudioOutputEnd() {
-    AtomicMax(out_us_max_, (int32_t)(esp_timer_get_time() - out_start_us_));
-}
+void AudioOutputEnd() { AtomicMax(out_us_max_, (int32_t)(esp_timer_get_time() - out_start_us_)); }
 
 static const char* Guess(const CutEvent& e) {
     // Packets stopped coming for longer than the cut: they arrived late. That
     // is either the network or the receive task not running (see epd_busy).
     bool late = e.recent_pkt_gap_ms >= e.gap_ms || e.since_in_ms >= e.gap_ms;
     bool epd = e.epd_busy_ms >= e.gap_ms / 2;
-    if (late && epd) return "packets late while e-paper refresh (receive task starved?)";
-    if (late) return "packets late (network)";
-    if (e.playback_queue > 0) return epd ? "output task starved during e-paper refresh"
-                                         : "output task starved (decoded audio waiting)";
+    if (late && epd)
+        return "packets late while e-paper refresh (receive task starved?)";
+    if (late)
+        return "packets late (network)";
+    if (e.playback_queue > 0)
+        return epd ? "output task starved during e-paper refresh"
+                   : "output task starved (decoded audio waiting)";
     return epd ? "decoder starved during e-paper refresh" : "decoder starved (CPU busy?)";
 }
 
@@ -284,12 +290,13 @@ static void ReportTask(void*) {
             const CutEvent& e = ring_[ring_tail_ % kRing];
             ESP_LOGW(TAG,
                      "AUDIO_CUT t_ms=%lld gap_ms=%ld decq=%ld playq=%ld since_pkt_ms=%ld "
-                     "recent_pkt_gap_ms=%ld srv_ts_delta=%ld epd_busy_ms=%ld decode_us_max=%ld rssi=%d wifi_ps=%s "
+                     "recent_pkt_gap_ms=%ld srv_ts_delta=%ld epd_busy_ms=%ld decode_us_max=%ld "
+                     "rssi=%d wifi_ps=%s "
                      "cpu_mhz=%d -> %s",
                      e.t_us / 1000, (long)e.gap_ms, (long)e.decode_queue, (long)e.playback_queue,
-                     (long)e.since_in_ms, (long)e.recent_pkt_gap_ms, (long)e.srv_ts_delta, (long)e.epd_busy_ms,
-                     (long)e.decode_us_max, WifiRssi(),
-                     WifiPs(), CpuMhz(), Guess(e));
+                     (long)e.since_in_ms, (long)e.recent_pkt_gap_ms, (long)e.srv_ts_delta,
+                     (long)e.epd_busy_ms, (long)e.decode_us_max, WifiRssi(), WifiPs(), CpuMhz(),
+                     Guess(e));
             ring_tail_++;
         }
         int64_t now = esp_timer_get_time();
@@ -303,7 +310,8 @@ static void ReportTask(void*) {
             char line[400];
             int len = 0;
             for (int i = 0; i < n; i++) {
-                len += snprintf(line + len, sizeof(line) - len, "%lu,", (unsigned long)arrivals_ms_[i]);
+                len += snprintf(line + len, sizeof(line) - len, "%lu,",
+                                (unsigned long)arrivals_ms_[i]);
                 if (len > (int)sizeof(line) - 16 || i == n - 1) {
                     ESP_LOGI(TAG, "AUDIO_ARRIVALS %s", line);
                     len = 0;
@@ -319,14 +327,15 @@ static void ReportTask(void*) {
         int32_t dmin = decq_min_.exchange(1 << 30);
         ESP_LOGI(TAG,
                  "AUDIO_STAT pkts=%lu dropped=%lu max_pkt_gap_ms=%ld decq=%ld..%ld frames=%lu "
-                 "decode_us_max=%ld out_us_max=%ld cuts=%lu cut_ms=%ld rssi=%d wifi_ps=%s cpu_mhz=%d heap_int=%u "
+                 "decode_us_max=%ld out_us_max=%ld cuts=%lu cut_ms=%ld rssi=%d wifi_ps=%s "
+                 "cpu_mhz=%d heap_int=%u "
                  "| conv: frames=%lu cuts=%lu cut_ms=%lu",
                  (unsigned long)pkts_in_.exchange(0), (unsigned long)pkts_dropped_.exchange(0),
                  (long)in_gap_max_ms_.exchange(0), (long)(dmin == (1 << 30) ? 0 : dmin),
                  (long)decq_max_.exchange(0), (unsigned long)frames_out_.exchange(0),
                  (long)decode_us_max_.exchange(0), (long)out_us_max_.exchange(0),
-                 (unsigned long)cuts_.exchange(0), (long)cut_ms_total_.exchange(0), WifiRssi(), WifiPs(), CpuMhz(),
-                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned long)cuts_.exchange(0), (long)cut_ms_total_.exchange(0), WifiRssi(),
+                 WifiPs(), CpuMhz(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned long)total_frames_.load(), (unsigned long)total_cuts_.load(),
                  (unsigned long)total_cut_ms_.load());
     }
@@ -345,13 +354,15 @@ static void Handle(const std::string& line) {
     if (line.rfind("say ", 0) == 0 && line.size() > 4) {
         std::string text = line.substr(4);
         for (auto& c : text) {
-            if (c == '"' || c == '\\' || (unsigned char)c < 0x20) c = '\'';  // goes into JSON
+            if (c == '"' || c == '\\' || (unsigned char)c < 0x20)
+                c = '\'';  // goes into JSON
         }
         ESP_LOGI(TAG, "DEV_SAY \"%s\"", text.c_str());
         app.TextInvoke(text);
     } else if (line == "state") {
-        ESP_LOGI(TAG, "DEV_STATE state=%d rssi=%d heap_int=%u heap_psram=%u", (int)app.GetDeviceState(),
-                 WifiRssi(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+        ESP_LOGI(TAG, "DEV_STATE state=%d rssi=%d heap_int=%u heap_psram=%u",
+                 (int)app.GetDeviceState(), WifiRssi(),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     } else if (line == "prio off") {
         prio_value_ = -1;
@@ -375,7 +386,8 @@ static void Handle(const std::string& line) {
             n = uxTaskGetSystemState(st, n, nullptr);
             for (UBaseType_t i = 0; i < n; i++) {
                 ESP_LOGI(TAG, "DEV_TASK %-16s prio=%u stack_free=%lu", st[i].pcTaskName,
-                         (unsigned)st[i].uxCurrentPriority, (unsigned long)st[i].usStackHighWaterMark);
+                         (unsigned)st[i].uxCurrentPriority,
+                         (unsigned long)st[i].usStackHighWaterMark);
             }
             free(st);
         }
