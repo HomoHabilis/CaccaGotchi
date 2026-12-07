@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Build the board firmware (V2, like CI and releases).
+#   tools/dev/build.sh          release configuration
+#   tools/dev/build.sh --dev    + tools/dev/sdkconfig.dev (timings, screen dump, CPU stats, JTAG-friendly)
+#   tools/dev/build.sh --dev --audio  + tools/dev/sdkconfig.audio (voice-cut tracing, no screen dump)
+#   tools/dev/build.sh --dev --fast   rebuild only, keep the current configuration
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+. "$HERE/env.sh"
+cd "$CACCAGOTCHI_ROOT/firmware"
+
+dev=0; fast=0; audio=0
+for a in "$@"; do
+    case "$a" in
+        --dev) dev=1 ;;
+        --fast) fast=1 ;;
+        --audio) audio=1; dev=1 ;;
+        *) echo "unknown option $a" >&2; exit 2 ;;
+    esac
+done
+
+# Dev builds report a version above any release, so the board's own updater
+# (CONFIG_CACCAGOTCHI_OWN_UPDATES) never replaces them with the published one.
+if [ "$dev" = 1 ]; then
+    export CACCAGOTCHI_PROJECT_VER="${CACCAGOTCHI_PROJECT_VER:-99.0.0}"
+fi
+
+if [ "$fast" = 0 ]; then
+    # Same command as .github/workflows/firmware.yml
+    python scripts/build.py --language en-US --wake-word wn9_hijason_tts2 \
+        --name esp32-s3-epaper-1.54-v2 waveshare/esp32-s3-epaper-1.54
+    if [ "$dev" = 1 ]; then
+        # Overlay: drop the keys we set, append ours, let Kconfig resolve the rest.
+        overlays=("$HERE/sdkconfig.dev")
+        [ "$audio" = 1 ] && overlays+=("$HERE/sdkconfig.audio")
+        for o in "${overlays[@]}"; do python3 "$HERE/apply_overlay.py" apply "$o"; done
+        idf.py reconfigure >/dev/null
+        python3 "$HERE/apply_overlay.py" check "${overlays[@]}" || true
+        idf.py build
+        idf.py merge-bin >/dev/null
+    fi
+else
+    idf.py build
+    idf.py merge-bin >/dev/null
+fi
+# Safety: secure boot or flash encryption would make the bootloader burn eFuses
+# (one-time) on first boot. Never let such a configuration out of a dev build.
+if grep -qE '^CONFIG_(SECURE_BOOT|SECURE_FLASH_ENC_ENABLED|SECURE_BOOT_V[12]_ENABLED)=y' sdkconfig; then
+    echo "REFUSED: sdkconfig enables secure boot / flash encryption (burns eFuses). Not flashing this." >&2
+    rm -f build/xiaozhi.bin build/merged-binary.bin
+    exit 1
+fi
+idf.py size | tail -12

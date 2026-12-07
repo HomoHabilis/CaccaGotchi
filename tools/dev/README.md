@@ -1,0 +1,128 @@
+# Developing on the board (macOS)
+
+Everything goes over the board's one USB-C cable: the ESP32-S3's built-in
+USB Serial/JTAG gives the serial log, flashing **and** JTAG debugging, with no
+extra probe. It shows up as `/dev/cu.usbmodem*`.
+
+## One-time setup
+
+```bash
+brew install cmake ninja dfu-util ccache libusb python@3.12 clang-format
+mkdir -p ~/esp && cd ~/esp
+git clone -b release/v6.1 --recursive --shallow-submodules --depth 1 https://github.com/espressif/esp-idf.git
+cd esp-idf
+PATH="/opt/homebrew/opt/python@3.12/libexec/bin:$PATH" ./install.sh esp32s3
+PATH="/opt/homebrew/opt/python@3.12/libexec/bin:$PATH" python3 tools/idf_tools.py install qemu-xtensa
+```
+
+Then in every new terminal: `. tools/dev/env.sh` (loads ESP-IDF, sets `ESPPORT`).
+
+## Build, flash, watch
+
+| Command | What it does |
+| --- | --- |
+| `tools/dev/build.sh` | release build, same as CI (V2, en-US + pet in Italian) |
+| `tools/dev/build.sh --dev` | + [`sdkconfig.dev`](sdkconfig.dev): refresh timings, screen dump, CPU stats, no light sleep, crash halts for GDB |
+| `tools/dev/build.sh --dev --fast` | rebuild after a code change, keep the configuration |
+| `tools/dev/flash_app.py` | **flash safely**: app + assets only, into the slot the board boots now. Never writes NVS (Wi-Fi, pet) or otadata. Backs up the whole flash first (once a day) to `~/caccagotchi-backups/` |
+| `tools/dev/flash_app.py --no-assets` | app only |
+| `tools/dev/flash_app.py --restore <backup.bin>` | put the board back exactly as it was in that backup |
+| `cd firmware && idf.py monitor` | serial monitor (Ctrl+] to quit), backtraces decoded |
+| `tools/dev/epd_capture.py` | monitor that also saves every screen as PNG and shows it live at http://localhost:8001 |
+
+Don't use `idf.py flash` on your own board: it also rewrites otadata (forcing
+`ota_0`, possibly an older app than the one running) and, with
+`idf.py erase-flash`, everything. Dev builds report version **99.0.0**, so the
+board's own updater never replaces them with the published release; go back to
+a release with `flash_app.py --restore` or the install page.
+
+If flashing can't find the board (e.g. it's in deep sleep): hold **BOOT**,
+press **RESET** (or plug in), release BOOT, flash, then press RESET.
+
+## Screen graphics
+
+With a `--dev` build, every e-paper refresh prints the exact 1-bit frame the
+panel received (`EPD_FRAME …`) and its timings (`EPD_REFRESH … draw_us spi_us busy_us`).
+`tools/dev/epd_capture.py` turns them into `out/capture/screens/frame_NNNNN.png`,
+`refresh.csv`, and the live page. Use `--scale 3` for bigger PNGs, `--save-log run.txt`
+to keep the raw log and `--log run.txt` to replay it later.
+
+Without the board: the web simulator (`sim/`) runs the same pet code, and the
+QEMU emulator (`emulator/`) runs the real firmware and e-paper driver.
+
+## Timings
+
+- `EPD_REFRESH` lines: per refresh, the time to convert LVGL's frame (`draw_us`),
+  to send 5000 bytes over SPI (`spi_us`), and the panel's BUSY time (`busy_us`, the
+  physical refresh, ~0.3 s partial).
+- Every 5 s (`CONFIG_CACCAGOTCHI_DEV_TASK_STATS`): each FreeRTOS task's share of
+  CPU over the period, and the free heap. Look for the audio, `opus`, wake-word and
+  `taskLVGL` tasks.
+- Precise timing of your own code: `esp_timer_get_time()` (µs) around it, and
+  `ESP_LOGI` the difference.
+
+## JTAG debugging (breakpoints, stepping, variables)
+
+```bash
+tools/dev/build.sh --dev && tools/dev/flash_app.py
+tools/dev/debug.sh            # OpenOCD + GDB text UI, stops at app_main
+```
+
+Other modes: `debug.sh attach` stops the running board where it is (no
+reset), `debug.sh run my.gdb` runs a GDB script unattended and then lets the
+board go.
+
+Variables: the firmware is built with `-Os`, so some arguments and locals
+show as `<optimized out>`. Break a few lines into a function rather than on
+its first line, or put `#pragma GCC optimize("Og")` at the top of the one file
+you are debugging (a whole-firmware `-Og` build doesn't fit the project's
+stack-frame limit).
+
+If the board stops responding after a debug session (no log, esptool
+"No serial data received", OpenOCD "libusb ... failed"), the chip was left
+halted by its debug unit: unplug it and plug it back in. Flash is not affected.
+
+Useful GDB commands: `b pet_display.cc:120`, `c`, `n`/`s`, `bt`, `p var`,
+`info threads`, `thread N`, `mon reset halt`. Up to 2 hardware breakpoints
+in flash code. `tools/dev/debug.sh openocd` runs only OpenOCD, to attach from
+VS Code (ESP-IDF extension) or another GDB on `localhost:3333`.
+
+The serial log keeps working over the same cable while you debug. Light sleep
+(`CONFIG_PM_ENABLE`) would drop the JTAG connection, so the `--dev` overlay
+turns it off: measure battery use with a release build.
+
+## Electrical signals
+
+The firmware can't see its own wires. For SPI to the e-paper (SCK 12, MOSI 13,
+CS 11, DC 10, BUSY 8, RST 9), I2S audio (MCLK 14, BCLK 15, WS 38, DIN 16,
+DOUT 45) or I2C to the codec (SDA 47, SCL 48), use a logic analyzer (any cheap
+24 MHz 8-channel one with PulseView/sigrok, `brew install --cask pulseview`, or a
+Saleae) on the board's test points or header. Set PulseView's SPI decoder
+to mode 0, MSB first, CS active low.
+
+## Voice cuts: profiling the AI's speech
+
+```bash
+tools/dev/build.sh --dev --audio && tools/dev/flash_app.py
+tools/dev/epd_capture.py --say "Raccontami una storia" --say-after 25 --say-every 45
+```
+
+- `--say` makes the pet talk with no microphone (dev console `say <text>`,
+  the same path as the menu's spoken reactions). Type `say …`, `tasks`,
+  `state` or `prio <task> <n>` while the capture runs.
+- The `--audio` profile keeps the release power settings (CPU slows down when
+  idle), turns the screen dump off, and logs:
+  - `AUDIO_CUT`: every time the speaker ran out of audio, with the decode
+    queue, the longest recent gap between voice packets, how much of the cut
+    an e-paper refresh overlapped, Wi-Fi power save and CPU MHz, and a guess
+    at the cause;
+  - `AUDIO_STAT` once a second while audio plays.
+  `out/capture/screens/audio_cuts.csv`, `audio_stats.csv` and `udp_loss.csv`
+  (voice packets that never arrived, per answer) collect them.
+- To compare the local Wi-Fi hop with the Internet path during a run, ping the
+  board's IP and the server from the Mac at the same time.
+
+eFuses: `env.sh` blocks `espefuse` and `idf.py efuse-*/secure-*/erase-flash`,
+and `build.sh` refuses any configuration that enables secure boot or flash
+encryption (they burn eFuses on first boot). Nothing in these tools writes
+eFuses or the bootloader.

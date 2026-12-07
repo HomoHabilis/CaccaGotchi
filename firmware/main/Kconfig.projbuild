@@ -816,6 +816,110 @@ config CACCAGOTCHI_QEMU_CRASH_VERSION
         previous version. Chosen at run time from the version, so every
         emulator build shares one configuration and the compiler cache.
 
+config CACCAGOTCHI_AUDIO_QUEUE_MS
+    int "CaccaGotchi: speech received ahead of playback, at most (ms)"
+    range 1200 9000
+    default 2700 if CACCAGOTCHI_PET
+    default 1200
+    help
+        Opus packets from the server waiting to be played. The server often
+        sends a burst of up to ~2.4 s ahead; packets beyond this limit are
+        dropped (60 ms of speech each). Costs only the compressed packets
+        actually queued (a few hundred bytes each). Upstream XiaoZhi: 1200.
+
+config CACCAGOTCHI_AUDIO_PREBUFFER_MS
+    int "CaccaGotchi: speech to collect before the first word (ms, 0 = off)"
+    range 0 2000
+    default 480 if CACCAGOTCHI_PET
+    default 0
+    help
+        At the start of each answer from the server, wait until this much
+        speech is queued before playing, so later late packets don't cut the
+        voice. Bounded by CACCAGOTCHI_AUDIO_PREBUFFER_MAX_WAIT_MS. Measured
+        on recorded traffic (tools/dev/jitter_sim.py): 480 ms / 200 ms
+        added 126 ms on average and roughly halved the silent gaps.
+
+config CACCAGOTCHI_AUDIO_PREBUFFER_MAX_WAIT_MS
+    int "CaccaGotchi: never delay the first word more than (ms)"
+    depends on CACCAGOTCHI_AUDIO_PREBUFFER_MS > 0
+    range 20 2000
+    default 200
+
+config CACCAGOTCHI_DEV_EPD_TIMING
+    bool "CaccaGotchi dev: log e-paper refresh timings"
+    depends on CACCAGOTCHI_PET
+    default n
+    help
+        Development only. After every e-paper refresh, logs a line
+        "EPD_REFRESH type=partial n=... draw_us=... spi_us=... busy_us=..."
+        (time to convert LVGL's frame, to send it over SPI, and that the
+        panel stayed busy). tools/dev/epd_capture.py reads them.
+
+config CACCAGOTCHI_DEV_SCREEN_DUMP
+    bool "CaccaGotchi dev: send every e-paper frame over the serial log"
+    depends on CACCAGOTCHI_PET
+    default n
+    help
+        Development only. After every refresh, prints the 200x200 1-bit
+        frame as one base64 line "EPD_FRAME n=... b64=..." (about 6.7 KB),
+        so tools/dev/epd_capture.py can save exactly what the panel shows
+        as PNG files. Slows each refresh a little; never ship it.
+
+config CACCAGOTCHI_DEV_TASK_STATS
+    bool "CaccaGotchi dev: log per-task CPU usage periodically"
+    default n
+    select FREERTOS_USE_TRACE_FACILITY
+    select FREERTOS_GENERATE_RUN_TIME_STATS
+    help
+        Development only. A lowest-priority task prints every task's share
+        of CPU time (both cores) and the free heap, once per period.
+
+config CACCAGOTCHI_DEV_CONSOLE
+    bool "CaccaGotchi dev: commands over the USB serial port (say <text>)"
+    default n
+    help
+        Development only. Reads lines from the USB serial port:
+        "say <text>" starts a conversation as if the owner had said <text>
+        (no microphone needed), "state" prints state, Wi-Fi signal, memory.
+        tools/dev/epd_capture.py forwards what you type, or --say.
+
+config CACCAGOTCHI_DEV_AUDIO_TRACE
+    bool "CaccaGotchi dev: trace speaker gaps (voice cuts) and their cause"
+    default n
+    help
+        Development only. Logs every moment the speaker ran out of audio
+        while the AI was talking (AUDIO_CUT, with the queue sizes, packet
+        timing and Wi-Fi signal at that moment, and a guess at the cause:
+        network, decoder/CPU or output task), plus a summary while audio
+        plays (AUDIO_STAT). The audio tasks only update counters; a
+        priority-1 task prints them.
+
+config CACCAGOTCHI_DEV_AUDIO_CUT_MS
+    int "CaccaGotchi dev: report speaker gaps from (ms)"
+    depends on CACCAGOTCHI_DEV_AUDIO_TRACE
+    range 1 500
+    default 10
+
+config CACCAGOTCHI_DEV_AUDIO_TRACE_PERIOD_MS
+    int "CaccaGotchi dev: AUDIO_STAT period (ms)"
+    depends on CACCAGOTCHI_DEV_AUDIO_TRACE
+    range 200 10000
+    default 1000
+
+config CACCAGOTCHI_DEV_EPD_SPIN_WAIT
+    bool "CaccaGotchi dev: old e-paper busy wait (spins during refresh), for A/B tests"
+    default n
+    help
+        Development only. Restores the e-paper driver's old busy wait, which
+        spins for the whole refresh (~0.57 s) because pdMS_TO_TICKS(5) is 0
+        at a 100 Hz tick. Only to compare against the fixed wait.
+
+config CACCAGOTCHI_DEV_TASK_STATS_PERIOD_S
+    int "CaccaGotchi dev: CPU usage measuring period (s)"
+    depends on CACCAGOTCHI_DEV_TASK_STATS
+    range 1 60
+    default 5
+
 choice XIAOZHI_NETWORK_TYPE
     prompt "Network Type"
     depends on BOARD_TYPE_WAVESHARE_ESP32_P4_NANO

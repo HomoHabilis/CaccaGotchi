@@ -1,3 +1,4 @@
+#include "dev/caccagotchi_dev.h"  // CaccaGotchi: dev audio trace (off by default)
 #include "audio_service.h"
 #include <esp_log.h>
 #include <cstring>
@@ -24,6 +25,27 @@
 #endif
 
 #define TAG "AudioService"
+
+static_assert(MAX_DECODE_PACKETS_IN_QUEUE <= 10000 / OPUS_FRAME_DURATION_MS,
+              "the decode queue's capacity is shared with audio testing (10 s)");
+
+// CaccaGotchi: at the start of an answer from the server, wait until
+// CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MS of speech is queued before playing,
+// but never longer than CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MAX_WAIT_MS. The
+// server usually starts with a burst, so this costs little delay, and the
+// queued audio covers its later late packets (tools/dev/jitter_sim.py).
+// Only for network audio (pushed without wait), not for local sounds.
+bool AudioService::PrebufferReadyLocked() {
+    if (!prebuffering_) {
+        return true;
+    }
+    const size_t need = (CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MS + OPUS_FRAME_DURATION_MS - 1) /
+                        OPUS_FRAME_DURATION_MS;
+    if (audio_decode_queue_.size() >= need || esp_timer_get_time() >= prebuffer_deadline_us_) {
+        prebuffering_ = false;
+    }
+    return !prebuffering_;
+}
 
 AudioService::AudioService() { event_group_ = xEventGroupCreate(); }
 
@@ -335,6 +357,10 @@ void AudioService::AudioOutputTask() {
         auto task = std::move(audio_playback_queue_.front());
         audio_playback_queue_.pop_front();
         output_in_flight_ = true;
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+        const size_t dev_decq = audio_decode_queue_.size();
+        const size_t dev_playq = audio_playback_queue_.size();
+#endif
         audio_queue_cv_.notify_all();
         lock.unlock();
 
@@ -348,10 +374,18 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+        caccagotchi_dev::AudioOutputStart(task.pcm.size(), codec_->output_sample_rate(), dev_decq,
+                                          dev_playq);
+#endif
         codec_->OutputData(task.pcm);
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+        caccagotchi_dev::AudioOutputEnd();
+#endif
 
         /* Update the last output time */
         last_output_time_ = std::chrono::steady_clock::now();
+        last_played_us_ = esp_timer_get_time();  // CaccaGotchi: pre-buffer
         debug_statistics_.playback_count++;
 
         bool notify_drained = false;
@@ -381,18 +415,28 @@ void AudioService::AudioOutputTask() {
 void AudioService::OpusCodecTask() {
     while (true) {
         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
-        audio_queue_cv_.wait(lock, [this]() {
+        auto can_work = [this]() {
             return service_stopped_.load() || !audio_encode_queue_.empty() ||
                    (!audio_decode_queue_.empty() &&
-                    audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE);
-        });
+                    audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE &&
+                    PrebufferReadyLocked());
+        };
+        if (prebuffering_) {
+            // CaccaGotchi: wake up at the pre-buffer deadline even if no packet comes
+            audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(20), can_work);
+            if (!can_work()) {
+                continue;
+            }
+        } else {
+            audio_queue_cv_.wait(lock, can_work);
+        }
         if (service_stopped_.load()) {
             break;
         }
 
         /* Decode the audio from decode queue */
         if (!audio_decode_queue_.empty() &&
-            audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE) {
+            audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE && PrebufferReadyLocked()) {
             auto packet = std::move(audio_decode_queue_.front());
             audio_decode_queue_.pop_front();
             decode_in_flight_ = true;
@@ -422,9 +466,15 @@ void AudioService::OpusCodecTask() {
                     .decoded_size = 0,
                 };
                 esp_audio_dec_info_t dec_info = {};
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+                int64_t dev_decode_t0 = esp_timer_get_time();
+#endif
                 std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
                 auto ret = esp_opus_dec_decode(opus_decoder_, &raw, &out_frame, &dec_info);
                 decoder_lock.unlock();
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+                caccagotchi_dev::AudioDecoded(esp_timer_get_time() - dev_decode_t0);
+#endif
                 if (ret == ESP_AUDIO_ERR_OK) {
                     task.pcm.resize(out_frame.decoded_size / sizeof(int16_t));
                     if (decoder_sample_rate_ != codec_->output_sample_rate() &&
@@ -609,6 +659,10 @@ void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t
 bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait) {
     std::unique_lock<std::mutex> lock(audio_queue_mutex_);
     const uint32_t generation = playback_generation_;
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+    caccagotchi_dev::AudioPacketIn(audio_decode_queue_.size() < MAX_DECODE_PACKETS_IN_QUEUE || wait,
+                                   audio_decode_queue_.size(), packet->timestamp);
+#endif
     if (audio_decode_queue_.size() >= MAX_DECODE_PACKETS_IN_QUEUE) {
         if (wait) {
             audio_queue_cv_.wait(lock, [this, generation]() {
@@ -622,6 +676,16 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
     if (service_stopped_.load() || generation != playback_generation_) {
         return false;
     }
+#if CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MS > 0 && defined(CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MAX_WAIT_MS)
+    if (!wait && !prebuffering_ && audio_decode_queue_.empty() && audio_playback_queue_.empty() &&
+        !decode_in_flight_ && !output_in_flight_ &&
+        esp_timer_get_time() - last_played_us_ > 1000000) {
+        // First packet of an answer (nothing played for 1 s): pre-buffer.
+        prebuffering_ = true;
+        prebuffer_deadline_us_ =
+            esp_timer_get_time() + CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MAX_WAIT_MS * 1000LL;
+    }
+#endif
     playback_drained_notified_ = false;
     audio_decode_queue_.push_back(std::move(packet));
     audio_queue_cv_.notify_all();
@@ -804,6 +868,7 @@ void AudioService::ResetDecoder() {
     {
         std::lock_guard<std::mutex> lock(audio_queue_mutex_);
         ++playback_generation_;
+        prebuffering_ = false;  // CaccaGotchi: pre-buffer
         std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
         if (opus_decoder_ != nullptr) {
             esp_opus_dec_reset(opus_decoder_);

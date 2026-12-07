@@ -13,6 +13,7 @@ A humorous "poop health" virtual pet for the **Waveshare ESP32-S3-ePaper-1.54** 
 
 XiaoZhi is MIT licensed; see `firmware/LICENSE`. To pull upstream changes later, diff against the commit above.
 - `wakeword/` — Colab notebook that trains the Italian "Ciao CaccaGotchi" wake word (microWakeWord); see `wakeword/README.md`.
+- `tools/dev/` — developing on the real board from a Mac: safe flashing (keeps Wi-Fi and the pet), JTAG debugging, screen capture, refresh/CPU/voice-cut traces; see `tools/dev/README.md`.
 - `emulator/` — QEMU-based checks of the display and over-the-air updates, run in GitHub Actions (see `emulator/README.md`).
 
 ## CaccaGotchi changes to the XiaoZhi base
@@ -33,6 +34,8 @@ Kept small and marked with `CaccaGotchi` comments, so upstream updates stay easy
 
 - **Wake word engine** — `main/audio/engines/afe_audio_engine.*` gains a third detector next to WakeNet and MultiNet. The AFE keeps doing echo cancellation and voice detection. The WakeNet "Hi Jason" model is still packed and used as a fallback if our model fails to load. The WakeNet library can't be removed anyway, because the AFE references it.
 - **Fonts** — the e-paper boards use XiaoZhi's small 1-bit built-in fonts (`font_noto_sans_basic_14_1`, as V1 already did) instead of the 4-bit 20 px ones. The pet draws with its own fonts (`/pet`), so these were unused. This saves about 100 KB.
+- **Speech playback** — `main/audio/audio_service.*`: the queue of speech received ahead of playback holds 2.7 s instead of 1.2 s (`CONFIG_CACCAGOTCHI_AUDIO_QUEUE_MS`), because the server often sends ~2.4 s in a burst and the excess was dropped (60 ms of speech per packet). At the start of each answer from the server, playback waits until 480 ms are queued, but never more than 200 ms (`CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MS`, `_MAX_WAIT_MS`), so later late packets cut the voice less: on recorded traffic it added 126 ms on average before the first word and removed roughly 10–70% of the silent gaps (`tools/dev/jitter_sim.py`). Local sounds are not delayed.
+- **E-paper busy wait** — `custom_lcd_display.cc`: the wait for the panel's BUSY pin slept `pdMS_TO_TICKS(5)` = 0 ticks at the 100 Hz tick, so it spun for each whole refresh (~0.57 s). It now sleeps at least one tick: the display task went from 13–45% CPU to 0–2%.
 
 ### Dropped (on the CaccaGotchi boards only)
 

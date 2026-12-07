@@ -40,7 +40,9 @@
 #define OPUS_FRAME_DURATION_MS 60
 #define MAX_ENCODE_TASKS_IN_QUEUE 2
 #define MAX_PLAYBACK_TASKS_IN_QUEUE 2
-#define MAX_DECODE_PACKETS_IN_QUEUE (1200 / OPUS_FRAME_DURATION_MS)
+// CaccaGotchi: the server often sends a burst of up to ~2.4 s of speech ahead;
+// with 1.2 s here those packets were dropped (60 ms of speech each).
+#define MAX_DECODE_PACKETS_IN_QUEUE (CONFIG_CACCAGOTCHI_AUDIO_QUEUE_MS / OPUS_FRAME_DURATION_MS)
 #define MAX_SEND_PACKETS_IN_QUEUE (2400 / OPUS_FRAME_DURATION_MS)
 #define AUDIO_TESTING_MAX_DURATION_MS 10000
 #define MAX_TIMESTAMPS_IN_QUEUE 3
@@ -192,6 +194,11 @@ private:
     FixedQueue<AudioTask, MAX_ENCODE_TASKS_IN_QUEUE> audio_encode_queue_;
     FixedQueue<AudioTask, MAX_PLAYBACK_TASKS_IN_QUEUE> audio_playback_queue_;
     bool decode_in_flight_ = false;
+    // CaccaGotchi: start-of-answer pre-buffer (see PrebufferReadyLocked)
+    bool prebuffering_ = false;
+    int64_t prebuffer_deadline_us_ = 0;
+    std::atomic<int64_t> last_played_us_{0};
+    bool PrebufferReadyLocked();
     bool output_in_flight_ = false;
     bool playback_drained_notified_ = true;
     uint32_t playback_generation_ = 0;
