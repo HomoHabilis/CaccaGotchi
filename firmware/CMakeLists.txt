@@ -18,7 +18,10 @@ project(xiaozhi)
 
 # CaccaGotchi: esp-tflite-micro builds with -O3; optimize it for size instead
 # (the heavy math is in esp-nn, which keeps its own flags).
+# Appending -Os is not enough (its -O3 lands after ours), so rewrite it.
 if(TARGET __idf_espressif__esp-tflite-micro)
-    target_compile_options(__idf_espressif__esp-tflite-micro PRIVATE -Os)
+    get_target_property(caccagotchi_tflm_opts __idf_espressif__esp-tflite-micro COMPILE_OPTIONS)
+    list(TRANSFORM caccagotchi_tflm_opts REPLACE "-O3" "-Os")
+    set_target_properties(__idf_espressif__esp-tflite-micro PROPERTIES COMPILE_OPTIONS "${caccagotchi_tflm_opts}")
     message(STATUS "CaccaGotchi: esp-tflite-micro built with -Os")
 endif()

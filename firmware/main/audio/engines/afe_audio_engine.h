@@ -13,6 +13,7 @@
 #include <esp_afe_sr_models.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/event_groups.h>
+#include <freertos/stream_buffer.h>
 #include <freertos/task.h>
 
 #include "audio_engine.h"
@@ -59,12 +60,7 @@ private:
     static constexpr EventBits_t kWakeWordEnabled = 1 << 0;
     static constexpr EventBits_t kVoiceProcessingEnabled = 1 << 1;
     static constexpr EventBits_t kAfeActive = 1 << 2;
-#if CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD
-    // CaccaGotchi: the microWakeWord model runs in the AFE processing task.
-    static constexpr size_t kProcessingTaskStackSize = 8192;
-#else
     static constexpr size_t kProcessingTaskStackSize = 4096;
-#endif
 
     AudioCodec* codec_ = nullptr;
     srmodel_list_t* models_ = nullptr;
@@ -94,6 +90,11 @@ private:
     // Set when detection is (re)enabled; ProcessingTask, which feeds the
     // model, then resets it before the next audio.
     std::atomic<bool> micro_reset_pending_{false};
+    // The model runs in its own low-priority task, fed through this buffer,
+    // so it never delays the AFE or the speaker's audio decoding.
+    StreamBufferHandle_t micro_audio_ = nullptr;
+    TaskHandle_t micro_task_ = nullptr;
+    uint32_t micro_dropped_ = 0;
     std::vector<std::string> wake_words_;
     std::string last_detected_wake_word_;
     std::vector<int16_t> input_buffer_;
@@ -121,6 +122,7 @@ private:
     void HandleWakeWordResult(const afe_fetch_result_t* result);
     void HandleVoiceResult(const afe_fetch_result_t* result);
     bool InitializeMicroWakeWord();
+    void MicroWakeWordTask();
     void WakeWordDetected(const std::string& wake_word);
 };
 

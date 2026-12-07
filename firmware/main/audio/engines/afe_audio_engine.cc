@@ -479,15 +479,16 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     }
 
     if (wake_detector_ == WakeDetector::kMicroWakeWord) {
-        const size_t samples = result->data_size / sizeof(int16_t);
-        if (micro_reset_pending_.exchange(false)) {
-            micro_wake_word_->Reset();
-        }
 #if CONFIG_SEND_WAKE_WORD_DATA
-        wake_word_audio_cache_.Store(result->data, samples);
+        wake_word_audio_cache_.Store(result->data, result->data_size / sizeof(int16_t));
 #endif
-        if (micro_wake_word_->Feed(result->data, samples)) {
-            WakeWordDetected(micro_wake_word_->wake_word());
+        // Hand the audio to MicroWakeWordTask. Whole chunks only: if the
+        // model ever falls behind, drop audio rather than wait for it.
+        if (xStreamBufferSpacesAvailable(micro_audio_) >= result->data_size) {
+            xStreamBufferSend(micro_audio_, result->data, result->data_size, 0);
+        } else if (++micro_dropped_ % 50 == 1) {
+            ESP_LOGW(TAG, "Wake word model behind, dropped %u audio chunks",
+                     static_cast<unsigned>(micro_dropped_));
         }
         return;
     }
@@ -519,6 +520,27 @@ void AfeAudioEngine::WakeWordDetected(const std::string& wake_word) {
     }
 }
 
+void AfeAudioEngine::MicroWakeWordTask() {
+#if CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD
+    int16_t samples[512];
+    while (true) {
+        const size_t bytes =
+            xStreamBufferReceive(micro_audio_, samples, sizeof(samples), portMAX_DELAY);
+        if (micro_reset_pending_.exchange(false)) {
+            micro_wake_word_->Reset();
+        }
+        // Audio still queued from before detection was turned off is dropped.
+        if ((xEventGroupGetBits(event_group_) & kWakeWordEnabled) == 0) {
+            continue;
+        }
+        if (micro_wake_word_->Feed(samples, bytes / sizeof(int16_t)) &&
+            (xEventGroupGetBits(event_group_) & kWakeWordEnabled)) {
+            WakeWordDetected(micro_wake_word_->wake_word());
+        }
+    }
+#endif
+}
+
 bool AfeAudioEngine::InitializeMicroWakeWord() {
 #if CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD
     void* data = nullptr;
@@ -541,6 +563,26 @@ bool AfeAudioEngine::InitializeMicroWakeWord() {
     micro_wake_word_ = std::make_unique<MicroWakeWord>();
     if (!micro_wake_word_->Initialize(model)) {
         ESP_LOGE(TAG, "microWakeWord failed to load, falling back to ESP-SR models");
+        micro_wake_word_.reset();
+        return false;
+    }
+    // 1 s of audio between the AFE and the model's task (PSRAM).
+    micro_audio_ = xStreamBufferCreateWithCaps(16000 * sizeof(int16_t), 512 * sizeof(int16_t),
+                                               MALLOC_CAP_SPIRAM);
+    // Priority 1: below the Opus codec task (2), so the model only uses
+    // spare CPU time and never causes gaps in what the speaker plays.
+    if (micro_audio_ == nullptr ||
+        xTaskCreateWithCaps(
+            [](void* arg) {
+                static_cast<AfeAudioEngine*>(arg)->MicroWakeWordTask();
+                vTaskDelete(nullptr);
+            },
+            "wake_word", 8192, this, 1, &micro_task_, MALLOC_CAP_SPIRAM) != pdPASS) {
+        ESP_LOGE(TAG, "Failed to start the microWakeWord task");
+        if (micro_audio_ != nullptr) {
+            vStreamBufferDeleteWithCaps(micro_audio_);
+            micro_audio_ = nullptr;
+        }
         micro_wake_word_.reset();
         return false;
     }
