@@ -103,7 +103,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The gift board is V2. V1 (4 MB, no OTA) is still built for releases.
+        # The gift board is V2, the only variant built (releases too).
         variant: [v2]
     steps:
       - uses: actions/checkout@v4

@@ -4,7 +4,7 @@
   python3 tools/make_site.py --version 0.1.0 --dist dist --base-url https://homohabilis.github.io/CaccaGotchi --out site
 
 Expects in --dist: caccagotchi-<variant>-merged.bin, caccagotchi-<variant>-app.bin and
-caccagotchi-<variant>-assets.bin for variant in v1, v2. Writes:
+caccagotchi-<variant>-assets.bin for variant v2 (V1 is no longer released). Writes:
   site/index.html                 flasher page (esptool-js; WebUSB on Android, Web Serial on computers)
   site/usb-test.html              read-only USB test page
   site/flashread.js               chunked, verified flash backup
@@ -20,8 +20,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # build.name of each variant = BOARD_NAME the firmware looks up in the manifest
-BOARD_NAMES = {"v1": "esp32-s3-epaper-1.54-v1", "v2": "esp32-s3-epaper-1.54-v2"}
-OTA_VARIANTS = {"v2"}  # V1's 4 MB partition table has no OTA slots
+BOARD_NAMES = {"v2": "esp32-s3-epaper-1.54-v2"}
+OTA_VARIANTS = {"v2"}
 
 
 def main():
