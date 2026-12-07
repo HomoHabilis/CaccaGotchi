@@ -17,11 +17,33 @@ XiaoZhi is MIT licensed; see `firmware/LICENSE`. To pull upstream changes later,
 
 ## CaccaGotchi changes to the XiaoZhi base
 
-Kept small and marked with `CaccaGotchi` comments so upstream updates stay easy to merge:
+Kept small and marked with `CaccaGotchi` comments, so upstream updates stay easy to merge. Paths are under `firmware/`.
 
-- `firmware/main/boards/caccagotchi/qemu-epaper-1.54/` — emulator-only board
-- `firmware/main/boards/waveshare/esp32-s3-epaper-1.54/custom_lcd_display.*` — SPI writes go to the emulated panel when `CONFIG_CACCAGOTCHI_QEMU=y` (no change for real hardware)
-- `firmware/main/boards/common/ethernet_board.cc` — QEMU Ethernet support
-- `firmware/CMakeLists.txt`, `firmware/main/{CMakeLists.txt,Kconfig.projbuild,idf_component.yml,main.cc}` — board wiring, version override and the crash-test option for the rollback test
-- `firmware/main/application.{h,cc}` — `TextInvoke()`: start a conversation with a text message instead of wake word audio (the pet reacts out loud to menu actions)
-- `firmware/main/audio/engines/afe_audio_engine.*`, `firmware/main/audio/wake_words/micro_wake_word.*` — our own Italian wake word "Ciao CaccaGotchi": a [microWakeWord](https://github.com/kahrendt/microWakeWord) model (`audio/wake_words/micro/`, trained with `wakeword/`, packed into the assets partition) runs on the AFE's output instead of WakeNet (`CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD`; cutoff and window in menuconfig). The build still packs the WakeNet "Hi Jason" model as a fallback if ours fails to load.
+### Added
+
+- **The pet** — `main/boards/waveshare/esp32-s3-epaper-1.54/pet_display.*` replaces XiaoZhi's chat screen with the pet from `/pet` (`CONFIG_CACCAGOTCHI_PET`). Its actions are MCP tools (`self.pet.*`) the AI can call, and its state is saved in NVS. `system_strings_it.h` shows XiaoZhi's system messages in Italian. Board file: BOOT/PWR mapping, hold BOOT to talk (`CONFIG_CACCAGOTCHI_BOOT_HOLD_TALKS`), power policy (lower CPU clock when idle, interrupt-driven buttons, status LED off), and the wake word on/off/night setting.
+- **Our own wake word "Ciao CaccaGotchi"** — `main/audio/wake_words/micro_wake_word.*` runs a [microWakeWord](https://github.com/kahrendt/microWakeWord) model on the AFE's processed audio in place of WakeNet (`CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD`; cutoff and window in menuconfig). The model runs in its own priority-1 task, below the Opus codec, so it only uses spare CPU and can't cause gaps in the speaker's audio; if it falls behind, it drops audio and logs it. Unlike WakeNet it is off while the device speaks or plays a notification, because the pet says its own name and would wake itself (hold BOOT to interrupt instead).
+  - The model is trained with `wakeword/` and lives in `main/audio/wake_words/micro/`. It is packed into the assets partition, not the app.
+  - It needs TensorFlow Lite Micro and the microWakeWord audio frontend (`espressif/esp-tflite-micro`, `esphome/esp-micro-speech-features` in `main/idf_component.yml`). Only the model's 13 operators are linked, and TFLite Micro is built with `-Os` (`firmware/CMakeLists.txt`).
+- **Own updates** — `main/ota.*`: firmware and assets updates come from our manifest on GitHub Pages (`CONFIG_CACCAGOTCHI_OWN_UPDATES`); xiaozhi.me is used only for the AI connection. A leading "v" in versions is accepted.
+- **Spoken reactions** — `main/application.{h,cc}`: `TextInvoke()` starts a conversation with a text message instead of wake word audio, so the pet reacts out loud to menu actions.
+- **Emulator** — `main/boards/caccagotchi/qemu-epaper-1.54/` is an emulator-only board. `custom_lcd_display.*` sends SPI writes to the emulated panel when `CONFIG_CACCAGOTCHI_QEMU=y`, with no change on real hardware. `main/boards/common/ethernet_board.cc` adds QEMU Ethernet, and `main/main.cc` has the version override and the crash test for the rollback check.
+
+### Changed
+
+- **Wake word engine** — `main/audio/engines/afe_audio_engine.*` gains a third detector next to WakeNet and MultiNet. The AFE keeps doing echo cancellation and voice detection. The WakeNet "Hi Jason" model is still packed and used as a fallback if our model fails to load. The WakeNet library can't be removed anyway, because the AFE references it.
+- **Fonts** — the e-paper boards use XiaoZhi's small 1-bit built-in fonts (`font_noto_sans_basic_14_1`, as V1 already did) instead of the 4-bit 20 px ones. The pet draws with its own fonts (`/pet`), so these were unused. This saves about 100 KB.
+
+### Dropped (on the CaccaGotchi boards only)
+
+`main` is linked whole, so every source file in it pulls its libraries into the app. These sources are left out in `main/CMakeLists.txt` (under `CONFIG_CACCAGOTCHI_PET`) or switched off in the board's `config.json`:
+
+| What | Why it's safe | Saves |
+|---|---|---|
+| MultiNet custom-command detector (`custom_wake_word.cc` → `custom_wake_word_off.cc` stub) | no MultiNet model is packed | ~40 KB |
+| 4G/NB modem boards (`ml307_board.cc`, `nt26_board.cc`, `dual_network_board.cc`), USB networking (`rndis_board.cc`) | the board has Wi-Fi only (the `esp-ml307` library stays: it also holds the Wi-Fi HTTP/WebSocket/MQTT layer) | small |
+| Camera (`esp32_camera.cc`, `esp_video.cc`) | no camera connector | small |
+| OLED display (`oled_display.cc`) and its fonts | e-paper screen | part of the font saving |
+| JPEG decoder (`jpeg_to_image.c`) and, with `CONFIG_LV_USE_SNAPSHOT=n`, the screen-snapshot tool with its JPEG encoder and image-effects library | `self.screen.snapshot` (upload a screenshot from the xiaozhi.me console) is gone; nothing else used them | ~80 KB |
+
+The app's size per library is printed by the firmware CI job (`idf.py size-components`).

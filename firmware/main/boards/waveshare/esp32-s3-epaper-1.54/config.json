@@ -10,6 +10,7 @@
                 "CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y",
                 "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/8m.csv\"",
                 "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y",
+                "CONFIG_LV_USE_SNAPSHOT=n",
                 "CONFIG_PM_ENABLE=y",
                 "CONFIG_FREERTOS_USE_TICKLESS_IDLE=y"
             ]
@@ -22,6 +23,7 @@
                 "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y",
                 "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/4m.csv\"",
                 "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y",
+                "CONFIG_LV_USE_SNAPSHOT=n",
                 "CONFIG_PM_ENABLE=y",
                 "CONFIG_FREERTOS_USE_TICKLESS_IDLE=y"
             ]

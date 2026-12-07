@@ -507,13 +507,15 @@ elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v1)
     set(BOARD_DIR "waveshare/esp32-s3-epaper-1.54")
 elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v2)
     set(BOARD_DIR "waveshare/esp32-s3-epaper-1.54")
-    set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
-    set(BUILTIN_ICON_FONT font_material_symbols_20_4)
+    # CaccaGotchi: the pet draws its own 1-bit fonts; XiaoZhi's are only linked
+    # in, so use the small 1-bit ones (as V1 does) to save app space.
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
+    set(BUILTIN_ICON_FONT font_material_symbols_14_1)
 elseif(CONFIG_BOARD_TYPE_CACCAGOTCHI_QEMU_EPAPER_1_54)
     # Emulator board: reuses the real Waveshare e-paper driver (see its README)
     set(BOARD_DIR "caccagotchi/qemu-epaper-1.54")
-    set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
-    set(BUILTIN_ICON_FONT font_material_symbols_20_4)
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
+    set(BUILTIN_ICON_FONT font_material_symbols_14_1)
     list(APPEND SOURCES "boards/waveshare/esp32-s3-epaper-1.54/custom_lcd_display.cc"
                         "boards/common/ethernet_board.cc")
     list(APPEND INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/boards/caccagotchi/qemu-epaper-1.54
@@ -1033,7 +1035,12 @@ endif()
 # Select one audio engine for each chip family
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
     list(APPEND SOURCES "audio/engines/afe_audio_engine.cc")
-    list(APPEND SOURCES "audio/wake_words/custom_wake_word.cc")
+    if(CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD)
+        # CaccaGotchi: no MultiNet model is packed, so leave its library out
+        list(APPEND SOURCES "audio/wake_words/custom_wake_word_off.cc")
+    else()
+        list(APPEND SOURCES "audio/wake_words/custom_wake_word.cc")
+    endif()
     list(APPEND SOURCES "audio/wake_words/wake_word_audio_cache.cc")
     # CaccaGotchi: our own "Ciao CaccaGotchi" wake word (microWakeWord)
     if(CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD)
@@ -1200,6 +1207,23 @@ endif()
 # Include Esp32Camera if target is ESP32S3
 if(CONFIG_IDF_TARGET_ESP32S3)
     list(APPEND SOURCES "boards/common/esp32_camera.cc")
+endif()
+
+# CaccaGotchi: our boards have no 4G/NB modem, camera, USB networking or
+# colour screen. main is linked whole (WHOLE_ARCHIVE), so leave that code out
+# or it pulls the modem, camera, video and JPEG libraries into the app.
+if(CONFIG_CACCAGOTCHI_PET)
+    list(REMOVE_ITEM SOURCES "boards/common/ml307_board.cc"
+                             "boards/common/nt26_board.cc"
+                             "boards/common/dual_network_board.cc"
+                             "boards/common/rndis_board.cc"
+                             "boards/common/esp_video.cc"
+                             "boards/common/esp32_camera.cc"
+                             "display/lvgl_display/jpg/jpeg_to_image.c"
+                             "display/oled_display.cc")
+    if(NOT CONFIG_LV_USE_SNAPSHOT)
+        list(REMOVE_ITEM SOURCES "display/lvgl_display/jpg/image_to_jpeg.cpp")
+    endif()
 endif()
 
 set(MAIN_PRIV_REQUIRES_EXTRA "")
