@@ -14,3 +14,9 @@ CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE=n
 # Watchdogs as in release
 CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_ESP_INT_WDT=y
+
+# A crash while USB is down (light sleep) can't be seen live: reboot instead
+# of halting for GDB, so the board never stays stuck; the reset reason is in
+# the next boot log.
+CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=n
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y

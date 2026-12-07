@@ -23,6 +23,7 @@ Then in every new terminal: `. tools/dev/env.sh` (loads ESP-IDF, sets `ESPPORT`)
 | --- | --- |
 | `tools/dev/build.sh` | release build, same as CI (V2, en-US + pet in Italian) |
 | `tools/dev/build.sh --dev` | + [`sdkconfig.dev`](sdkconfig.dev): refresh timings, screen dump, CPU stats, no light sleep, crash halts for GDB |
+| `tools/dev/build.sh --dev --power` | + [`sdkconfig.power`](sdkconfig.power): release power settings plus a `POWER` trace every 10 s (see Battery below) |
 | `tools/dev/build.sh --dev --fast` | rebuild after a code change, keep the configuration |
 | `tools/dev/flash_app.py` | **flash safely**: app + assets only, into the slot the board boots now. Never writes NVS (Wi-Fi, pet) or otadata. Backs up the whole flash first (once a day) to `~/caccagotchi-backups/` |
 | `tools/dev/flash_app.py --no-assets` | app only |
@@ -121,6 +122,28 @@ tools/dev/epd_capture.py --say "Raccontami una storia" --say-after 25 --say-ever
   (voice packets that never arrived, per answer) collect them.
 - To compare the local Wi-Fi hop with the Internet path during a run, ping the
   board's IP and the server from the Mac at the same time.
+
+## Battery: estimating consumption without a battery
+
+```bash
+tools/dev/build.sh --dev --power && tools/dev/flash_app.py --no-assets
+tools/dev/epd_capture.py --save-log out/capture/power.log --at "150:wake off 120" --at "330:power"
+tools/dev/power_model.py out/capture/power.log
+```
+
+- The `--power` profile keeps the release power settings (light sleep,
+  slower CPU when idle) and every 10 s logs a `POWER` line: time spent in
+  light sleep / slow CPU / fast CPU (from the power-management profiler),
+  wake-ups, microphone, speaker, amplifier, Wi-Fi power save and e-paper
+  refreshes. A crash reboots instead of halting.
+- `power_model.py` turns those lines into an estimated current per state
+  (wake word on/off). The per-part currents at its top are datasheet
+  estimates: adjust them once you can measure the real board.
+- With the wake word off the chip light-sleeps and USB drops. `wake off N`
+  (dev console) turns it off for N seconds only, so the board comes back on
+  its own; `epd_capture.py` reopens the port when the log has been silent for
+  15 s. The last 48 `POWER` lines stay in RAM: `power` prints them, covering
+  the time USB was down. `pmlocks` shows which power locks keep the CPU fast.
 
 eFuses: `env.sh` blocks `espefuse` and `idf.py efuse-*/secure-*/erase-flash`,
 and `build.sh` refuses any configuration that enables secure boot or flash

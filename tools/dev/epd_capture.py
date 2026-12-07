@@ -183,6 +183,8 @@ def serve(out, port):
     print(f"[capture] live screen: http://localhost:{port}")
 
 
+SILENCE_REOPEN_S = 15  # no log for this long: the USB link went stale
+
 _input_started = False
 
 
@@ -285,10 +287,20 @@ def main():
             print(f"[capture] connected to {a.port}")
             start_input(ser, a)
             buf = b""
+            last_data = time.monotonic()
             while True:
                 chunk = ser.read(4096)
                 if not chunk:
+                    # After light sleep (wake word off) the USB link can come
+                    # back without the port ever erroring: reads just stay
+                    # empty. The board logs at least every 10 s, so reopen.
+                    if time.monotonic() - last_data > SILENCE_REOPEN_S:
+                        print(f"[capture] silent for {SILENCE_REOPEN_S} s, reopening the port")
+                        ser.close()
+                        time.sleep(1)
+                        break
                     continue
+                last_data = time.monotonic()
                 buf += chunk
                 *lines, buf = buf.split(b"\n")
                 for l in lines:
