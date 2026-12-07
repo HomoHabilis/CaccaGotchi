@@ -1033,7 +1033,12 @@ endif()
 # Select one audio engine for each chip family
 if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_ESP32S31)
     list(APPEND SOURCES "audio/engines/afe_audio_engine.cc")
-    list(APPEND SOURCES "audio/wake_words/custom_wake_word.cc")
+    if(CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD)
+        # CaccaGotchi: no MultiNet model is packed, so leave its library out
+        list(APPEND SOURCES "audio/wake_words/custom_wake_word_off.cc")
+    else()
+        list(APPEND SOURCES "audio/wake_words/custom_wake_word.cc")
+    endif()
     list(APPEND SOURCES "audio/wake_words/wake_word_audio_cache.cc")
     # CaccaGotchi: our own "Ciao CaccaGotchi" wake word (microWakeWord)
     if(CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD)
