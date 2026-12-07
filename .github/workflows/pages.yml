@@ -10,7 +10,8 @@ name: Pages
 on:
   push:
     branches: ["**"]
-    paths-ignore: ["firmware/**", "emulator/**"]
+    # The simulator also builds the firmware's wake word detector.
+    paths: ["pet/**", "sim/**", "firmware/main/audio/wake_words/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -23,6 +24,9 @@ concurrency:
 env:
   LVGL_TAG: v9.5.0
   EMSDK_VERSION: 7.0.3
+  # Same versions the firmware gets from the ESP-IDF component registry
+  TFLM_TAG: v1.4.4
+  MSF_TAG: v1.2.3
 
 jobs:
   simulator:
@@ -38,11 +42,21 @@ jobs:
       - name: Get LVGL ${{ env.LVGL_TAG }}
         run: git clone -q --depth 1 --branch "$LVGL_TAG" https://github.com/lvgl/lvgl.git "$RUNNER_TEMP/lvgl"
 
+      - name: Get TensorFlow Lite Micro and the microWakeWord audio frontend
+        run: |
+          git clone -q --depth 1 --branch "$TFLM_TAG" https://github.com/espressif/esp-tflite-micro.git "$RUNNER_TEMP/tflm"
+          git clone -q --depth 1 --branch "$MSF_TAG" https://github.com/esphome-libs/esp-micro-speech-features.git "$RUNNER_TEMP/msf"
+          echo "WAKE_ARGS=-DTFLM_DIR=$RUNNER_TEMP/tflm -DMSF_DIR=$RUNNER_TEMP/msf" >> "$GITHUB_ENV"
+
       - name: Native smoke test (headless UI run)
         run: |
-          cmake -S sim -B build-native -DLVGL_DIR="$RUNNER_TEMP/lvgl" -DCMAKE_BUILD_TYPE=Release
+          cmake -S sim -B build-native -DLVGL_DIR="$RUNNER_TEMP/lvgl" $WAKE_ARGS -DCMAKE_BUILD_TYPE=Release
           cmake --build build-native -j
           ./build-native/caccagotchi screen.pbm "hhhpbbpbbbbbbpp"
+          # Wake word detector: loads the model and stays quiet on 5 s of noise
+          head -c 160000 /dev/urandom | od -An -v -tu1 -w1 | awk '{printf "%c%c", ($1 % 8), 0}' > noise.raw
+          ./build-native/mww_sim firmware/main/audio/wake_words/micro/ciao_caccagotchi.tflite noise.raw | tee mww.txt
+          grep -q "^0 detection" mww.txt
 
       - name: Install Emscripten ${{ env.EMSDK_VERSION }}
         run: |
@@ -53,10 +67,10 @@ jobs:
       - name: Build WebAssembly
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          emcmake cmake -S sim -B build-web -DLVGL_DIR="$RUNNER_TEMP/lvgl" -DCMAKE_BUILD_TYPE=Release
+          emcmake cmake -S sim -B build-web -DLVGL_DIR="$RUNNER_TEMP/lvgl" $WAKE_ARGS -DCMAKE_BUILD_TYPE=Release
           cmake --build build-web -j
           mkdir -p out/sim
-          cp sim/web/*.html sim/web/*.css sim/web/*.js sim/web/*.wasm sim/web/*.webmanifest sim/web/*.png out/sim/
+          cp sim/web/*.html sim/web/*.css sim/web/*.js sim/web/*.wasm sim/web/*.webmanifest sim/web/*.png sim/web/*.tflite out/sim/
           build="${GITHUB_SHA::7}"
           sed -i "s/caccagotchi-sim-dev/caccagotchi-sim-$build/" out/sim/sw.js
           sed -i "s|<span id=\"build\">dev</span>|<span id=\"build\">build $build</span>|" out/sim/index.html
