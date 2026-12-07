@@ -130,7 +130,9 @@ jobs:
           # Paths as seen inside the container (github.workspace is the host path)
           echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-          ccache -z || true
+          # GITHUB_ENV only applies to later steps: zero the restored cache's
+          # counters here, so "Cache statistics" shows this run only.
+          CCACHE_DIR="$GITHUB_WORKSPACE/.ccache" ccache -z || true
       - name: Build esp32-s3-epaper-1.54-${{ matrix.variant }}
         working-directory: firmware
         shell: bash
@@ -189,7 +191,9 @@ jobs:
           # Paths as seen inside the container (github.workspace is the host path)
           echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-          ccache -z || true
+          # GITHUB_ENV only applies to later steps: zero the restored cache's
+          # counters here, so "Cache statistics" shows this run only.
+          CCACHE_DIR="$GITHUB_WORKSPACE/.ccache" ccache -z || true
       - name: Build emulator firmware
         working-directory: firmware
         shell: bash
