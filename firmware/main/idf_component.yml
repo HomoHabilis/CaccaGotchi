@@ -41,6 +41,15 @@ dependencies:
   espressif/led_strip: ~3.0.3
   espressif/esp_codec_dev: ~1.6.2
   espressif/esp-sr: ==2.4.7
+  # CaccaGotchi: microWakeWord ("Ciao CaccaGotchi"), same versions as ESPHome
+  espressif/esp-tflite-micro:
+    version: ~1.4.1
+    rules:
+    - if: target in [esp32s3]
+  esphome/esp-micro-speech-features:
+    version: ^1.2.3
+    rules:
+    - if: target in [esp32s3]
   espressif/button: ~4.2.1
   espressif/knob: ^1.1.0
   esphome/esp-hub75:

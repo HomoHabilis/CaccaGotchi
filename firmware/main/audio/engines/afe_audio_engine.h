@@ -19,6 +19,7 @@
 #include "wake_words/wake_word_audio_cache.h"
 
 class CustomWakeWord;
+class MicroWakeWord;
 
 class AfeAudioEngine : public AudioEngine {
 public:
@@ -52,12 +53,18 @@ private:
         kNone,
         kWakeNet,
         kMultiNet,
+        kMicroWakeWord,  // CaccaGotchi: our own model (micro_wake_word.h)
     };
 
     static constexpr EventBits_t kWakeWordEnabled = 1 << 0;
     static constexpr EventBits_t kVoiceProcessingEnabled = 1 << 1;
     static constexpr EventBits_t kAfeActive = 1 << 2;
+#if CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD
+    // CaccaGotchi: the microWakeWord model runs in the AFE processing task.
+    static constexpr size_t kProcessingTaskStackSize = 8192;
+#else
     static constexpr size_t kProcessingTaskStackSize = 4096;
+#endif
 
     AudioCodec* codec_ = nullptr;
     srmodel_list_t* models_ = nullptr;
@@ -83,6 +90,10 @@ private:
     WakeDetector wake_detector_ = WakeDetector::kNone;
 
     std::unique_ptr<CustomWakeWord> custom_wake_word_;
+    std::unique_ptr<MicroWakeWord> micro_wake_word_;
+    // Set when detection is (re)enabled; ProcessingTask, which feeds the
+    // model, then resets it before the next audio.
+    std::atomic<bool> micro_reset_pending_{false};
     std::vector<std::string> wake_words_;
     std::string last_detected_wake_word_;
     std::vector<int16_t> input_buffer_;
@@ -109,6 +120,8 @@ private:
     void OutputRawAudio(const std::vector<int16_t>& data);
     void HandleWakeWordResult(const afe_fetch_result_t* result);
     void HandleVoiceResult(const afe_fetch_result_t* result);
+    bool InitializeMicroWakeWord();
+    void WakeWordDetected(const std::string& wake_word);
 };
 
 #endif

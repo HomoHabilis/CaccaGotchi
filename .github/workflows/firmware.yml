@@ -130,6 +130,9 @@ jobs:
           python scripts/build.py --language "$LANGUAGE" --wake-word wn9_hijason_tts2 \
             --name esp32-s3-epaper-1.54-${{ matrix.variant }} waveshare/esp32-s3-epaper-1.54
           idf.py size | tee ../size-${{ matrix.variant }}.txt
+          # Biggest libraries in the app image (to watch the app slot's free space)
+          idf.py size-components > ../size-components-${{ matrix.variant }}.txt
+          head -45 ../size-components-${{ matrix.variant }}.txt
           mkdir -p ../dist
           cp build/merged-binary.bin ../dist/caccagotchi-${{ matrix.variant }}-merged.bin
           cp build/xiaozhi.bin ../dist/caccagotchi-${{ matrix.variant }}-app.bin
@@ -151,6 +154,7 @@ jobs:
           path: |
             dist/
             size-${{ matrix.variant }}.txt
+            size-components-${{ matrix.variant }}.txt
 
   emulator:
     name: Emulator (display${{ needs.changes.outputs.ota == 'true' && ' + OTA' || '' }})
