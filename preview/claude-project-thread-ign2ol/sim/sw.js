@@ -1,8 +1,9 @@
 // Offline support: network first (so updates show up right away), cache as
 // the fallback. The workflow replaces the build id on each deploy.
-const CACHE = "caccagotchi-sim-89cf7f7";
+const CACHE = "caccagotchi-sim-0bb714f";
 const FILES = ["./", "index.html", "style.css", "app.js", "caccagotchi.js", "caccagotchi.wasm",
-               "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+               "manifest.webmanifest", "icon-192.png", "icon-512.png",
+               "mww.js", "mww.wasm", "mic-worklet.js", "ciao_caccagotchi.tflite"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
