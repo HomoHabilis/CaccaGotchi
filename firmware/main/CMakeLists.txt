@@ -1207,6 +1207,22 @@ if(CONFIG_IDF_TARGET_ESP32S3)
     list(APPEND SOURCES "boards/common/esp32_camera.cc")
 endif()
 
+# CaccaGotchi: our boards have no 4G/NB modem, camera, USB networking or
+# colour screen. main is linked whole (WHOLE_ARCHIVE), so leave that code out
+# or it pulls the modem, camera, video and JPEG libraries into the app.
+if(CONFIG_CACCAGOTCHI_PET)
+    list(REMOVE_ITEM SOURCES "boards/common/ml307_board.cc"
+                             "boards/common/nt26_board.cc"
+                             "boards/common/dual_network_board.cc"
+                             "boards/common/rndis_board.cc"
+                             "boards/common/esp_video.cc"
+                             "boards/common/esp32_camera.cc"
+                             "display/lvgl_display/jpg/jpeg_to_image.c")
+    if(NOT CONFIG_LV_USE_SNAPSHOT)
+        list(REMOVE_ITEM SOURCES "display/lvgl_display/jpg/image_to_jpeg.cpp")
+    endif()
+endif()
+
 set(MAIN_PRIV_REQUIRES_EXTRA "")
 if(CONFIG_XIAOZHI_NETWORK_ETHERNET AND CONFIG_XIAOZHI_ETH_PHY_IP101)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA espressif__ip101)
