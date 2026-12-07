@@ -18,8 +18,7 @@ project(xiaozhi)
 
 # CaccaGotchi: esp-tflite-micro builds with -O3; optimize it for size instead
 # (the heavy math is in esp-nn, which keeps its own flags).
-idf_build_get_property(caccagotchi_components BUILD_COMPONENTS)
-if("espressif__esp-tflite-micro" IN_LIST caccagotchi_components)
-    idf_component_get_property(caccagotchi_tflm_lib espressif__esp-tflite-micro COMPONENT_LIB)
-    target_compile_options(${caccagotchi_tflm_lib} PRIVATE -Os)
+if(TARGET __idf_espressif__esp-tflite-micro)
+    target_compile_options(__idf_espressif__esp-tflite-micro PRIVATE -Os)
+    message(STATUS "CaccaGotchi: esp-tflite-micro built with -Os")
 endif()

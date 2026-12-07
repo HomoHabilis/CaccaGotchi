@@ -64,6 +64,8 @@ jobs:
           # Biggest libraries in the app image (to watch the app slot's free space)
           idf.py size-components > ../size-components-${{ matrix.variant }}.txt
           head -45 ../size-components-${{ matrix.variant }}.txt
+          # Why some libraries are linked at all (first object that needed them)
+          grep -A1 -E "lib(78__esp-ml307|esp_new_jpeg|esp_image_effects|wakenet|esp_stdio|espressif__esp-tflite-micro)\.a\(" build/xiaozhi.map | head -60 || true
           mkdir -p ../dist
           cp build/merged-binary.bin ../dist/caccagotchi-${{ matrix.variant }}-merged.bin
           cp build/xiaozhi.bin ../dist/caccagotchi-${{ matrix.variant }}-app.bin
