@@ -37,7 +37,12 @@ public:
     bool HasWakeWord() const override;
     bool IsWakeWordDetectionEnabled() const override;
     bool IsVoiceProcessingEnabled() const override;
-    bool IsAfeWakeWord() const override { return HasWakeWord(); }
+    // CaccaGotchi: false for our own model, so the application turns it off
+    // while the device talks: the pet says its own name ("Sono CaccaGotchi")
+    // and the echo cancellation doesn't remove enough of it.
+    bool IsAfeWakeWord() const override {
+        return HasWakeWord() && wake_detector_ != WakeDetector::kMicroWakeWord;
+    }
     std::vector<std::string> GetWakeWords() const override;
     size_t GetFeedSize() const override;
 
