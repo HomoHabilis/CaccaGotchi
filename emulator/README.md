@@ -16,15 +16,16 @@ real e-paper timing and ghosting. Those need the board.
 ## Run it
 
 GitHub Actions (`.github/workflows/firmware.yml`) runs on firmware, pet and
-emulator changes, and uploads screenshots and serial logs as the
-`emulator-results` artifact:
+emulator changes. One job builds the emulator images, then each check runs in
+its own job, side by side, and uploads screenshots and serial logs as the
+`emulator-results-boot` / `emulator-results-ota` artifacts:
 
 - every run: board build, then boot + display check in the emulator;
 - OTA update + rollback check (the long one): on pushes to main, on releases
   (the release waits for it before publishing), and on pull requests that
-  touch the update path (OTA/application code, partitions, sdkconfig, build
-  settings, the QEMU board or this folder). Add the `full-ci` label to a pull
-  request to force it.
+  touch the update path (`ota.*`, `assets.*`, partitions, sdkconfig,
+  `scripts/build.py`, the QEMU board or this folder). Add the `full-ci` label
+  to a pull request to force it.
 
 Locally (Linux, ESP-IDF `release/v6.1` installed and exported):
 
