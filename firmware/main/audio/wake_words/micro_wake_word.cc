@@ -19,25 +19,22 @@
 #define TAG "MicroWakeWord"
 
 struct MicroWakeWord::Tflm {
-    // The ops a microWakeWord streaming model may use (as in ESPHome).
-    tflite::MicroMutableOpResolver<20> resolver;
+    // Only the ops our model uses (ESPHome registers a few more for other
+    // models): each one links its kernel code into the app.
+    tflite::MicroMutableOpResolver<13> resolver;
     tflite::MicroAllocator* var_allocator = nullptr;
     tflite::MicroResourceVariables* resource_variables = nullptr;
     std::unique_ptr<tflite::MicroInterpreter> interpreter;
 
     bool Register() {
         return resolver.AddCallOnce() == kTfLiteOk && resolver.AddVarHandle() == kTfLiteOk &&
-               resolver.AddReshape() == kTfLiteOk && resolver.AddReadVariable() == kTfLiteOk &&
+               resolver.AddReadVariable() == kTfLiteOk &&
+               resolver.AddAssignVariable() == kTfLiteOk && resolver.AddReshape() == kTfLiteOk &&
                resolver.AddStridedSlice() == kTfLiteOk &&
-               resolver.AddConcatenation() == kTfLiteOk &&
-               resolver.AddAssignVariable() == kTfLiteOk && resolver.AddConv2D() == kTfLiteOk &&
-               resolver.AddMul() == kTfLiteOk && resolver.AddAdd() == kTfLiteOk &&
-               resolver.AddMean() == kTfLiteOk && resolver.AddFullyConnected() == kTfLiteOk &&
-               resolver.AddLogistic() == kTfLiteOk && resolver.AddQuantize() == kTfLiteOk &&
-               resolver.AddDepthwiseConv2D() == kTfLiteOk &&
-               resolver.AddAveragePool2D() == kTfLiteOk && resolver.AddMaxPool2D() == kTfLiteOk &&
-               resolver.AddPad() == kTfLiteOk && resolver.AddPack() == kTfLiteOk &&
-               resolver.AddSplitV() == kTfLiteOk;
+               resolver.AddConcatenation() == kTfLiteOk && resolver.AddSplitV() == kTfLiteOk &&
+               resolver.AddConv2D() == kTfLiteOk && resolver.AddDepthwiseConv2D() == kTfLiteOk &&
+               resolver.AddFullyConnected() == kTfLiteOk && resolver.AddLogistic() == kTfLiteOk &&
+               resolver.AddQuantize() == kTfLiteOk;
     }
 };
 
