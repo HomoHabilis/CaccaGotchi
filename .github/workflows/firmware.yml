@@ -2,16 +2,48 @@ name: Firmware and emulator
 
 # Builds the real board firmware (V2) and runs the QEMU emulator checks
 # for the display and the over-the-air (OTA) update path. Nothing is flashed.
+#
+# What runs when:
+#   - Only changes to code that ends up in the firmware (or to these tests)
+#     start this workflow at all. Simulator, web, wake word and docs changes don't.
+#   - Every run builds the board firmware and does the boot + display check.
+#     Emulator checks run in their own jobs, side by side, on plain runners.
+#   - The OTA update + rollback check (3 minutes, plus 2 extra builds) runs on a pull
+#     request only when it touches the update path (see "Decide which tests
+#     run"), or when the PR has the "full-ci" label.
+#   - Pushes to main, manual runs and releases (release.yml calls this file)
+#     always run everything.
 on:
   push:
     branches: [main]
-    paths-ignore: ["web/**", "tools/make_site.py", "**/*.md"]
+    paths:
+      - "firmware/**"
+      - "emulator/**"
+      - "pet/**"
+      - "!pet/test/**"
+      - "!**/*.md"
+      - ".github/workflows/firmware.yml"
   pull_request:
-    paths-ignore: ["web/**", "tools/make_site.py", "**/*.md"]
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - "firmware/**"
+      - "emulator/**"
+      - "pet/**"
+      - "!pet/test/**"
+      - "!**/*.md"
+      - ".github/workflows/firmware.yml"
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Run the OTA update + rollback check too"
+        type: boolean
+        default: true
+  workflow_call:
 
 concurrency:
-  group: firmware-${{ github.ref }}
+  # github.workflow is the caller's name when release.yml calls this file, so a
+  # release never cancels (or is cancelled by) the run for the push to main.
+  group: firmware-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -26,6 +58,52 @@ env:
   CCACHE_COMPILERCHECK: content
 
 jobs:
+  changes:
+    name: Decide which tests run
+    runs-on: ubuntu-latest
+    outputs:
+      ota: ${{ steps.decide.outputs.ota }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - id: decide
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          FULL_INPUT: ${{ inputs.full }}
+        run: |
+          # Files that drive downloading, installing or rolling back an update,
+          # the partition layout and flash settings, or the emulator test itself.
+          # (Application code, Kconfig and CMakeLists are left out on purpose:
+          # they change often for unrelated reasons, and main + releases still
+          # run the full suite.)
+          ota_paths='^(emulator/'
+          ota_paths+='|\.github/workflows/firmware\.yml'
+          ota_paths+='|firmware/main/(ota|assets)\.(cc|h)'
+          ota_paths+='|firmware/main/boards/caccagotchi/'
+          ota_paths+='|firmware/partitions/'
+          ota_paths+='|firmware/sdkconfig'
+          ota_paths+='|firmware/scripts/build\.py)'
+          if [ "$EVENT" = workflow_dispatch ] && [ "$FULL_INPUT" = false ]; then
+            ota=false; why="manual run without the OTA check"
+          elif [ "$EVENT" != pull_request ]; then
+            ota=true; why="$EVENT run: full suite"
+          elif [ "$FULL_LABEL" = true ]; then
+            ota=true; why='"full-ci" label'
+          elif hits=$(git diff --name-only "$BASE...$HEAD" | grep -E "$ota_paths"); then
+            ota=true; why="update path changed:"$'\n'"$hits"
+          else
+            ota=false; why="update path untouched: OTA + rollback check skipped (add the full-ci label to force it)"
+          fi
+          echo "ota=$ota" >> "$GITHUB_OUTPUT"
+          echo "OTA check: $ota ($why)"
+          { echo "### OTA + rollback emulator check: $ota"; echo; echo '```'; echo "$why"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   board:
     name: Build board ${{ matrix.variant }}
     runs-on: ubuntu-latest
@@ -33,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The gift board is V2. V1 (4 MB, no OTA) is still built for releases.
+        # The gift board is V2, the only variant built (releases too).
         variant: [v2]
     steps:
       - uses: actions/checkout@v4
@@ -68,7 +146,9 @@ jobs:
           cp build/merged-binary.bin ../dist/caccagotchi-${{ matrix.variant }}-merged.bin
           cp build/xiaozhi.bin ../dist/caccagotchi-${{ matrix.variant }}-app.bin
       - name: Save compiler and component cache
-        if: always()
+        # Only main saves: pull requests restore main's cache (they can read
+        # their base branch's caches), and skip the ~40 s upload.
+        if: always() && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -87,17 +167,13 @@ jobs:
             size-${{ matrix.variant }}.txt
             size-components-${{ matrix.variant }}.txt
 
-  emulator:
-    name: Emulator (display + OTA)
+  emulator-build:
+    name: Emulator images${{ needs.changes.outputs.ota == 'true' && ' (base, newer, crashing)' || ' (base only)' }}
+    needs: changes
     runs-on: ubuntu-latest
     container: espressif/idf:release-v6.1
     steps:
       - uses: actions/checkout@v4
-      - name: Install QEMU
-        shell: bash
-        run: |
-          apt-get update -q && apt-get install -y -q libslirp0 libsdl2-2.0-0 libpixman-1-0 libglib2.0-0
-          python3 $IDF_PATH/tools/idf_tools.py install qemu-xtensa
       - name: Restore compiler and component cache
         uses: actions/cache/restore@v4
         with:
@@ -114,9 +190,11 @@ jobs:
           echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
           ccache -z || true
-      - name: Build emulator firmware (base, newer, crashing)
+      - name: Build emulator firmware
         working-directory: firmware
         shell: bash
+        env:
+          RUN_OTA: ${{ needs.changes.outputs.ota }}
         run: |
           . $IDF_PATH/export.sh
           mkdir -p ../emu
@@ -127,6 +205,8 @@ jobs:
           }
           build caccagotchi-qemu 2.6.0
           cp build/merged-binary.bin ../emu/base-merged.bin
+          # The two update images are only needed by the OTA check.
+          [ "$RUN_OTA" = true ] || exit 0
           build caccagotchi-qemu 2.6.1
           cp build/xiaozhi.bin ../emu/good-app.bin
           # Same configuration; 2.7.0 is CONFIG_CACCAGOTCHI_QEMU_CRASH_VERSION, so
@@ -134,7 +214,9 @@ jobs:
           build caccagotchi-qemu 2.7.0
           cp build/xiaozhi.bin ../emu/crash-app.bin
       - name: Save compiler and component cache
-        if: always()
+        # Only main saves: pull requests restore main's cache (they can read
+        # their base branch's caches), and skip the ~40 s upload.
+        if: always() && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -145,21 +227,54 @@ jobs:
         if: always()
         shell: bash
         run: ccache -s || true
+      - name: Package Espressif QEMU for the test jobs
+        # The test jobs run on a plain runner (no 1+ min container start), with
+        # the same QEMU build ESP-IDF pins.
+        shell: bash
+        run: |
+          python3 $IDF_PATH/tools/idf_tools.py install qemu-xtensa
+          . $IDF_PATH/export.sh
+          qemu_dir=$(dirname "$(dirname "$(command -v qemu-system-xtensa)")")
+          tar -C "$qemu_dir" -czf emu/qemu-xtensa.tar.gz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emulator-images
+          path: emu/
+          retention-days: 3
+
+  emulator-test:
+    name: Emulator ${{ matrix.test == 'ota' && 'OTA update + rollback' || 'boot + display' }} check
+    needs: [changes, emulator-build]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both checks use the fake OTA server's fixed port, but each job has
+        # its own machine, so they run side by side.
+        test: ${{ fromJSON(needs.changes.outputs.ota == 'true' && '["boot","ota"]' || '["boot"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: emulator-images
+          path: emu
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libslirp0 libsdl2-2.0-0 libpixman-1-0 libglib2.0-0
+          mkdir -p "$RUNNER_TEMP/qemu"
+          tar -C "$RUNNER_TEMP/qemu" -xzf emu/qemu-xtensa.tar.gz
+          echo "$RUNNER_TEMP/qemu/bin" >> "$GITHUB_PATH"
       - name: Boot and display check
-        shell: bash
-        run: |
-          . $IDF_PATH/export.sh
-          python3 emulator/qemu_test.py boot --flash emu/base-merged.bin --out emu/boot
+        if: matrix.test == 'boot'
+        run: python3 emulator/qemu_test.py boot --flash emu/base-merged.bin --out emu/boot
       - name: OTA update and rollback check
-        if: always()
-        shell: bash
+        if: matrix.test == 'ota'
         run: |
-          . $IDF_PATH/export.sh
           python3 emulator/qemu_test.py ota --flash emu/base-merged.bin \
             --good-app emu/good-app.bin --crash-app emu/crash-app.bin --out emu/ota
       - name: Show emulator logs and screenshots
         if: always()
-        shell: bash
         run: |
           for f in emu/*/*-serial.log emu/*/qemu-stderr.log emu/*/*-results.json; do
             [ -f "$f" ] || continue
@@ -172,14 +287,12 @@ jobs:
           done
       - name: Dump emulator flash image (debug, only when the tests fail)
         if: failure()
-        shell: bash
         run: |
           echo "=====GZB64 base-merged.bin"; gzip -9c emu/base-merged.bin | base64 -w 0; echo; echo "=====END"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: emulator-results
+          name: emulator-results-${{ matrix.test }}
           path: |
-            emu/boot/
-            emu/ota/
+            emu/${{ matrix.test }}/
             !emu/**/qemu_flash.bin

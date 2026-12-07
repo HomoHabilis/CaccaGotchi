@@ -1,9 +1,12 @@
 name: Release
 
 # Push a tag like v0.1.0, or run this workflow from the Actions tab with a
-# version, to build both board variants with that version, attach the images
+# version, to build the board firmware (V2, 8 MB) with that version, attach the images
 # to a GitHub release (created with its tag if needed), and publish the flasher
 # page plus the Wi-Fi update manifest to GitHub Pages (gh-pages branch).
+# The full emulator suite (boot, display, OTA update and rollback) runs first
+# on the same commit, in parallel with the build; nothing is published unless
+# it passes.
 on:
   push:
     tags: ["v*"]
@@ -21,12 +24,17 @@ permissions:
   contents: write
 
 jobs:
+  tests:
+    name: Full test suite
+    uses: ./.github/workflows/firmware.yml
+
   build:
     runs-on: ubuntu-latest
     container: espressif/idf:release-v6.1
     strategy:
       matrix:
-        variant: [v1, v2]
+        # Only V2 (8 MB) boards exist here; V1 (4 MB, no OTA) is no longer built.
+        variant: [v2]
     steps:
       - uses: actions/checkout@v4
       - name: Normalize version
@@ -56,7 +64,7 @@ jobs:
           path: dist/
 
   publish:
-    needs: build
+    needs: [build, tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
