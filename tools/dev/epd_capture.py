@@ -225,6 +225,13 @@ def start_input(ser, a):
         threading.Thread(target=keyboard, daemon=True).start()
     if a.say or a.send:
         threading.Thread(target=timed, daemon=True).start()
+    for item in a.at:
+        secs, line = item.split(":", 1)
+
+        def at(secs=float(secs), line=line):
+            time.sleep(secs)
+            send(line)
+        threading.Thread(target=at, daemon=True).start()
 
 
 def main():
@@ -240,6 +247,8 @@ def main():
                     help="dev console: start a conversation with TEXT (repeat for several, used in turn)")
     ap.add_argument("--send", action="append", default=[], metavar="LINE",
                     help="dev console command sent 2 s after connecting (e.g. \"prio udp_receive 5\")")
+    ap.add_argument("--at", action="append", default=[], metavar="SECONDS:LINE",
+                    help="dev console command sent SECONDS after connecting, e.g. 200:'wake off'")
     ap.add_argument("--say-after", type=float, default=5, help="seconds before the first --say")
     ap.add_argument("--say-every", type=float, default=0, help="repeat --say every N seconds (0 = once)")
     a = ap.parse_args()

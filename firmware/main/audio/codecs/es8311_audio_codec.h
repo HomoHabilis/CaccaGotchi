@@ -20,6 +20,7 @@ private:
     esp_codec_dev_handle_t dev_ = nullptr;
     gpio_num_t pa_pin_ = GPIO_NUM_NC;
     bool pa_inverted_ = false;
+    bool pa_idle_ = false;  // CaccaGotchi: amplifier off while output stays enabled
     std::mutex data_if_mutex_;
 
     void CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din);
@@ -38,6 +39,8 @@ public:
     virtual void SetOutputVolume(int volume) override;
     virtual void EnableInput(bool enable) override;
     virtual void EnableOutput(bool enable) override;
+    virtual void SetOutputIdle(bool idle) override;
+    virtual bool output_idle() const override { return pa_idle_; }
 };
 
 #endif // _ES8311_AUDIO_CODEC_H

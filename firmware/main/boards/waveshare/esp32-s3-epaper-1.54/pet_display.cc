@@ -2,6 +2,9 @@
 #include "sdkconfig.h"
 #if CONFIG_CACCAGOTCHI_PET
 #include "pet_display.h"
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+#include "dev/caccagotchi_dev.h"
+#endif
 
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -255,6 +258,9 @@ void (*PetDisplay::reset_wifi)() = nullptr;
 int PetDisplay::WakeMode() { return g_wake_mode; }
 
 bool PetDisplay::VoiceAllowedNow() {
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+    if (caccagotchi_dev::WakeOverride() >= 0) return caccagotchi_dev::WakeOverride() == 1;
+#endif
     switch (WakeMode()) {
         case PET_WAKE_OFF: return false;
         case PET_WAKE_NIGHT_OFF: {
@@ -270,6 +276,11 @@ bool PetDisplay::VoiceAllowedNow() {
         default: return true;
     }
 }
+
+// CaccaGotchi (battery): the pet ticks every 100 ms, but once a second while
+// it is quiet; anything that can change the screen brings 100 ms back first.
+static constexpr uint32_t kTickMs = 100, kQuietTickMs = 1000;
+static uint32_t g_tick_period = kTickMs;  // LVGL has no getter
 
 void PetDisplay::SetupUI() {
     // Deliberately not LcdDisplay::SetupUI(): the pet owns the whole screen.
@@ -302,22 +313,37 @@ void PetDisplay::SetupUI() {
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);
     lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
     pet_ui_create(screen, &platform);
-    tick_timer_ = lv_timer_create(TickCb, 100, this);
+    tick_timer_ = lv_timer_create(TickCb, kTickMs, this);
 }
 
 void PetDisplay::TickCb(lv_timer_t* timer) {
-    (void)timer;
     // runs in the LVGL task, which already holds the LVGL lock
     pet_ui_tick(lv_tick_get());
+    uint32_t want = pet_ui_quiet() ? kQuietTickMs : kTickMs;
+    if (g_tick_period != want) {
+        g_tick_period = want;
+        lv_timer_set_period(timer, want);
+    }
+}
+
+// Called with the LVGL lock held.
+void PetDisplay::TickFast() {
+    if (tick_timer_ && g_tick_period != kTickMs) {
+        g_tick_period = kTickMs;
+        lv_timer_set_period(tick_timer_, kTickMs);
+        lv_timer_ready(tick_timer_);
+    }
 }
 
 void PetDisplay::Button(pet_button_t button, pet_press_t press) {
     DisplayLockGuard lock(this);
+    TickFast();
     pet_ui_button(button, press);
 }
 
 pet_result_t PetDisplay::Do(pet_action_t action, int arg, int arg2) {
     DisplayLockGuard lock(this);
+    TickFast();
     return pet_ui_do(action, arg, arg2);
 }
 
@@ -341,12 +367,14 @@ void PetDisplay::SetStatus(const char* status) {
     DisplayLockGuard lock(this);
     // "Standby" is the normal state: show the pet's name instead
     bool idle = status == nullptr || strcmp(status, Lang::Strings::STANDBY) == 0;
+    TickFast();
     pet_ui_set_status(idle ? nullptr : Localize(status).c_str());
 }
 
 void PetDisplay::ShowNotification(const char* notification, int duration_ms) {
     if (notification == nullptr || *notification == '\0') return;
     DisplayLockGuard lock(this);
+    TickFast();
     pet_ui_say(Localize(notification).c_str(), (uint32_t)duration_ms);
 }
 
@@ -363,6 +391,7 @@ void PetDisplay::SetChatMessage(const char* role, const char* content) {
     DeviceState state = Application::GetInstance().GetDeviceState();
     bool empty = content == nullptr || *content == '\0';
     DisplayLockGuard lock(this);
+    TickFast();
     if (strcmp(role, "system") == 0) {
         if (empty) {
             pet_ui_notice(nullptr);

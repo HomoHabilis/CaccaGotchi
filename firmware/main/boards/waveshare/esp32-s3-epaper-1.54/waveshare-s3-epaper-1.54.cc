@@ -14,6 +14,9 @@
 #include "lvgl.h"
 #if CONFIG_CACCAGOTCHI_PET
 #include "pet_display.h"
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+#include "dev/caccagotchi_dev.h"
+#endif
 #endif
 #include "mcp_server.h"
 #include "led/led.h"
@@ -96,6 +99,9 @@ class PowerPolicy : public Led {
         SampleBattery();
 #if CONFIG_CACCAGOTCHI_PET
         PetDisplay::on_wake_mode_changed = [] { ScheduleApply(); };
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+        caccagotchi_dev::on_wake_override_changed = [] { ScheduleApply(); };
+#endif
         PetDisplay::get_power = [](pet_power_t* out) { return GetPower(out); };
         esp_timer_create_args_t args = {};
         args.callback = [](void*) {

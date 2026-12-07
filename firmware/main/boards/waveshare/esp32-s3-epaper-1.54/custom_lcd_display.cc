@@ -14,7 +14,7 @@
 #include <mbedtls/base64.h>
 #endif
 
-#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
 #include "dev/caccagotchi_dev.h"
 #endif
 
@@ -223,7 +223,7 @@ void CustomLcdDisplay::read_busy() {
     return;  // the emulated panel is never busy
 #endif
     int busy = lcd_spi_data.busy;
-#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
     caccagotchi_dev::EpdBusy(true);
 #endif
     // CaccaGotchi: at CONFIG_FREERTOS_HZ=100, pdMS_TO_TICKS(5) is 0, so this
@@ -238,7 +238,7 @@ void CustomLcdDisplay::read_busy() {
     while (gpio_get_level((gpio_num_t) busy) == 1) {
         vTaskDelay(poll); // LOW: idle, HIGH: busy
     }
-#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
     caccagotchi_dev::EpdBusy(false);
 #endif
 }

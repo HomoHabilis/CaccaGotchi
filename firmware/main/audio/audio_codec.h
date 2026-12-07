@@ -33,6 +33,11 @@ public:
     virtual void SetInputGain(float gain);
     virtual void EnableInput(bool enable);
     virtual void EnableOutput(bool enable);
+    // CaccaGotchi (battery): switch the speaker amplifier off while the output
+    // must stay enabled for duplex recording, and back on before the next
+    // sound. Codecs without a separate amplifier ignore it.
+    virtual void SetOutputIdle(bool idle) {}
+    virtual bool output_idle() const { return false; }
 
     virtual void OutputData(std::vector<int16_t>& data);
     virtual bool InputData(std::vector<int16_t>& data);

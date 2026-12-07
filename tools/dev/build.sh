@@ -3,18 +3,20 @@
 #   tools/dev/build.sh          release configuration
 #   tools/dev/build.sh --dev    + tools/dev/sdkconfig.dev (timings, screen dump, CPU stats, JTAG-friendly)
 #   tools/dev/build.sh --dev --audio  + tools/dev/sdkconfig.audio (voice-cut tracing, no screen dump)
+#   tools/dev/build.sh --dev --power  + tools/dev/sdkconfig.power (battery: power trace, release power settings)
 #   tools/dev/build.sh --dev --fast   rebuild only, keep the current configuration
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/env.sh"
 cd "$CACCAGOTCHI_ROOT/firmware"
 
-dev=0; fast=0; audio=0
+dev=0; fast=0; audio=0; power=0
 for a in "$@"; do
     case "$a" in
         --dev) dev=1 ;;
         --fast) fast=1 ;;
         --audio) audio=1; dev=1 ;;
+        --power) power=1; dev=1 ;;
         *) echo "unknown option $a" >&2; exit 2 ;;
     esac
 done
@@ -33,6 +35,7 @@ if [ "$fast" = 0 ]; then
         # Overlay: drop the keys we set, append ours, let Kconfig resolve the rest.
         overlays=("$HERE/sdkconfig.dev")
         [ "$audio" = 1 ] && overlays+=("$HERE/sdkconfig.audio")
+        [ "$power" = 1 ] && overlays+=("$HERE/sdkconfig.power")
         for o in "${overlays[@]}"; do python3 "$HERE/apply_overlay.py" apply "$o"; done
         idf.py reconfigure >/dev/null
         python3 "$HERE/apply_overlay.py" check "${overlays[@]}" || true
@@ -40,6 +43,8 @@ if [ "$fast" = 0 ]; then
         idf.py merge-bin >/dev/null
     fi
 else
+    # New Kconfig options are only picked up by a reconfigure
+    if [ main/Kconfig.projbuild -nt sdkconfig ]; then idf.py reconfigure >/dev/null; fi
     idf.py build
     idf.py merge-bin >/dev/null
 fi

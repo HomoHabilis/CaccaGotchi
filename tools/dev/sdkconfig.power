@@ -1,0 +1,16 @@
+# Battery work, applied on top of sdkconfig.dev by
+#   tools/dev/build.sh --dev --power
+# Release power behaviour (CPU slows down when idle, light sleep allowed),
+# and no other dev trace, so the measurement itself doesn't keep the chip
+# awake. JTAG is unreliable with this build; use the logs.
+CONFIG_PM_ENABLE=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_CACCAGOTCHI_DEV_POWER_TRACE=y
+CONFIG_CACCAGOTCHI_DEV_POWER_TRACE_PERIOD_S=10
+CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP=n
+CONFIG_CACCAGOTCHI_DEV_EPD_TIMING=n
+CONFIG_CACCAGOTCHI_DEV_TASK_STATS=n
+CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE=n
+# Watchdogs as in release
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_INT_WDT=y

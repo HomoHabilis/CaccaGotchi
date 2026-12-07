@@ -1,7 +1,8 @@
 // CaccaGotchi: development-only tools, see caccagotchi_dev.h.
 #include "caccagotchi_dev.h"
 
-#if CONFIG_CACCAGOTCHI_DEV_CONSOLE || CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE || CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || \
+    CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
 
 #include <atomic>
 #include <cstdio>
@@ -19,6 +20,10 @@
 #include <freertos/task.h>
 
 #include "application.h"
+#include "board.h"
+#if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
+#include <esp_pm.h>
+#endif
 
 #define TAG "dev"
 
@@ -40,10 +45,39 @@ static const char* WifiPs() {
 
 static int CpuMhz() { return esp_clk_cpu_freq() / 1000000; }
 
+#if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
+void DumpPowerLines();
+#endif
+
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
+// E-paper BUSY intervals (display task writes, readers only take snapshots)
+static std::atomic<int64_t> epd_busy_since_us_{0}, epd_last_start_us_{0}, epd_last_end_us_{0};
+static std::atomic<uint32_t> epd_refreshes_{0};
+static std::atomic<int64_t> epd_busy_total_us_{0};
+
+void EpdBusy(bool busy) {
+    int64_t now = esp_timer_get_time();
+    if (busy) {
+        epd_busy_since_us_ = now;
+        epd_last_start_us_ = now;
+    } else {
+        epd_busy_since_us_ = 0;
+        epd_last_end_us_ = now;
+        epd_refreshes_++;
+        epd_busy_total_us_ += now - epd_last_start_us_.load();
+    }
+}
+#endif
+
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
 // ---------------------------------------------------------------- experiments
 // "prio <task> <n>": keep a task at priority n, re-applied every 100 ms because
 // some tasks (udp_receive) are recreated for every conversation.
+static std::atomic<int> wake_override_{-1};
+static std::atomic<int64_t> wake_override_until_us_{0};
+void (*on_wake_override_changed)() = nullptr;
+int WakeOverride() { return wake_override_.load(); }
+
 static char prio_task_[configMAX_TASK_NAME_LEN] = "";
 static int prio_value_ = -1;
 
@@ -60,6 +94,13 @@ static void ApplyPriorityOverride() {
 static void ExperimentTask(void*) {
     for (;;) {
         ApplyPriorityOverride();
+        int64_t until = wake_override_until_us_.load();
+        if (until && esp_timer_get_time() >= until) {
+            wake_override_until_us_ = 0;
+            wake_override_ = -1;
+            ESP_LOGI(TAG, "DEV_WAKE override ended, back to the setting");
+            if (on_wake_override_changed) on_wake_override_changed();
+        }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
@@ -114,19 +155,6 @@ static int32_t gap_ts_delta_[kGaps];
 static uint32_t last_ts_ = 0;
 static std::atomic<uint32_t> ts_logged_{0};
 static std::atomic<uint32_t> gap_head_{0};
-// E-paper BUSY intervals (display task writes, output task reads)
-static std::atomic<int64_t> epd_busy_since_us_{0}, epd_last_start_us_{0}, epd_last_end_us_{0};
-
-void EpdBusy(bool busy) {
-    int64_t now = esp_timer_get_time();
-    if (busy) {
-        epd_busy_since_us_ = now;
-        epd_last_start_us_ = now;
-    } else {
-        epd_busy_since_us_ = 0;
-        epd_last_end_us_ = now;
-    }
-}
 
 static int32_t EpdBusyOverlapMs(int64_t from, int64_t to) {
     int64_t s = epd_busy_since_us_.load();
@@ -349,6 +377,9 @@ static void ReportTask(void*) {
 //   state        print the device state, Wi-Fi signal and free memory
 //   prio <task> <n>   keep task <task> at priority <n> (experiment; "prio off")
 //   tasks        list tasks with their priority
+//   wake on|off|auto [s]  override the wake word setting in RAM (auto = setting),
+//                for s seconds if given
+//   power        print the POWER lines kept in RAM (USB drops in light sleep)
 static void Handle(const std::string& line) {
     auto& app = Application::GetInstance();
     if (line.rfind("say ", 0) == 0 && line.size() > 4) {
@@ -364,6 +395,40 @@ static void Handle(const std::string& line) {
                  (int)app.GetDeviceState(), WifiRssi(),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    } else if (line.rfind("wake ", 0) == 0) {
+        // wake on|off|auto [seconds]: with seconds, back to "auto" afterwards
+        // (wake word off lets the chip light-sleep, which drops USB: a timed
+        // override brings the board back without touching it)
+        char mode[8] = {};
+        int secs = 0;
+        sscanf(line.c_str() + 5, "%7s %d", mode, &secs);
+        int v = strcmp(mode, "on") == 0 ? 1 : strcmp(mode, "off") == 0 ? 0 : -1;
+        wake_override_ = v;
+        wake_override_until_us_ = secs > 0 ? esp_timer_get_time() + secs * 1000000LL : 0;
+        ESP_LOGI(TAG, "DEV_WAKE override=%d for %d s (RAM only, not saved)", v, secs);
+        if (on_wake_override_changed) on_wake_override_changed();
+    } else if (line == "pmlocks") {
+#if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
+        // Which power locks keep the CPU fast / awake, with their held time
+        char* buf = nullptr;
+        size_t len = 0;
+        FILE* f = open_memstream(&buf, &len);
+        if (f) {
+            esp_pm_dump_locks(f);
+            fclose(f);
+            for (char* l = strtok(buf, "\n"); l; l = strtok(nullptr, "\n")) {
+                ESP_LOGI(TAG, "PMLOCK %s", l);
+                vTaskDelay(pdMS_TO_TICKS(5));
+            }
+            free(buf);
+        }
+#endif
+    } else if (line == "power") {
+#if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
+        DumpPowerLines();
+#else
+        ESP_LOGW(TAG, "power trace not built in (CONFIG_CACCAGOTCHI_DEV_POWER_TRACE)");
+#endif
     } else if (line == "prio off") {
         prio_value_ = -1;
         ESP_LOGI(TAG, "DEV_PRIO override off (takes effect when the task is recreated)");
@@ -423,7 +488,117 @@ static void ConsoleTask(void*) {
 }
 #endif  // CONFIG_CACCAGOTCHI_DEV_CONSOLE
 
+#if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
+// ---------------------------------------------------------------- power trace
+// Every period: share of time in each power-management mode (light sleep,
+// 80 MHz, 240 MHz; from ESP-IDF's PM profiling) and what was switched on.
+// tools/dev/power_model.py turns these lines into an estimated current.
+static const char* kModes[] = {"SLEEP", "APB_MIN", "APB_MAX", "CPU_MAX"};
+
+static bool ReadPmStats(int64_t us[4], int mhz[4], uint32_t* sleeps, uint32_t* rejects) {
+    char* buf = nullptr;
+    size_t len = 0;
+    FILE* f = open_memstream(&buf, &len);
+    if (!f) return false;
+    esp_pm_dump_locks(f);
+    fclose(f);
+    // Modes missing from the dump (light sleep disabled) keep the values passed
+    // in, so their delta is 0 rather than negative.
+    char* line = strtok(buf, "\n");
+    while (line) {
+        for (int i = 0; i < 4; i++) {
+            size_t n = strlen(kModes[i]);
+            if (strncmp(line, kModes[i], n) == 0 && line[n] == ' ') {
+                long long t = 0;
+                int m = 0;
+                // "%-3uM": "80 M" or "240M"
+                if (sscanf(line + n, " %d M %lld", &m, &t) == 2) {
+                    us[i] = t;
+                    mhz[i] = m;
+                }
+            }
+        }
+        unsigned long a = 0, b = 0;
+        if (sscanf(line, "light_sleep_counts:%lu light_sleep_reject_counts:%lu", &a, &b) == 2) {
+            *sleeps = a;
+            *rejects = b;
+        }
+        line = strtok(nullptr, "\n");
+    }
+    free(buf);
+    return true;
+}
+
+static constexpr int kPowerLines = 48;  // 8 min at 10 s
+static char power_lines_[kPowerLines][260];
+static std::atomic<uint32_t> power_head_{0};
+
+void DumpPowerLines() {
+    uint32_t h = power_head_.load();
+    uint32_t n = h < kPowerLines ? h : kPowerLines;
+    ESP_LOGI(TAG, "POWER_DUMP_BEGIN n=%lu", (unsigned long)n);
+    for (uint32_t i = h - n; i < h; i++) {
+        ESP_LOGI(TAG, "POWER_KEPT %s", power_lines_[i % kPowerLines]);
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    ESP_LOGI(TAG, "POWER_DUMP_END");
+}
+
+static void PowerTask(void*) {
+    int64_t prev[4] = {}, cur[4];
+    int mhz[4] = {};
+    uint32_t prev_sleeps = 0, prev_rejects = 0, sleeps, rejects;
+    uint32_t prev_epd = 0;
+    int64_t prev_epd_us = 0, prev_t = esp_timer_get_time();
+    ReadPmStats(prev, mhz, &prev_sleeps, &prev_rejects);
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(CONFIG_CACCAGOTCHI_DEV_POWER_TRACE_PERIOD_S * 1000));
+        for (int i = 0; i < 4; i++) cur[i] = prev[i];
+        sleeps = prev_sleeps;
+        rejects = prev_rejects;
+        if (!ReadPmStats(cur, mhz, &sleeps, &rejects)) continue;
+        int64_t now = esp_timer_get_time();
+        int64_t span = now - prev_t;
+        int64_t d[4];
+        for (int i = 0; i < 4; i++) {
+            d[i] = cur[i] - prev[i];
+            prev[i] = cur[i];
+        }
+        uint32_t epd = epd_refreshes_.load();
+        int64_t epd_us = epd_busy_total_us_.load();
+        auto& app = Application::GetInstance();
+        auto* codec = Board::GetInstance().GetAudioCodec();
+        const char* state = app.GetDeviceState() == kDeviceStateIdle        ? "idle"
+                            : app.GetDeviceState() == kDeviceStateSpeaking ? "speaking"
+                            : app.GetDeviceState() == kDeviceStateListening ? "listening"
+                                                                            : "other";
+        auto pct = [&](int i) { return span > 0 ? (int)(d[i] * 1000 / span) : 0; };  // per mille
+        char* l = power_lines_[power_head_.load() % kPowerLines];
+        snprintf(l, sizeof(power_lines_[0]),
+                 "span_ms=%lld sleep_pm=%d apb_min_pm=%d apb_max_pm=%d cpu_max_pm=%d "
+                 "min_mhz=%d max_mhz=%d sleeps=%lu rejects=%lu state=%s wake_word=%d mic=%d "
+                 "spk=%d amp=%d wifi_ps=%s rssi=%d epd_n=%lu epd_busy_ms=%lld",
+                 span / 1000, pct(0), pct(1), pct(2), pct(3), mhz[1], mhz[3],
+                 (unsigned long)(sleeps - prev_sleeps), (unsigned long)(rejects - prev_rejects), state,
+                 app.GetAudioService().IsWakeWordRunning() ? 1 : 0,
+                 codec && codec->input_enabled() ? 1 : 0, codec && codec->output_enabled() ? 1 : 0,
+                 codec && codec->output_enabled() && !codec->output_idle() ? 1 : 0,
+                 WifiPs(), WifiRssi(), (unsigned long)(epd - prev_epd), (epd_us - prev_epd_us) / 1000);
+        power_head_++;
+        ESP_LOGI(TAG, "POWER %s", l);
+        prev_sleeps = sleeps;
+        prev_rejects = rejects;
+        prev_epd = epd;
+        prev_epd_us = epd_us;
+        prev_t = now;
+    }
+}
+#endif  // CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
+
 void Start() {
+#if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
+    xTaskCreate(PowerTask, "dev_power", 4096, nullptr, 1, nullptr);
+#endif
 #if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
     xTaskCreate(ReportTask, "dev_audio", 4096, nullptr, 1, nullptr);
 #endif

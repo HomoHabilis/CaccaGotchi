@@ -1077,6 +1077,9 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
 #define QUIET_FRAME_MS 20000
 
 static uint32_t last_active_ms;
+static bool quiet_now;
+
+bool pet_ui_quiet(void) { return quiet_now; }
 
 void pet_ui_tick(uint32_t ms)
 {
@@ -1101,10 +1104,14 @@ void pet_ui_tick(uint32_t ms)
     }
 
     uint32_t period = ui.pf.idle_frame_ms ? ui.pf.idle_frame_ms : 1000;
-    bool active = ui.screen != SCR_HOME || ui.status[0] || ui.bubble_until ||
-                  ms - ui.last_input_ms < QUIET_AFTER_MS || !last_active_ms;
+    bool active = ui.screen != SCR_HOME || ui.status[0] || ui.bubble_until || !last_active_ms;
     if (active) last_active_ms = ms ? ms : 1;
-    if (ms - last_active_ms >= QUIET_AFTER_MS && period < QUIET_FRAME_MS) period = QUIET_FRAME_MS;
+    /* Quiet QUIET_AFTER_MS after the last activity or button, not after both
+     * in turn (counting the button as activity made it ~4 min). */
+    uint32_t quiet_for = ms - last_active_ms;
+    if (ms - ui.last_input_ms < quiet_for) quiet_for = ms - ui.last_input_ms;
+    quiet_now = quiet_for >= QUIET_AFTER_MS;
+    if (quiet_now && period < QUIET_FRAME_MS) period = QUIET_FRAME_MS;
     else if ((int32_t)(ui.next_frame_ms - ms) > (int32_t)period) ui.next_frame_ms = ms; /* woke up */
     if ((int32_t)(ms - ui.next_frame_ms) >= 0) {
         ui.next_frame_ms = ms + period;

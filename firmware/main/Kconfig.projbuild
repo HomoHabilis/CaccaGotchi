@@ -906,6 +906,24 @@ config CACCAGOTCHI_DEV_AUDIO_TRACE_PERIOD_MS
     range 200 10000
     default 1000
 
+config CACCAGOTCHI_DEV_POWER_TRACE
+    bool "CaccaGotchi dev: log where the power goes (for battery work)"
+    depends on PM_ENABLE
+    default n
+    select PM_PROFILING
+    help
+        Development only. Every period, logs a POWER line: share of time in
+        light sleep / slow CPU / fast CPU (ESP-IDF PM profiling), light
+        sleeps and rejected sleeps, device state, wake word, microphone,
+        speaker, Wi-Fi power save and e-paper refreshes. tools/dev/
+        power_model.py turns them into an estimated current.
+
+config CACCAGOTCHI_DEV_POWER_TRACE_PERIOD_S
+    int "CaccaGotchi dev: POWER line period (s)"
+    depends on CACCAGOTCHI_DEV_POWER_TRACE
+    range 2 300
+    default 10
+
 config CACCAGOTCHI_DEV_EPD_SPIN_WAIT
     bool "CaccaGotchi dev: old e-paper busy wait (spins during refresh), for A/B tests"
     default n

@@ -110,6 +110,18 @@ void Es8311AudioCodec::UpdateDeviceState() {
         int level = output_enabled_ ? 1 : 0;
         gpio_set_level(pa_pin_, pa_inverted_ ? !level : level);
     }
+    pa_idle_ = false;
+}
+
+// CaccaGotchi (battery): see AudioCodec::SetOutputIdle.
+void Es8311AudioCodec::SetOutputIdle(bool idle) {
+    std::lock_guard<std::mutex> lock(data_if_mutex_);
+    if (pa_pin_ == GPIO_NUM_NC || !output_enabled_ || idle == pa_idle_) {
+        return;
+    }
+    pa_idle_ = idle;
+    int level = idle ? 0 : 1;
+    gpio_set_level(pa_pin_, pa_inverted_ ? !level : level);
 }
 
 void Es8311AudioCodec::CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din) {

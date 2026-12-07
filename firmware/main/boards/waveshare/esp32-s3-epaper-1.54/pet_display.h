@@ -52,6 +52,7 @@ public:
 
 private:
     lv_timer_t* tick_timer_ = nullptr;
+    void TickFast();
     static void TickCb(lv_timer_t* timer);
 };
 

@@ -370,6 +370,8 @@ void AudioService::AudioOutputTask() {
             codec_->EnableOutput(true);
         }
 
+        codec_->SetOutputIdle(false);  // CaccaGotchi (battery): amplifier back on
+
         if (task.playback_id != 0 && callbacks_.on_playback_progress) {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
@@ -914,6 +916,8 @@ void AudioService::CheckAndUpdateAudioPowerState() {
         // Keep TX clock when duplex RX is active; otherwise RX may stall on some boards.
         if (!(codec_->duplex() && codec_->input_enabled())) {
             codec_->EnableOutput(false);
+        } else {
+            codec_->SetOutputIdle(true);  // CaccaGotchi (battery): amplifier off at least
         }
     }
     if (!codec_->input_enabled() && !codec_->output_enabled()) {

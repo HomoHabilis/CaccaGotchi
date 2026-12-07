@@ -12,6 +12,14 @@ namespace caccagotchi_dev {
 // Starts the dev console and the audio trace reporter (if enabled).
 void Start();
 
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+// "wake on|off|auto": overrides the wake word setting in RAM only (never
+// saved). -1 = follow the setting, 0 = off, 1 = on. The board sets
+// on_wake_override_changed to re-apply its power policy.
+int WakeOverride();
+extern void (*on_wake_override_changed)();
+#endif
+
 #if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
 // Hooks for AudioService. They only update counters and a small event ring
 // (no logging, no allocation): a priority-1 task prints the results, so the
@@ -21,6 +29,9 @@ void AudioDecoded(int64_t decode_us);
 void AudioOutputStart(size_t samples, int sample_rate, size_t decode_queue_size,
                       size_t playback_queue_size);
 void AudioOutputEnd();
+#endif
+
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
 // The e-paper panel's BUSY wait (a refresh), from the display driver.
 void EpdBusy(bool busy);
 #endif

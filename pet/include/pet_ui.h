@@ -70,6 +70,10 @@ typedef struct {
 void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform);
 /* Call often (every 50-200 ms) with a monotonic millisecond clock. */
 void pet_ui_tick(uint32_t ms);
+/* True while the idle animation is in its slow, quiet pace (nothing on
+ * screen but the pet, no recent button): the platform may then call
+ * pet_ui_tick less often (once a second is enough) to save battery. */
+bool pet_ui_quiet(void);
 void pet_ui_button(pet_button_t btn, pet_press_t press);
 
 /* Run an action as if chosen from the menu, with its animation. For MCP
