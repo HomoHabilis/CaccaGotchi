@@ -136,7 +136,7 @@ bool MatchTemplate(const char* tmpl, const char* it, const std::string& text, st
 // XiaoZhi is built in English; show its system messages in Italian when that is the
 // screen language. Whole templated messages first, then every known message inside the text
 // (Wi-Fi setup notices are several messages joined together).
-// Whole-message system strings with values ("Say "Hi Jason" to wake me."):
+// Whole-message system strings with values ("Say "Ciao CaccaGotchi" to wake me."):
 // true and the Italian text in out when `text` matches one.
 bool LocalizeTemplate(const std::string& text, std::string& out) {
     if (pet_lang != PET_LANG_IT || text.empty()) return false;

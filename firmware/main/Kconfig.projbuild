@@ -744,6 +744,33 @@ config CACCAGOTCHI_BOOT_HOLD_TALKS
         a conversation ends it. In the pet's menus holding BOOT still means
         "back". Off: wake word only.
 
+config CACCAGOTCHI_MICRO_WAKE_WORD
+    bool "CaccaGotchi: wake word \"Ciao CaccaGotchi\" (microWakeWord)"
+    depends on CACCAGOTCHI_PET && USE_AFE_WAKE_WORD
+    default y
+    help
+        Listens for our own Italian wake word, a microWakeWord model trained
+        with wakeword/ (main/audio/wake_words/micro/ciao_caccagotchi.tflite),
+        instead of the ESP-SR WakeNet model. The AFE still does echo
+        cancellation and voice detection. If the model fails to load, the
+        WakeNet model from the build (--wake-word) is used instead.
+
+config CACCAGOTCHI_MWW_CUTOFF
+    int "CaccaGotchi: wake word probability cutoff (%)"
+    depends on CACCAGOTCHI_MICRO_WAKE_WORD
+    range 50 99
+    default 97
+    help
+        Higher = fewer false wake-ups but more missed "Ciao CaccaGotchi".
+        Training tests: 97% missed 7% with no false wake-ups in 1.35 h of
+        background audio; 91% missed 5.4% with 0.7 false wake-ups per hour.
+
+config CACCAGOTCHI_MWW_WINDOW
+    int "CaccaGotchi: wake word sliding window (model outputs averaged)"
+    depends on CACCAGOTCHI_MICRO_WAKE_WORD
+    range 1 10
+    default 5
+
 config CACCAGOTCHI_IDLE_CPU_MHZ
     int "CaccaGotchi: CPU speed (MHz) while only listening for the wake word"
     depends on PM_ENABLE

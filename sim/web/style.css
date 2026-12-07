@@ -33,6 +33,18 @@ main { max-width: 520px; margin: 0 auto; padding: max(16px, env(safe-area-inset-
 .hw.down .ring { transform: scaleX(1); transition: transform .6s linear; }
 .help { text-align: center; color: var(--muted); font-size: 13px; margin: 8px 0 0; }
 
+.card { margin: 22px auto 0; max-width: 420px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 14px; padding: 10px 14px; }
+.note { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+.meter { position: relative; height: 12px; border-radius: 6px; background: var(--bg);
+  border: 1px solid var(--line); overflow: hidden; margin: 4px 0 6px; }
+.meter i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--muted);
+  transition: width .08s; }
+.meter.thin { height: 5px; }
+.meter.hit i { background: #3a8d3f; }
+.meter span { position: absolute; top: 0; bottom: 0; width: 2px; background: #c0392b; }
+#heard { margin: 0; padding-left: 20px; font-size: 13px; }
+.device.heard { box-shadow: 0 0 0 4px #3a8d3f, 0 12px 30px rgba(0,0,0,.12); }
 details { margin: 22px auto 0; max-width: 420px; background: var(--card); border: 1px solid var(--line);
   border-radius: 14px; padding: 10px 14px; }
 summary { cursor: pointer; font-weight: 600; }
