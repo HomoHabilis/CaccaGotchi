@@ -12,6 +12,13 @@
 
 #include "audio_service.h"
 #include "wake_words/custom_wake_word.h"
+#if CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD
+#include "wake_words/micro_wake_word.h"
+
+// CaccaGotchi: the model trained with wakeword/ (see its README).
+extern const uint8_t ciao_caccagotchi_tflite_start[] asm("_binary_ciao_caccagotchi_tflite_start");
+extern const uint8_t ciao_caccagotchi_tflite_end[] asm("_binary_ciao_caccagotchi_tflite_end");
+#endif
 
 #define TAG "AfeAudioEngine"
 
@@ -25,6 +32,7 @@ AfeAudioEngine::AfeAudioEngine() { event_group_ = xEventGroupCreate(); }
 
 AfeAudioEngine::~AfeAudioEngine() {
     custom_wake_word_.reset();
+    micro_wake_word_.reset();
     if (afe_data_ != nullptr) {
         afe_iface_->destroy(afe_data_);
     }
@@ -80,7 +88,14 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         }
     }
 
-    if (multinet_model_name != nullptr) {
+    if (InitializeMicroWakeWord()) {
+        wake_detector_ = WakeDetector::kMicroWakeWord;
+#if CONFIG_SEND_WAKE_WORD_DATA
+        if (!wake_word_audio_cache_.Initialize(16000 * 2)) {
+            ESP_LOGW(TAG, "Wake-word audio upload disabled: PSRAM cache allocation failed");
+        }
+#endif
+    } else if (multinet_model_name != nullptr) {
         wake_detector_ = WakeDetector::kMultiNet;
         custom_wake_word_ = std::make_unique<CustomWakeWord>();
         custom_wake_word_->OnWakeWordDetected([this](const std::string& wake_word) {
@@ -243,9 +258,13 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         return false;
     }
 
-    const char* detector = wake_detector_ == WakeDetector::kWakeNet
-                               ? "WakeNet"
-                               : (wake_detector_ == WakeDetector::kMultiNet ? "MultiNet" : "none");
+    const char* detector = "none";
+    switch (wake_detector_) {
+        case WakeDetector::kWakeNet: detector = "WakeNet"; break;
+        case WakeDetector::kMultiNet: detector = "MultiNet"; break;
+        case WakeDetector::kMicroWakeWord: detector = "microWakeWord"; break;
+        default: break;
+    }
     ESP_LOGI(TAG, "Initialized FD AFE, detector: %s, NS: off, feed: %d, fetch: %d", detector,
              afe_iface_->get_feed_chunksize(afe_data_), afe_iface_->get_fetch_chunksize(afe_data_));
     ESP_LOGI(TAG, "After AFE create: free=%u min=%u largest=%u",
@@ -287,6 +306,7 @@ void AfeAudioEngine::EnableWakeWordDetection(bool enable) {
         if (wake_detector_ == WakeDetector::kMultiNet) {
             custom_wake_word_->Start();
         }
+        micro_reset_pending_ = true;
         xEventGroupSetBits(event_group_, kWakeWordEnabled);
     } else {
         xEventGroupClearBits(event_group_, kWakeWordEnabled);
@@ -457,6 +477,20 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
         return;
     }
 
+    if (wake_detector_ == WakeDetector::kMicroWakeWord) {
+        const size_t samples = result->data_size / sizeof(int16_t);
+        if (micro_reset_pending_.exchange(false)) {
+            micro_wake_word_->Reset();
+        }
+#if CONFIG_SEND_WAKE_WORD_DATA
+        wake_word_audio_cache_.Store(result->data, samples);
+#endif
+        if (micro_wake_word_->Feed(result->data, samples)) {
+            WakeWordDetected(micro_wake_word_->wake_word());
+        }
+        return;
+    }
+
 #if CONFIG_SEND_WAKE_WORD_DATA
     wake_word_audio_cache_.Store(result->data, result->data_size / sizeof(int16_t));
 #endif
@@ -470,7 +504,11 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
         return;
     }
 
-    last_detected_wake_word_ = wake_words_[model_index];
+    WakeWordDetected(wake_words_[model_index]);
+}
+
+void AfeAudioEngine::WakeWordDetected(const std::string& wake_word) {
+    last_detected_wake_word_ = wake_word;
     xEventGroupClearBits(event_group_, kWakeWordEnabled);
     // UpdateActiveState marks the AFE controls dirty; the next loop iteration
     // of ProcessingTask disables WakeNet via ApplyAfeControls.
@@ -478,6 +516,31 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     if (wake_word_detected_callback_) {
         wake_word_detected_callback_(last_detected_wake_word_);
     }
+}
+
+bool AfeAudioEngine::InitializeMicroWakeWord() {
+#if CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD
+    // CaccaGotchi: values from the model's manifest (ciao_caccagotchi.json);
+    // cutoff and window can be changed in menuconfig.
+    MicroWakeWord::Model model = {
+        .data = ciao_caccagotchi_tflite_start,
+        .size = static_cast<size_t>(ciao_caccagotchi_tflite_end - ciao_caccagotchi_tflite_start),
+        .wake_word = "Ciao CaccaGotchi",
+        .tensor_arena_size = 30000,
+        .cutoff = static_cast<uint8_t>(CONFIG_CACCAGOTCHI_MWW_CUTOFF * 255 / 100),
+        .sliding_window = CONFIG_CACCAGOTCHI_MWW_WINDOW,
+    };
+    micro_wake_word_ = std::make_unique<MicroWakeWord>();
+    if (!micro_wake_word_->Initialize(model)) {
+        ESP_LOGE(TAG, "microWakeWord failed to load, falling back to ESP-SR models");
+        micro_wake_word_.reset();
+        return false;
+    }
+    wake_words_ = {micro_wake_word_->wake_word()};
+    return true;
+#else
+    return false;
+#endif
 }
 
 void AfeAudioEngine::HandleVoiceResult(const afe_fetch_result_t* result) {
@@ -539,7 +602,8 @@ void AfeAudioEngine::EncodeWakeWordData() {
         custom_wake_word_->EncodeWakeWordData();
         return;
     }
-    if (wake_detector_ != WakeDetector::kWakeNet) {
+    if (wake_detector_ != WakeDetector::kWakeNet &&
+        wake_detector_ != WakeDetector::kMicroWakeWord) {
         return;
     }
 
@@ -629,7 +693,8 @@ bool AfeAudioEngine::GetWakeWordOpus(std::vector<uint8_t>& opus) {
     if (wake_detector_ == WakeDetector::kMultiNet) {
         return custom_wake_word_->GetWakeWordOpus(opus);
     }
-    if (wake_detector_ != WakeDetector::kWakeNet) {
+    if (wake_detector_ != WakeDetector::kWakeNet &&
+        wake_detector_ != WakeDetector::kMicroWakeWord) {
         return false;
     }
     std::unique_lock<std::mutex> lock(wake_word_mutex_);

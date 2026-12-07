@@ -478,8 +478,8 @@ static void show_stats(void)
     /* settings: screen language and, on the device, the wake word */
     bool has_wake = ui.pf.load_wake_mode != NULL;
     static const char *const WAKE_LABELS[PET_LANG_COUNT][PET_WAKE_COUNT] = {
-        {"Hi Jason: sempre", "Hi Jason: non di notte", "Hi Jason: spento"},
-        {"Hi Jason: always on", "Hi Jason: night off", "Hi Jason: off"},
+        {"Ascolto: sempre", "Ascolto: non di notte", "Ascolto: spento"},
+        {"Listening: always on", "Listening: night off", "Listening: off"},
     };
     const char *labels[2] = {PET_TR("Lingua: Italiano", "Language: English"),
                              WAKE_LABELS[pet_lang][ui.wake_mode % PET_WAKE_COUNT]};
