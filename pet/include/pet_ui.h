@@ -61,6 +61,9 @@ typedef struct {
     /* optional: the owner did an action from the menu (not pet_ui_do), called
      * once its animation is over. r->msg is what the pet said. */
     void (*acted)(pet_action_t action, int arg, int arg2, const pet_result_t *r);
+    /* optional: forget the saved Wi-Fi and go back to the setup hotspot (the
+     * device restarts). The pet is saved first and kept. NULL hides the option. */
+    void (*reset_wifi)(void);
 } pet_platform_t;
 
 /* Build the UI on `parent` (a 200x200 screen) and load or create the pet. */

@@ -96,6 +96,14 @@ void PlatformSaveWakeMode(int mode) {
 
 int PlatformPower(pet_power_t* out) { return PetDisplay::get_power ? PetDisplay::get_power(out) : 0; }
 
+// The owner confirmed "Reset Wi-Fi" (pet_ui saved the pet already). Runs in the
+// UI with the LVGL lock held: show what happens, the board does the rest.
+void PlatformResetWifi() {
+    pet_ui_notice(PET_TR("Wi-Fi dimenticato.\nMi riavvio e apro\nl'hotspot di setup...",
+                         "Wi-Fi forgotten.\nRestarting into the\nsetup hotspot..."));
+    if (PetDisplay::reset_wifi) PetDisplay::reset_wifi();
+}
+
 // Match `text` against an English template whose only placeholders are %s / %d, and on a
 // match write the Italian template with the same values into `out`.
 bool MatchTemplate(const char* tmpl, const char* it, const std::string& text, std::string& out) {
@@ -242,6 +250,7 @@ bool ShowsNotice(DeviceState s) {
 
 void (*PetDisplay::on_wake_mode_changed)() = nullptr;
 int (*PetDisplay::get_power)(pet_power_t* out) = nullptr;
+void (*PetDisplay::reset_wifi)() = nullptr;
 
 int PetDisplay::WakeMode() { return g_wake_mode; }
 
@@ -287,6 +296,7 @@ void PetDisplay::SetupUI() {
         .save_wake_mode = PlatformSaveWakeMode,
         .power = PlatformPower,
         .acted = PlatformActed,
+        .reset_wifi = PlatformResetWifi,
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);
