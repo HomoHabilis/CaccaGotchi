@@ -960,8 +960,12 @@ def step_train(cfg):
         "freq_mask_count": [1, 1],
         "eval_step_interval": int(cfg.get("eval_step_interval", 500)),
         "clip_duration_ms": cfg["clip_duration_ms"],
-        "target_minimization": float(cfg["target_false_accepts_per_hour"]),
-        "minimization_metric": "ambient_false_positives_per_hour",
+        # Keep the checkpoint with the best recall averaged over 0-2 false
+        # wakes per hour (it already accounts for false wakes at every
+        # cutoff). A hard false-wake target at cutoff 0.5 can lock in an
+        # early, half-trained checkpoint.
+        "target_minimization": 0.9,
+        "minimization_metric": None,
         "maximization_metric": "average_viable_recall",
     }
     yml = os.path.join(WORK, "training_parameters.yaml")
@@ -973,13 +977,14 @@ def step_train(cfg):
     env = dict(os.environ)
     env["PYTHONPATH"] = MWW_DIR + os.pathsep + env.get("PYTHONPATH", "")
     env.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+    train_flag = "0" if cfg.get("retest") else "1"
     cmd = [sys.executable, "-u", "-m", "microwakeword.model_train_eval",
            "--training_config", yml,
-           "--train", "1", "--restore_checkpoint", "1",
+           "--train", train_flag, "--restore_checkpoint", "1",
            "--test_tf_nonstreaming", "0", "--test_tflite_nonstreaming", "0",
            "--test_tflite_nonstreaming_quantized", "0", "--test_tflite_streaming", "0",
            "--test_tflite_streaming_quantized", "1",
-           "--use_weights", "best_weights",
+           "--use_weights", cfg.get("use_weights", "best_weights"),
            "mixednet",
            "--pointwise_filters", "64,64,64,64",
            "--repeat_in_block", "1, 1, 1, 1",
@@ -1144,6 +1149,13 @@ def step_setup(cfg):
         f"RAM {ram_bytes() / 1024**3:.0f} GB; CPUs {os.cpu_count()}")
 
 
+def step_retest(cfg):
+    """Re-convert and re-test without training, e.g. with the final weights:
+    caccawake.py retest (uses cfg "use_weights": best_weights | last_weights)."""
+    cfg["retest"] = True
+    step_train(cfg)
+
+
 STEPS = {
     "setup": step_setup,
     "samples": step_samples,
@@ -1151,6 +1163,7 @@ STEPS = {
     "features": step_features,
     "train": step_train,
     "export": step_export,
+    "retest": step_retest,
 }
 
 
