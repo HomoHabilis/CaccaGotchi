@@ -2,16 +2,42 @@ name: Firmware and emulator
 
 # Builds the real board firmware (V2) and runs the QEMU emulator checks
 # for the display and the over-the-air (OTA) update path. Nothing is flashed.
+#
+# What runs when:
+#   - Only changes to code that ends up in the firmware (or to these tests)
+#     start this workflow at all. Simulator, web, wake word and docs changes don't.
+#   - Every run builds the board firmware and does the boot + display check.
+#   - The long OTA update + rollback check (about 5 minutes) runs on a pull
+#     request only when it touches the update path (see "Decide which tests
+#     run"), or when the PR has the "full-ci" label.
+#   - Pushes to main, manual runs and releases (release.yml calls this file)
+#     always run everything.
 on:
   push:
     branches: [main]
-    paths-ignore: ["web/**", "tools/make_site.py", "**/*.md"]
+    paths:
+      - "firmware/**"
+      - "emulator/**"
+      - "pet/**"
+      - "!pet/test/**"
+      - "!**/*.md"
+      - ".github/workflows/firmware.yml"
   pull_request:
-    paths-ignore: ["web/**", "tools/make_site.py", "**/*.md"]
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - "firmware/**"
+      - "emulator/**"
+      - "pet/**"
+      - "!pet/test/**"
+      - "!**/*.md"
+      - ".github/workflows/firmware.yml"
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: firmware-${{ github.ref }}
+  # github.workflow is the caller's name when release.yml calls this file, so a
+  # release never cancels (or is cancelled by) the run for the push to main.
+  group: firmware-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -26,6 +52,49 @@ env:
   CCACHE_COMPILERCHECK: content
 
 jobs:
+  changes:
+    name: Decide which tests run
+    runs-on: ubuntu-latest
+    outputs:
+      ota: ${{ steps.decide.outputs.ota }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - id: decide
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: |
+          # Files whose change can affect downloading, installing, validating or
+          # rolling back an update, or the emulator test itself.
+          ota_paths='^(emulator/'
+          ota_paths+='|\.github/workflows/firmware\.yml'
+          ota_paths+='|firmware/main/(ota|application|assets|settings|system_info)\.(cc|h)'
+          ota_paths+='|firmware/main/(CMakeLists\.txt|Kconfig\.projbuild|idf_component\.yml)'
+          ota_paths+='|firmware/main/boards/caccagotchi/'
+          ota_paths+='|firmware/main/boards/common/'
+          ota_paths+='|firmware/partitions/'
+          ota_paths+='|firmware/sdkconfig'
+          ota_paths+='|firmware/CMakeLists\.txt'
+          ota_paths+='|firmware/scripts/build\.py)'
+          if [ "$EVENT" != pull_request ]; then
+            ota=true; why="$EVENT run: full suite"
+          elif [ "$FULL_LABEL" = true ]; then
+            ota=true; why='"full-ci" label'
+          elif hits=$(git diff --name-only "$BASE...$HEAD" | grep -E "$ota_paths"); then
+            ota=true; why="update path changed:"$'\n'"$hits"
+          else
+            ota=false; why="update path untouched: OTA + rollback check skipped (add the full-ci label to force it)"
+          fi
+          echo "ota=$ota" >> "$GITHUB_OUTPUT"
+          echo "OTA check: $ota ($why)"
+          { echo "### OTA + rollback emulator check: $ota"; echo; echo '```'; echo "$why"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   board:
     name: Build board ${{ matrix.variant }}
     runs-on: ubuntu-latest
@@ -84,7 +153,8 @@ jobs:
             size-${{ matrix.variant }}.txt
 
   emulator:
-    name: Emulator (display + OTA)
+    name: Emulator (display${{ needs.changes.outputs.ota == 'true' && ' + OTA' || '' }})
+    needs: changes
     runs-on: ubuntu-latest
     container: espressif/idf:release-v6.1
     steps:
@@ -110,9 +180,11 @@ jobs:
           echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
           echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
           ccache -z || true
-      - name: Build emulator firmware (base, newer, crashing)
+      - name: Build emulator firmware (base${{ needs.changes.outputs.ota == 'true' && ', newer, crashing' || ' only' }})
         working-directory: firmware
         shell: bash
+        env:
+          RUN_OTA: ${{ needs.changes.outputs.ota }}
         run: |
           . $IDF_PATH/export.sh
           mkdir -p ../emu
@@ -123,6 +195,8 @@ jobs:
           }
           build caccagotchi-qemu 2.6.0
           cp build/merged-binary.bin ../emu/base-merged.bin
+          # The two update images are only needed by the OTA check.
+          [ "$RUN_OTA" = true ] || exit 0
           build caccagotchi-qemu 2.6.1
           cp build/xiaozhi.bin ../emu/good-app.bin
           # Same configuration; 2.7.0 is CONFIG_CACCAGOTCHI_QEMU_CRASH_VERSION, so
@@ -147,7 +221,7 @@ jobs:
           . $IDF_PATH/export.sh
           python3 emulator/qemu_test.py boot --flash emu/base-merged.bin --out emu/boot
       - name: OTA update and rollback check
-        if: always()
+        if: always() && needs.changes.outputs.ota == 'true'
         shell: bash
         run: |
           . $IDF_PATH/export.sh

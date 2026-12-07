@@ -10,7 +10,7 @@ name: Pages
 on:
   push:
     branches: ["**"]
-    paths-ignore: ["firmware/**", "emulator/**"]
+    paths-ignore: ["firmware/**", "emulator/**", "wakeword/**"]
   workflow_dispatch:
 
 permissions:
