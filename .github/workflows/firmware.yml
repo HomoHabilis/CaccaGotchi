@@ -65,7 +65,9 @@ jobs:
           idf.py size-components > ../size-components-${{ matrix.variant }}.txt
           head -45 ../size-components-${{ matrix.variant }}.txt
           # Why some libraries are linked at all (first object that needed them)
-          grep -A1 -E "lib(78__esp-ml307|esp_new_jpeg|esp_image_effects|wakenet|esp_stdio|espressif__esp-tflite-micro)\.a\(" build/xiaozhi.map | head -60 || true
+          grep -A1 -E "lib(esp_new_jpeg|esp_image_effects)\.a\(" build/xiaozhi.map | head -40 || true
+          # Optimization flags esp-tflite-micro was really compiled with
+          python3 -c "import json; c=[e['command'] for e in json.load(open('build/compile_commands.json')) if e['file'].endswith('micro_interpreter.cc')]; print([f for f in c[0].split() if f.startswith('-O')] if c else 'not found')" || true
           mkdir -p ../dist
           cp build/merged-binary.bin ../dist/caccagotchi-${{ matrix.variant }}-merged.bin
           cp build/xiaozhi.bin ../dist/caccagotchi-${{ matrix.variant }}-app.bin
