@@ -110,7 +110,7 @@ def sh(cmd):
 sh("pip install -q piper-tts==1.9.0 edge-tts==7.4.2 audiomentations mmap_ninja pymicro-features "
    "webrtcvad-wheels ai-edge-litert 'tensorflow>=2.18' tensorboard datasets huggingface_hub "
    "pyarrow soundfile scipy pyyaml "
-   "'git+https://github.com/whatsnowplaying/audio-metadata@d4ebb238e6a401bb1a5aaaac60c9e2b3cb30929f'")
+   "'audio-metadata @ https://github.com/whatsnowplaying/audio-metadata/archive/d4ebb238e6a401bb1a5aaaac60c9e2b3cb30929f.zip'")
 sh("which ffmpeg || (apt-get -qq update && apt-get -qq install -y ffmpeg)")
 
 def run(step):

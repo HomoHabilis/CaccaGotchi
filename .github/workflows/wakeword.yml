@@ -15,6 +15,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Syntax
-        run: python -m py_compile wakeword/caccawake.py wakeword/build_notebook.py
+        run: python -m py_compile wakeword/caccawake.py wakeword/build_notebook.py && bash -n wakeword/train_local.sh
       - name: Notebook matches caccawake.py
         run: python wakeword/build_notebook.py --check

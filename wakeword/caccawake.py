@@ -227,6 +227,21 @@ def normalize(audio, peak=0.9):
     return audio * (peak / m) if m > 1e-4 else audio
 
 
+_FFMPEG = None
+
+
+def ffmpeg_bin():
+    """System ffmpeg, else the one bundled with the imageio-ffmpeg package (Mac)."""
+    global _FFMPEG
+    if _FFMPEG is None:
+        _FFMPEG = shutil.which("ffmpeg")
+        if not _FFMPEG:
+            import imageio_ffmpeg
+
+            _FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+    return _FFMPEG
+
+
 def ffmpeg_decode(path_or_bytes):
     """Decode any audio file (or bytes) to 16 kHz mono float32 with ffmpeg."""
     import numpy as np
@@ -236,7 +251,7 @@ def ffmpeg_decode(path_or_bytes):
     else:
         src, data = path_or_bytes, None
     p = subprocess.run(
-        ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", src, "-ac", "1", "-ar", str(SR),
+        [ffmpeg_bin(), "-nostdin", "-loglevel", "error", "-i", src, "-ac", "1", "-ar", str(SR),
          "-f", "s16le", "pipe:1"],
         input=data, capture_output=True, check=True,
     )
@@ -301,7 +316,18 @@ def _piper_job(args):
 
     rng = random.Random(seed)
     if voice_path not in _PIPER:
-        _PIPER[voice_path] = PiperVoice.load(voice_path)
+        voice = PiperVoice.load(voice_path)
+        try:  # one thread per worker: the pool already uses every core
+            import onnxruntime as ort
+
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = 1
+            so.inter_op_num_threads = 1
+            object.__setattr__(voice, "session", ort.InferenceSession(
+                str(voice_path), sess_options=so, providers=["CPUExecutionProvider"]))
+        except Exception:  # noqa: BLE001
+            pass
+        _PIPER[voice_path] = voice
     if "_espeak" not in _PIPER:
         _PIPER["_espeak"] = EspeakPhonemizer()
     voice = _PIPER[voice_path]
@@ -343,7 +369,9 @@ def gen_piper(jobs, desc):
     done, t0 = 0, time.time()
     import multiprocessing as mp
 
-    with mp.get_context("fork").Pool(workers) as pool:
+    # macOS can't safely fork after native libraries start threads: spawn there.
+    ctx = mp.get_context(os.environ.get("CACCAWAKE_MP") or ("spawn" if sys.platform == "darwin" else "fork"))
+    with ctx.Pool(workers) as pool:
         for i, _ in enumerate(pool.imap_unordered(_piper_job, jobs, chunksize=8), 1):
             done += 1
             if i % 500 == 0 or i == len(jobs):
@@ -1027,9 +1055,31 @@ def step_export(cfg):
 # --------------------------------------------------------------------------
 
 def step_setup(cfg):
-    if not os.path.isdir(os.path.join(MWW_DIR, ".git")):
+    # Fixed upstream commit: with git when present, else as a tarball (a Mac
+    # without the Xcode tools has no working git).
+    stamp = os.path.join(MWW_DIR, ".caccawake_commit")
+    has_git = bool(shutil.which("git"))
+    if sys.platform == "darwin":  # /usr/bin/git is a stub that pops up an installer
+        has_git = has_git and subprocess.run(["xcode-select", "-p"], capture_output=True).returncode == 0
+    if not (os.path.exists(stamp) and open(stamp).read().strip() == MWW_COMMIT) and has_git:
+        shutil.rmtree(MWW_DIR, ignore_errors=True)
         subprocess.run(["git", "clone", "-q", "https://github.com/kahrendt/microWakeWord", MWW_DIR], check=True)
-    subprocess.run(["git", "-C", MWW_DIR, "checkout", "-q", MWW_COMMIT], check=True)
+        subprocess.run(["git", "-C", MWW_DIR, "checkout", "-q", MWW_COMMIT], check=True)
+        with open(stamp, "w") as f:
+            f.write(MWW_COMMIT)
+    if not (os.path.exists(stamp) and open(stamp).read().strip() == MWW_COMMIT):
+        shutil.rmtree(MWW_DIR, ignore_errors=True)
+        tgz = download(f"https://github.com/kahrendt/microWakeWord/archive/{MWW_COMMIT}.tar.gz",
+                       MWW_DIR.rstrip("/") + ".tar.gz")
+        tmp = MWW_DIR.rstrip("/") + ".extract"
+        shutil.rmtree(tmp, ignore_errors=True)
+        with tarfile.open(tgz) as t:
+            t.extractall(tmp, filter="data") if sys.version_info >= (3, 12) else t.extractall(tmp)
+        shutil.move(os.path.join(tmp, os.listdir(tmp)[0]), MWW_DIR)
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.remove(tgz)
+        with open(stamp, "w") as f:
+            f.write(MWW_COMMIT)
     utils = os.path.join(MWW_DIR, "microwakeword", "utils.py")
     src = open(utils).read()
     old = "            assert spectrogram.shape[0] % stride == 0"
@@ -1043,7 +1093,10 @@ def step_setup(cfg):
                              capture_output=True, text=True).stdout.strip()
     except FileNotFoundError:
         gpu = ""
-    log(f"GPU: {gpu or 'none (training will be slow: Runtime > Change runtime type > T4 GPU)'}; "
+    if not gpu:
+        gpu = ("none: training on the Mac's CPU" if sys.platform == "darwin"
+               else "none (training will be slow: Runtime > Change runtime type > T4 GPU)")
+    log(f"GPU: {gpu}; "
         f"RAM {ram_bytes() / 1024**3:.0f} GB; CPUs {os.cpu_count()}")
 
 

@@ -10,6 +10,22 @@ trained in Google Colab with no setup.
 3. You get `ciao_caccagotchi.tflite` + `ciao_caccagotchi.json` (zipped), downloaded
    and also saved in `MyDrive/CaccaGotchi_wakeword/`.
 
+### Or on a Mac (Apple Silicon)
+
+Same result, no Colab. In Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/HomoHabilis/CaccaGotchi/main/wakeword/train_local.sh -o train_local.sh
+bash train_local.sh
+```
+
+It installs everything into `~/CaccaGotchi_wakeword` (Python via `uv`, no Xcode
+or Homebrew needed), keeps the Mac awake, and puts the model in
+`~/CaccaGotchi_wakeword/output`. Recordings are read from Google Drive for
+desktop's `CaccaGotchi_wakeword/my_recordings` if it's installed, otherwise
+from `~/CaccaGotchi_wakeword/my_recordings`. Settings: `~/CaccaGotchi_wakeword/config.json`.
+Run it again to resume after an interruption.
+
 Optional: put recordings of real people saying the wake word in
 `MyDrive/CaccaGotchi_wakeword/my_recordings/` and run it again. About 20 takes
 per person, any audio format; one long file with pauses between takes is fine.
@@ -38,6 +54,7 @@ per person, any audio format; one long file with pauses between takes is fine.
 
 - `train_wake_word.ipynb`: the Colab notebook (generated, don't edit by hand)
 - `caccawake.py`: all the steps (`setup`, `samples`, `augdata`, `features`, `train`, `export`)
+- `train_local.sh`: the same steps on a Mac, from Terminal
 - `build_notebook.py`: rebuilds the notebook from `caccawake.py`; `--check` verifies it is current
 
 Data used for augmentation and negatives has mixed licenses, so treat the
