@@ -1,0 +1,20 @@
+name: Wake word notebook
+
+on:
+  push:
+    paths: ["wakeword/**", ".github/workflows/wakeword.yml"]
+  pull_request:
+    paths: ["wakeword/**", ".github/workflows/wakeword.yml"]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Syntax
+        run: python -m py_compile wakeword/caccawake.py wakeword/build_notebook.py && bash -n wakeword/train_local.sh
+      - name: Notebook matches caccawake.py
+        run: python wakeword/build_notebook.py --check
