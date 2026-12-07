@@ -128,6 +128,109 @@
     status.textContent = JSON.stringify(JSON.parse(M.UTF8ToString(M._sim_status_json())), null, 1);
   }, 500);
 
+  // ---- wake word test: the firmware's detector on the browser microphone ----
+  const micBtn = document.getElementById("mic"), level = document.getElementById("level");
+  const meter = level.parentElement, mark = document.getElementById("mark");
+  const stateEl = document.getElementById("mwwstate"), heardList = document.getElementById("heard");
+  const cutoffEl = document.getElementById("cutoff"), cutoffV = document.getElementById("cutoffv");
+  const device = document.querySelector(".device");
+  cutoffEl.value = localStorage.getItem("caccagotchi.cutoff") || 97;
+  const vol = document.getElementById("vol");
+  let W8 = null, mic = null, bufPtr = 0, peakVol = 0;
+  const showCutoff = () => { cutoffV.textContent = cutoffEl.value + "%"; mark.style.left = cutoffEl.value + "%"; };
+  showCutoff();
+
+  async function loadDetector() {
+    if (!W8) {
+      W8 = await CaccaWake();
+      const model = new Uint8Array(await (await fetch("ciao_caccagotchi.tflite")).arrayBuffer());
+      W8.modelPtr = W8._mww_alloc(model.length);
+      W8.HEAPU8.set(model, W8.modelPtr);
+      W8.modelLen = model.length;
+      bufPtr = W8._mww_alloc(512 * 2);
+    }
+    if (!W8._mww_init(W8.modelPtr, W8.modelLen, Number(cutoffEl.value), 5)) throw new Error("model failed to load");
+  }
+  cutoffEl.oninput = showCutoff;
+  cutoffEl.onchange = async () => {
+    localStorage.setItem("caccagotchi.cutoff", cutoffEl.value);
+    if (mic) await loadDetector(); // restarts the detector with the new cutoff
+  };
+
+  async function openContext(stream) {
+    // 16 kHz like the board; browsers that can't mix rates get the native rate
+    // and the worklet resamples.
+    for (const opts of [{ sampleRate: 16000 }, {}]) {
+      let ctx;
+      try {
+        ctx = new AudioContext(opts);
+        await ctx.audioWorklet.addModule("mic-worklet.js");
+        const src = ctx.createMediaStreamSource(stream);
+        const node = new AudioWorkletNode(ctx, "mic-capture");
+        src.connect(node);
+        return { ctx, node };
+      } catch (e) {
+        if (ctx) ctx.close();
+      }
+    }
+    throw new Error("this browser can't capture audio");
+  }
+
+  function heard() {
+    const li = document.createElement("li");
+    li.textContent = `Heard at ${new Date().toLocaleTimeString()}`;
+    heardList.prepend(li);
+    device.classList.add("heard");
+    setTimeout(() => device.classList.remove("heard"), 1200);
+    beep(1);
+    if (navigator.vibrate) navigator.vibrate([40, 60, 40]);
+  }
+
+  async function startMic() {
+    stateEl.textContent = "Starting...";
+    await loadDetector();
+    // Raw audio, as the board's mic gives it (no browser noise suppression or gain).
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+    const { ctx, node } = await openContext(stream);
+    mic = { stream, ctx, node };
+    node.port.onmessage = (e) => {
+      for (let i = 0; i < e.data.length; i++) peakVol = Math.max(peakVol, Math.abs(e.data[i]));
+      W8.HEAP16.set(e.data, bufPtr >> 1);
+      if (W8._mww_feed(bufPtr, e.data.length)) heard();
+    };
+    const tick = () => {
+      if (!mic) return;
+      const p = W8._mww_take_peak() * 100 / 255;
+      level.style.width = p + "%";
+      vol.style.width = Math.min(100, Math.sqrt(peakVol / 32768) * 100) + "%";
+      peakVol = 0;
+      meter.classList.toggle("hit", p >= Number(cutoffEl.value));
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    stateEl.textContent = `Listening (${ctx.sampleRate} Hz${ctx.sampleRate === 16000 ? "" : ", resampled to 16 kHz"}). ` +
+      "The bar is the model's score; it has to stay above the red line for a moment.";
+    micBtn.textContent = "\u23F9 Stop listening";
+  }
+
+  function stopMic() {
+    if (!mic) return;
+    mic.stream.getTracks().forEach((t) => t.stop());
+    mic.ctx.close();
+    mic = null;
+    level.style.width = "0";
+    vol.style.width = "0";
+    stateEl.textContent = "Off";
+    micBtn.textContent = "\u{1F3A4} Start listening";
+  }
+
+  micBtn.onclick = async () => {
+    if (mic) return stopMic();
+    try { await startMic(); } catch (e) { stopMic(); stateEl.textContent = "Could not start: " + e.message; }
+  };
+
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});
   }

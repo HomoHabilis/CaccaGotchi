@@ -29,6 +29,20 @@
     <p class="help">BOOT: next &middot; hold: back (talk on home) &nbsp; PWR: choose</p>
   </div>
 
+  <section id="wake" class="card">
+    <h3>Wake word test</h3>
+    <p class="note">Say <strong>"Ciao CaccaGotchi"</strong>. The same detector and model as the firmware
+      listen to this device's microphone (no echo cancellation here).</p>
+    <div class="row">
+      <button id="mic">&#127908; Start listening</button>
+      <label class="check">Cutoff <input type="range" id="cutoff" min="50" max="99" value="97"> <b id="cutoffv">97%</b></label>
+    </div>
+    <div class="meter thin" aria-label="Microphone level"><i id="vol"></i></div>
+    <div class="meter" aria-label="Wake word score"><i id="level"></i><span id="mark"></span></div>
+    <p class="note" id="mwwstate">Off</p>
+    <ol id="heard"></ol>
+  </section>
+
   <details id="dev">
     <summary>Developer tools</summary>
     <section>
@@ -82,9 +96,10 @@
       <pre id="status">{}</pre>
     </section>
   </details>
-  <p class="foot">Simulator of the <a href="https://github.com/HomoHabilis/CaccaGotchi">CaccaGotchi</a> firmware UI &middot; same C code as the device &middot; <span id="build">build 928fada</span></p>
+  <p class="foot">Simulator of the <a href="https://github.com/HomoHabilis/CaccaGotchi">CaccaGotchi</a> firmware UI &middot; same C code as the device &middot; <span id="build">build 1811f66</span></p>
 </main>
 <script src="caccagotchi.js"></script>
+<script src="mww.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
