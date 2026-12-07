@@ -362,6 +362,16 @@ void PetDisplay::SetChatMessage(const char* role, const char* content) {
     // whole-message templates are translated, never the AI's own words.
     std::string translated;
     if (strcmp(role, "assistant") == 0 && LocalizeTemplate(text, translated)) text = translated;
+    // The role text spells the name the way it is said ("CaccaGòcci"), so the
+    // voice says it right; on screen it is CaccaGotchi.
+    if (strcmp(role, "assistant") == 0) {
+        static const char* const kSpoken[] = {"CaccaGòcci", "Caccagòcci", "CaccaGocci", "Caccagocci"};
+        for (const char* spoken : kSpoken) {
+            for (size_t at = text.find(spoken); at != std::string::npos; at = text.find(spoken, at)) {
+                text.replace(at, strlen(spoken), "CaccaGotchi");
+            }
+        }
+    }
     if (text.size() > 90) {
         size_t cut = 87;
         while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) cut--;  // UTF-8
