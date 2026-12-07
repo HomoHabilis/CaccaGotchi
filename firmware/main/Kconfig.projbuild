@@ -919,6 +919,15 @@ config CACCAGOTCHI_DEV_AUDIO_TRACE_PERIOD_MS
     range 200 10000
     default 1000
 
+config CACCAGOTCHI_DEV_PCM_DUMP
+    bool "CaccaGotchi dev: record what the speaker is sent"
+    default n
+    help
+        Development only. Keeps the first 2 s of audio sent to the speaker
+        after each silence (in PSRAM) and prints it as PCM lines (base64);
+        tools/dev/epd_capture.py saves each one as a WAV file. Compares
+        what the firmware played with what came out of the speaker.
+
 config CACCAGOTCHI_DEV_POWER_TRACE
     bool "CaccaGotchi dev: log where the power goes (for battery work)"
     depends on PM_ENABLE

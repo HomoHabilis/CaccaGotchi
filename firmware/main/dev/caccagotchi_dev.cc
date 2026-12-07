@@ -2,7 +2,7 @@
 #include "caccagotchi_dev.h"
 
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE || CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || \
-    CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
+    CONFIG_CACCAGOTCHI_DEV_POWER_TRACE || CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
 
 #include <atomic>
 #include <cstdio>
@@ -21,6 +21,7 @@
 #include <freertos/semphr.h>
 #include <lwip/inet.h>
 #include <lwip/sockets.h>
+#include <mbedtls/base64.h>
 #include <cstdarg>
 
 #include "application.h"
@@ -749,7 +750,73 @@ static void PowerTask(void*) {
 }
 #endif  // CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
 
+#if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
+// ---------------------------------------------------------------- PCM dump
+// The first 2 s sent to the speaker after at least 1 s of silence, kept in
+// PSRAM, then printed by a priority-1 task: PCM_BEGIN, PCM lines of 128
+// samples (short enough for netlog), PCM_END.
+static constexpr int kPcmMaxSamples = 2 * 24000 * 2;  // 2 s, 24 kHz, up to stereo
+static int16_t* pcm_buf_ = nullptr;
+static size_t pcm_len_ = 0, pcm_want_ = 0;
+static int pcm_rate_ = 0, pcm_channels_ = 1;
+static int64_t pcm_last_us_ = 0, pcm_start_us_ = 0;
+static uint32_t pcm_id_ = 0;
+static std::atomic<int> pcm_state_{0};  // 0 idle/recording, 1 full (task prints), 2 printing
+static TaskHandle_t pcm_task_ = nullptr;
+
+void PcmOut(const int16_t* samples, size_t count, int sample_rate, int channels) {
+    int64_t now = esp_timer_get_time();
+    bool new_start = now - pcm_last_us_ > 1000000;
+    pcm_last_us_ = now;
+    if (!pcm_buf_ || pcm_state_.load() != 0) return;
+    if (new_start) {
+        pcm_len_ = 0;
+        pcm_rate_ = sample_rate;
+        pcm_channels_ = channels > 0 ? channels : 1;
+        pcm_want_ = (size_t)sample_rate * pcm_channels_ * 2;
+        if (pcm_want_ > (size_t)kPcmMaxSamples) pcm_want_ = kPcmMaxSamples;
+        pcm_start_us_ = now;
+    }
+    if (pcm_want_ == 0 || pcm_len_ >= pcm_want_) return;
+    size_t n = count < pcm_want_ - pcm_len_ ? count : pcm_want_ - pcm_len_;
+    memcpy(pcm_buf_ + pcm_len_, samples, n * sizeof(int16_t));
+    pcm_len_ += n;
+    if (pcm_len_ >= pcm_want_) {
+        pcm_state_ = 1;
+        xTaskNotifyGive(pcm_task_);
+    }
+}
+
+static void PcmTask(void*) {
+    static char line[400];
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (pcm_state_.load() != 1) continue;
+        pcm_state_ = 2;
+        uint32_t id = ++pcm_id_;
+        ESP_LOGI(TAG, "PCM_BEGIN id=%lu t_ms=%lld rate=%d channels=%d samples=%u", (unsigned long)id,
+                 pcm_start_us_ / 1000, pcm_rate_, pcm_channels_, (unsigned)pcm_len_);
+        for (size_t i = 0; i < pcm_len_; i += 128) {
+            size_t n = pcm_len_ - i < 128 ? pcm_len_ - i : 128;
+            size_t out = 0;
+            mbedtls_base64_encode((unsigned char*)line, sizeof(line), &out, (const unsigned char*)(pcm_buf_ + i),
+                                  n * sizeof(int16_t));
+            line[out] = 0;
+            ESP_LOGI(TAG, "PCM id=%lu i=%u b64=%s", (unsigned long)id, (unsigned)i, line);
+            vTaskDelay(pdMS_TO_TICKS(3));
+        }
+        ESP_LOGI(TAG, "PCM_END id=%lu", (unsigned long)id);
+        pcm_want_ = 0;
+        pcm_state_ = 0;
+    }
+}
+#endif  // CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
+
 void Start() {
+#if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
+    pcm_buf_ = (int16_t*)heap_caps_malloc(kPcmMaxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    xTaskCreate(PcmTask, "dev_pcm", 3072, nullptr, 1, &pcm_task_);
+#endif
 #if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
     xTaskCreate(PowerTask, "dev_power", 4096, nullptr, 1, nullptr);
 #endif

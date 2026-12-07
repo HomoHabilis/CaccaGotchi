@@ -380,6 +380,10 @@ void AudioService::AudioOutputTask() {
         caccagotchi_dev::AudioOutputStart(task.pcm.size(), codec_->output_sample_rate(), dev_decq,
                                           dev_playq);
 #endif
+#if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
+        caccagotchi_dev::PcmOut(task.pcm.data(), task.pcm.size(), codec_->output_sample_rate(),
+                                codec_->output_channels());
+#endif
         codec_->OutputData(task.pcm);
 #if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
         caccagotchi_dev::AudioOutputEnd();

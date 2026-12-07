@@ -24,6 +24,7 @@ Then in every new terminal: `. tools/dev/env.sh` (loads ESP-IDF, sets `ESPPORT`)
 | `tools/dev/build.sh` | release build, same as CI (V2, en-US + pet in Italian) |
 | `tools/dev/build.sh --dev` | + [`sdkconfig.dev`](sdkconfig.dev): refresh timings, screen dump, CPU stats, no light sleep, crash halts for GDB |
 | `tools/dev/build.sh --dev --power` | + [`sdkconfig.power`](sdkconfig.power): release power settings plus a `POWER` trace every 10 s (see Battery below) |
+| `tools/dev/build.sh --dev --pcm` | + [`sdkconfig.pcm`](sdkconfig.pcm): record what the speaker is sent, as WAV files (combines with `--power`/`--audio`) |
 | `tools/dev/build.sh --dev --fast` | rebuild after a code change, keep the configuration |
 | `tools/dev/flash_app.py` | **flash safely**: app + assets only, into the slot the board boots now. Never writes NVS (Wi-Fi, pet) or otadata. Backs up the whole flash first (once a day) to `~/caccagotchi-backups/` |
 | `tools/dev/flash_app.py --no-assets` | app only |
@@ -154,6 +155,20 @@ tools/dev/power_model.py out/capture/power.log
   The log then keeps coming while USB is down in light sleep. Each line costs
   a Wi-Fi packet, so the figures read a little high while it is on. Allow
   incoming UDP for Python if the macOS firewall asks.
+
+## Speaker audio: what the firmware actually played
+
+```bash
+tools/dev/build.sh --dev --power --pcm && tools/dev/flash_app.py --no-assets
+tools/dev/epd_capture.py --say "Ciao, come stai?"
+```
+
+With `--pcm`, the first 2 s sent to the speaker after each silence are kept in
+PSRAM and printed as `PCM` lines; `epd_capture.py` saves each one to
+`out/capture/pcm/pcm_NNN_t<ms>.wav`. Compare with a phone recording of the
+speaker: noise in the WAV came from the server or the decoder; noise only in
+the recording comes from the codec, its clock or the amplifier. (A noisy
+burst at the start of answers turned out to be the AI saying "Zzz...".)
 
 eFuses: `env.sh` blocks `espefuse` and `idf.py efuse-*/secure-*/erase-flash`,
 and `build.sh` refuses any configuration that enables secure boot or flash

@@ -31,6 +31,11 @@ void AudioOutputStart(size_t samples, int sample_rate, size_t decode_queue_size,
 void AudioOutputEnd();
 #endif
 
+#if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
+// Audio about to go to the speaker (interleaved samples), from AudioService.
+void PcmOut(const int16_t* samples, size_t count, int sample_rate, int channels);
+#endif
+
 #if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
 // The e-paper panel's BUSY wait (a refresh), from the display driver.
 void EpdBusy(bool busy);

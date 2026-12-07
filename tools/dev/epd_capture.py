@@ -31,12 +31,16 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 import zlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 FRAME_RE = re.compile(r"EPD_FRAME n=(\d+) t_ms=(-?\d+) w=(\d+) h=(\d+) b64=(\S+)")
 REFRESH_RE = re.compile(r"EPD_REFRESH (.*)")
 AUDIO_RE = re.compile(r"(AUDIO_CUT|AUDIO_STAT) (.*)")
+PCM_BEGIN_RE = re.compile(r"PCM_BEGIN id=(\d+) t_ms=(-?\d+) rate=(\d+) channels=(\d+) samples=(\d+)")
+PCM_RE = re.compile(r"PCM id=(\d+) i=(\d+) b64=(\S+)")
+PCM_END_RE = re.compile(r"PCM_END id=(\d+)")
 SEQ_RE = re.compile(r"wrong sequence: (\d+), expected: (\d+)")
 STATE_RE = re.compile(r"State: (\w+) -> (\w+)")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -86,6 +90,7 @@ tick()
 
 class Capture:
     def __init__(self, out, scale, elf):
+        self.pcm_cur = None
         self.out = out
         self.scale = scale
         self.elf = elf
@@ -115,8 +120,43 @@ class Capture:
             json.dump({"frames": self.frames, "frame": self.last, "n": self.last_n, "refresh": self.refresh[-50:]}, f)
         os.replace(tmp, os.path.join(self.out, "status.json"))
 
+    def pcm(self, clean):
+        """PCM_BEGIN / PCM / PCM_END (build with CONFIG_CACCAGOTCHI_DEV_PCM_DUMP):
+        what the firmware sent to the speaker, saved as out/capture/pcm/*.wav."""
+        m = PCM_BEGIN_RE.search(clean)
+        if m:
+            self.pcm_cur = {"id": m[1], "t_ms": m[2], "rate": int(m[3]), "ch": int(m[4]),
+                            "n": int(m[5]), "chunks": {}}
+            return True
+        m = PCM_RE.search(clean)
+        if m:
+            if self.pcm_cur and m[1] == self.pcm_cur["id"]:
+                try:
+                    self.pcm_cur["chunks"][int(m[2])] = base64.b64decode(m[3])
+                except ValueError:
+                    pass
+            return True
+        m = PCM_END_RE.search(clean)
+        if m:
+            c, self.pcm_cur = self.pcm_cur, None
+            if not c or m[1] != c["id"]:
+                return True
+            data = b"".join(c["chunks"][i] for i in sorted(c["chunks"]))
+            missing = c["n"] * 2 - len(data)
+            os.makedirs(os.path.join(self.out, "pcm"), exist_ok=True)
+            name = os.path.join(self.out, "pcm", f"pcm_{int(c['id']):03d}_t{c['t_ms']}ms.wav")
+            with wave.open(name, "wb") as w:
+                w.setnchannels(c["ch"]); w.setsampwidth(2); w.setframerate(c["rate"])
+                w.writeframes(data)
+            note = f" ({missing // 2} samples missing)" if missing > 0 else ""
+            print(f"[capture] speaker audio -> {name}{note}")
+            return True
+        return False
+
     def line(self, text):
         clean = ANSI_RE.sub("", text)
+        if "PCM" in clean and self.pcm(clean):
+            return
         m = FRAME_RE.search(clean)
         if m:
             n, t_ms, w, h, b64 = int(m[1]), int(m[2]), int(m[3]), int(m[4]), m[5]
