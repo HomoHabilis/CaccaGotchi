@@ -630,6 +630,45 @@ def _convert_many(paths, outdir, max_s=None):
     return n
 
 
+def parquet_audio_to_wavs(pq_path, outdir, prefix, max_s=None):
+    """Decode the audio column of a Hugging Face parquet file into 16 kHz wavs."""
+    import pyarrow.parquet as pqm
+
+    os.makedirs(outdir, exist_ok=True)
+    f = pqm.ParquetFile(pq_path)
+    col = next((c for c in f.schema_arrow.names if c.lower() == "audio"), None)
+    if col is None:
+        return 0
+    n = 0
+
+    def one(item):
+        i, row = item
+        data = row.get("bytes") if isinstance(row, dict) else None
+        if not data:
+            return 0
+        out = os.path.join(outdir, f"{prefix}_{i:06d}.wav")
+        if os.path.exists(out):
+            return 1
+        try:
+            a = ffmpeg_decode(data)
+            if max_s:
+                a = a[: int(max_s * SR)]
+            if a.size > 0.1 * SR:
+                write_wav(out, a)
+                return 1
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
+
+    i = 0
+    with cf.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) * 2)) as ex:
+        for batch in f.iter_batches(batch_size=256, columns=[col]):
+            rows = batch.column(0).to_pylist()
+            n += sum(ex.map(one, enumerate(rows, start=i)))
+            i += len(rows)
+    return n
+
+
 def get_rirs():
     out = os.path.join(WORK, "aug", "mit_rirs")
     if os.path.isdir(out) and count_wavs(out) > 100:
@@ -643,21 +682,8 @@ def get_rirs():
                    if p.lower().endswith((".wav", ".flac", ".mp3", ".ogg"))]
     n = _convert_many(audio_files, out) if audio_files else 0
     # Some dataset revisions store audio inside parquet files.
-    for pq in glob.glob(os.path.join(d, "**", "*.parquet"), recursive=True):
-        import pyarrow.parquet as pqm
-
-        table = pqm.read_table(pq)
-        col = next((c for c in table.column_names if c.lower() == "audio"), None)
-        if col is None:
-            continue
-        for i, row in enumerate(table.column(col).to_pylist()):
-            data = row.get("bytes") if isinstance(row, dict) else None
-            if data:
-                try:
-                    write_wav(os.path.join(out, f"rir_{os.path.basename(pq)}_{i}.wav"), ffmpeg_decode(data))
-                    n += 1
-                except Exception:  # noqa: BLE001
-                    pass
+    for k, pq in enumerate(sorted(glob.glob(os.path.join(d, "**", "*.parquet"), recursive=True))):
+        n += parquet_audio_to_wavs(pq, out, f"rir{k}")
     log(f"room echoes: {count_wavs(out)} impulse responses")
 
 
@@ -665,16 +691,13 @@ def get_audioset():
     out = os.path.join(WORK, "aug", "audioset_16k")
     if os.path.isdir(out) and count_wavs(out) > 100:
         return
-    tar = download(f"{HF}/datasets/agkphysics/AudioSet/resolve/main/data/bal_train09.tar",
-                   os.path.join(WORK, "aug", "bal_train09.tar"))
-    src = os.path.join(WORK, "aug", "audioset_src")
-    with tarfile.open(tar) as t:
-        t.extractall(src, filter="data") if sys.version_info >= (3, 12) else t.extractall(src)
-    files = glob.glob(os.path.join(src, "**", "*.flac"), recursive=True)
-    n = _convert_many(files, out)
+    # One ~700 MB shard of AudioSet's balanced set (~500 ten-second clips of
+    # everyday sounds). The dataset is stored as parquet since 2025.
+    pq = download(f"{HF}/datasets/agkphysics/AudioSet/resolve/main/data/bal_train/09.parquet",
+                  os.path.join(WORK, "aug", "audioset_bal_train_09.parquet"))
+    n = parquet_audio_to_wavs(pq, out, "audioset")
     log(f"noise: {n} AudioSet clips")
-    shutil.rmtree(src, ignore_errors=True)
-    os.remove(tar)
+    os.remove(pq)
 
 
 def get_fma():
@@ -709,11 +732,23 @@ def get_negatives():
 
 def step_augdata(cfg):
     jobs = [get_rirs, get_audioset, get_fma, get_negatives]
+    # Noise and music are nice to have; echoes and negatives are required.
+    optional = {"get_audioset", "get_fma"}
+    errors = []
     with cf.ThreadPoolExecutor(len(jobs)) as ex:
         futs = {ex.submit(j): j.__name__ for j in jobs}
         for f in cf.as_completed(futs):
-            f.result()
-            log(f"{futs[f]} done")
+            name = futs[f]
+            try:
+                f.result()
+                log(f"{name} done")
+            except Exception as e:  # noqa: BLE001
+                if name in optional:
+                    log(f"{name} failed ({e}); continuing without it")
+                else:
+                    errors.append(f"{name}: {e}")
+    if errors:
+        raise RuntimeError("; ".join(errors))
 
 
 # --------------------------------------------------------------------------
