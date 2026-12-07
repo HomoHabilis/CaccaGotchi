@@ -12,6 +12,7 @@ A humorous "poop health" virtual pet for the **Waveshare ESP32-S3-ePaper-1.54** 
 ## Upstream
 
 XiaoZhi is MIT licensed; see `firmware/LICENSE`. To pull upstream changes later, diff against the commit above.
+- `wakeword/` — Colab notebook that trains the Italian "Ciao CaccaGotchi" wake word (microWakeWord); see `wakeword/README.md`.
 - `emulator/` — QEMU-based checks of the display and over-the-air updates, run in GitHub Actions (see `emulator/README.md`).
 
 ## CaccaGotchi changes to the XiaoZhi base
