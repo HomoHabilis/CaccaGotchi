@@ -45,6 +45,10 @@ public:
     static bool VoiceAllowedNow();
     // Battery page on the Stats screen; set by the board.
     static int (*get_power)(pet_power_t* out);
+    // "Reset Wi-Fi" on the Stats screen's options page: forget the saved
+    // networks and restart into the setup hotspot. Set by the board; nullptr
+    // hides the option.
+    static void (*reset_wifi)();
 
 private:
     lv_timer_t* tick_timer_ = nullptr;

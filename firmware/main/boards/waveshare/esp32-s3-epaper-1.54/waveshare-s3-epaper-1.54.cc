@@ -8,6 +8,7 @@
 #include "codecs/es8311_audio_codec.h"
 #include "config.h"
 #include "wifi_board.h"
+#include <ssid_manager.h>
 #include "board_power_bsp.h"
 #include "custom_lcd_display.h"
 #include "lvgl.h"
@@ -331,6 +332,20 @@ class CustomBoard : public WifiBoard {
 #if CONFIG_CACCAGOTCHI_PET
         display_                      = new PetDisplay(NULL, NULL, EXAMPLE_LCD_WIDTH, EXAMPLE_LCD_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY, lcd_spi_data);
         PetDisplay::RegisterMcpTools(display_);
+        // Stats screen > options > Reset Wi-Fi: forget every saved network
+        // (only the Wi-Fi list: the pet, settings and the xiaozhi.me
+        // registration stay) and restart; with no network saved the board
+        // opens the setup hotspot.
+        PetDisplay::reset_wifi = [] {
+            xTaskCreate([](void*) {
+                vTaskDelay(pdMS_TO_TICKS(2500));  // let the e-paper show the notice
+                ESP_LOGI(TAG, "Reset Wi-Fi from the menu");
+                SsidManager::GetInstance().Clear();
+                auto& app = Application::GetInstance();
+                app.Schedule([&app]() { app.Reboot(); });
+                vTaskDelete(NULL);
+            }, "wifi_reset", 4096, nullptr, 2, nullptr);
+        };
 #else
         display_                      = new CustomLcdDisplay(NULL, NULL, EXAMPLE_LCD_WIDTH, EXAMPLE_LCD_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY, lcd_spi_data);
 #endif
@@ -388,7 +403,14 @@ class CustomBoard : public WifiBoard {
     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
         charging = false;
         discharging = !charging;
-        level = BatteryPercentFromMv(BatteryAverageMv());
+        int mv = BatteryAverageMv();
+        // CaccaGotchi: no usable reading (ADC failed, or no cell on the connector). A Li-ion
+        // cell below 3 V would have shut the board down already, so this is not "0%", and
+        // must not hold updates back (Ota::BatteryTooLowToUpdate).
+        if (mv < 3000) {
+            return false;
+        }
+        level = BatteryPercentFromMv(mv);
 
         return true;
     }

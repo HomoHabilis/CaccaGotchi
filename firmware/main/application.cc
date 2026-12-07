@@ -422,14 +422,27 @@ void Application::CheckAssetsVersion() {
     auto display = board.GetDisplay();
     auto& assets = Assets::GetInstance();
 
+    Settings settings("assets", true);
+    // Check if there is a new assets need to be downloaded
+    std::string download_url = settings.GetString("download_url");
+
+#if CONFIG_CACCAGOTCHI_OWN_UPDATES
+    // CaccaGotchi: keep the queued download for a later boot when the battery is low.
+    if (!download_url.empty() && Ota::BatteryTooLowToUpdate()) {
+        download_url.clear();
+    }
+    // CaccaGotchi: a damaged partition (download cut short by a power loss) is exactly
+    // what a queued download repairs, so only give up when there is nothing to download.
+    if (!assets.partition_valid() && download_url.empty()) {
+        ESP_LOGW(TAG, "Assets partition is not valid, running without it");
+        return;
+    }
+#else
     if (!assets.partition_valid()) {
         ESP_LOGW(TAG, "Assets partition is disabled for board %s", BOARD_NAME);
         return;
     }
-
-    Settings settings("assets", true);
-    // Check if there is a new assets need to be downloaded
-    std::string download_url = settings.GetString("download_url");
+#endif
 
     if (!download_url.empty()) {
         settings.EraseKey("download_url");

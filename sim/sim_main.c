@@ -138,6 +138,14 @@ static void plat_save_lang(int lang) { (void)lang; }
 static int sim_wake_mode = -1;
 static int plat_load_wake_mode(void) { return sim_wake_mode; }
 static void plat_save_wake_mode(int mode) { sim_wake_mode = mode; }
+/* No Wi-Fi in the browser: show what the device does instead. */
+static void plat_reset_wifi(void)
+{
+    pet_ui_notice(PET_TR("(Simulatore) Il dispositivo ora dimentica il Wi-Fi e si riavvia, "
+                         "poi mostra l'hotspot di setup. Il pet resta.\n\nUn tasto: indietro.",
+                         "(Simulator) The device now forgets the Wi-Fi and restarts, "
+                         "then shows the setup hotspot. The pet stays.\n\nAny button: back."));
+}
 /* Sample battery numbers, so the battery page can be previewed. */
 static int plat_power(pet_power_t *out)
 {
@@ -271,6 +279,7 @@ static void setup(void)
         .load_wake_mode = plat_load_wake_mode,
         .save_wake_mode = plat_save_wake_mode,
         .power = plat_power,
+        .reset_wifi = plat_reset_wifi,
     };
     pet_ui_create(scr, &pf);
 }
