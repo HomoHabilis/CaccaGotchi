@@ -11,11 +11,28 @@
 #include <freertos/task.h>
 
 #include "application.h"
+#if CONFIG_CACCAGOTCHI_DEV_TASK_STATS
+#include "system_info.h"
+#endif
 
 #define TAG "main"
 
+#if CONFIG_CACCAGOTCHI_DEV_TASK_STATS
+// CaccaGotchi dev: per-task CPU usage and free heap, measured in a
+// lowest-priority task so the main loop and audio are never blocked.
+static void DevTaskStats(void*) {
+    for (;;) {
+        SystemInfo::PrintTaskCpuUsage(pdMS_TO_TICKS(CONFIG_CACCAGOTCHI_DEV_TASK_STATS_PERIOD_S * 1000));
+        SystemInfo::PrintHeapStats();
+    }
+}
+#endif
+
 extern "C" void app_main(void)
 {
+#if CONFIG_CACCAGOTCHI_DEV_TASK_STATS
+    xTaskCreate(DevTaskStats, "dev_stats", 4096, nullptr, 1, nullptr);
+#endif
 #if CONFIG_CACCAGOTCHI_QEMU
     // Emulator OTA test only: the build with this version is a deliberately
     // broken firmware that crashes before it can mark itself valid, so the

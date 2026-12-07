@@ -805,6 +805,41 @@ config CACCAGOTCHI_QEMU_CRASH_VERSION
         previous version. Chosen at run time from the version, so every
         emulator build shares one configuration and the compiler cache.
 
+config CACCAGOTCHI_DEV_EPD_TIMING
+    bool "CaccaGotchi dev: log e-paper refresh timings"
+    depends on CACCAGOTCHI_PET
+    default n
+    help
+        Development only. After every e-paper refresh, logs a line
+        "EPD_REFRESH type=partial n=... draw_us=... spi_us=... busy_us=..."
+        (time to convert LVGL's frame, to send it over SPI, and that the
+        panel stayed busy). tools/dev/epd_capture.py reads them.
+
+config CACCAGOTCHI_DEV_SCREEN_DUMP
+    bool "CaccaGotchi dev: send every e-paper frame over the serial log"
+    depends on CACCAGOTCHI_PET
+    default n
+    help
+        Development only. After every refresh, prints the 200x200 1-bit
+        frame as one base64 line "EPD_FRAME n=... b64=..." (about 6.7 KB),
+        so tools/dev/epd_capture.py can save exactly what the panel shows
+        as PNG files. Slows each refresh a little; never ship it.
+
+config CACCAGOTCHI_DEV_TASK_STATS
+    bool "CaccaGotchi dev: log per-task CPU usage periodically"
+    default n
+    select FREERTOS_USE_TRACE_FACILITY
+    select FREERTOS_GENERATE_RUN_TIME_STATS
+    help
+        Development only. A lowest-priority task prints every task's share
+        of CPU time (both cores) and the free heap, once per period.
+
+config CACCAGOTCHI_DEV_TASK_STATS_PERIOD_S
+    int "CaccaGotchi dev: CPU usage measuring period (s)"
+    depends on CACCAGOTCHI_DEV_TASK_STATS
+    range 1 60
+    default 5
+
 choice XIAOZHI_NETWORK_TYPE
     prompt "Network Type"
     depends on BOARD_TYPE_WAVESHARE_ESP32_P4_NANO

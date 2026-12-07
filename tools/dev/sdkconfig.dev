@@ -1,0 +1,26 @@
+# Development overlay, applied by tools/dev/build.sh --dev on top of the
+# normal V2 configuration. Never used for releases.
+
+# E-paper: refresh timings and every frame over the serial log
+CONFIG_CACCAGOTCHI_DEV_EPD_TIMING=y
+CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP=y
+
+# Per-task CPU usage + heap every 5 s
+CONFIG_CACCAGOTCHI_DEV_TASK_STATS=y
+CONFIG_CACCAGOTCHI_DEV_TASK_STATS_PERIOD_S=5
+
+# JTAG debugging: light sleep and dynamic frequency scaling make OpenOCD lose
+# the target, so keep the CPU awake and at a fixed speed.
+CONFIG_PM_ENABLE=n
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=n
+
+# Keep the watchdog from resetting the chip while halted at a breakpoint
+CONFIG_ESP_TASK_WDT_PANIC=n
+CONFIG_ESP_INT_WDT=n
+
+# On a crash: print registers + backtrace, then wait for GDB to attach
+CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y
+
+# Memory protection (PMS) makes OpenOCD reset the chip on every GDB attach,
+# so "debug.sh attach" couldn't look at a running board. Off in dev builds only.
+CONFIG_ESP_SYSTEM_MEMPROT=n

@@ -8,6 +8,11 @@
 #include "config.h"
 #include "esp_lvgl_port.h"
 #include "settings.h"
+// CaccaGotchi: development hooks (refresh timing, frame dump over serial)
+#if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
+#include <esp_timer.h>
+#include <mbedtls/base64.h>
+#endif
 
 #define TAG "CustomLcdDisplay"
 
@@ -64,6 +69,11 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
     assert(disp != NULL);
     CustomLcdDisplay *driver = (CustomLcdDisplay *) lv_display_get_user_data(disp);
     uint16_t         *buffer = (uint16_t *) color_p;
+#if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
+    static uint32_t frame_no = 0;
+    frame_no++;
+    int64_t t0 = esp_timer_get_time();
+#endif
     driver->EPD_Clear();
     for (int y = area->y1; y <= area->y2; y++) {
         for (int x = area->x1; x <= area->x2; x++) {
@@ -72,7 +82,30 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
             buffer++;
         }
     }
+#if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
+    // CaccaGotchi: same steps as EPD_DisplayPart(), timed one by one
+    int64_t t1 = esp_timer_get_time();
+    driver->EPD_SendCommand(0x24);
+    driver->writeBytes(driver->buffer, 5000);
+    int64_t t2 = esp_timer_get_time();
+    driver->EPD_TurnOnDisplayPart();
+    int64_t t3 = esp_timer_get_time();
+#if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING
+    ESP_LOGI(TAG, "EPD_REFRESH type=partial n=%lu t_ms=%lld draw_us=%lld spi_us=%lld busy_us=%lld",
+             (unsigned long) frame_no, t0 / 1000, t1 - t0, t2 - t1, t3 - t2);
+#endif
+#if CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
+    static unsigned char b64[6700];
+    size_t               b64_len = 0;
+    if (mbedtls_base64_encode(b64, sizeof(b64), &b64_len, driver->buffer, 5000) == 0) {
+        // printf, not ESP_LOG: one unbroken line the capture script can parse
+        printf("EPD_FRAME n=%lu t_ms=%lld w=200 h=200 b64=%.*s\n", (unsigned long) frame_no, t0 / 1000,
+               (int) b64_len, b64);
+    }
+#endif
+#else
     driver->EPD_DisplayPart();
+#endif
     lv_disp_flush_ready(disp);
 }
 
