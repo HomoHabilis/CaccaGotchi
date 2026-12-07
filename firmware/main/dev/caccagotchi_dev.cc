@@ -161,8 +161,31 @@ static void AtomicMin(std::atomic<int32_t>& a, int32_t v) {
     }
 }
 
+// Arrival time of every voice packet of the current answer (ms since its first
+// packet), printed once the answer is over: tools/dev/jitter_sim.py replays
+// them to compare buffering strategies on real traffic.
+static constexpr int kArrivals = 1500;
+static std::atomic<int32_t> start_delay_ms_{-1};
+static uint32_t arrivals_ms_[kArrivals];
+static std::atomic<int> arrivals_n_{0};
+static int64_t arrivals_t0_us_ = 0;
+static std::atomic<bool> arrivals_pending_{false};
+
 void AudioPacketIn(bool accepted, size_t decode_queue_size, uint32_t server_timestamp) {
     int64_t now = esp_timer_get_time();
+    {
+        int64_t prev_in = last_in_us_.load();
+        if (prev_in == 0 || now - prev_in > 1500000) {  // a new answer
+            arrivals_n_ = 0;
+            arrivals_t0_us_ = now;
+        }
+        int n = arrivals_n_.load();
+        if (n < kArrivals) {
+            arrivals_ms_[n] = (uint32_t)((now - arrivals_t0_us_) / 1000);
+            arrivals_n_ = n + 1;
+        }
+        arrivals_pending_ = true;
+    }
     int32_t ts_delta = (int32_t)(server_timestamp - last_ts_);
     last_ts_ = server_timestamp;
     if (ts_logged_ < 8) {  // a few raw values, to learn the timestamp's unit
@@ -199,6 +222,10 @@ void AudioOutputStart(size_t samples, int sample_rate, size_t decode_queue_size,
     // Within 1 s of the previous frame's end we are mid-utterance; after 5 s of
     // silence a new conversation starts its own totals.
     bool speaking = play_end_us_ != 0 && now - play_end_us_ < 1000000;
+    if (!speaking && arrivals_t0_us_ && now - arrivals_t0_us_ < 5000000) {
+        // First frame of an answer: how long after its first packet it played
+        start_delay_ms_ = (int32_t)((now - arrivals_t0_us_) / 1000);
+    }
     if (play_end_us_ == 0 || now - play_end_us_ >= 5000000) {
         total_cuts_ = 0;
         total_cut_ms_ = 0;
@@ -266,6 +293,24 @@ static void ReportTask(void*) {
             ring_tail_++;
         }
         int64_t now = esp_timer_get_time();
+        // Answer over (no packet for 1.5 s): print its packet arrival times
+        if (arrivals_pending_.load() && now - last_in_us_.load() > 1500000) {
+            arrivals_pending_ = false;
+            int n = arrivals_n_.load();
+            ESP_LOGI(TAG, "AUDIO_ANSWER packets=%d first_word_after_ms=%ld", n,
+                     (long)start_delay_ms_.exchange(-1));
+            ESP_LOGI(TAG, "AUDIO_ARRIVALS_BEGIN n=%d", n);
+            char line[400];
+            int len = 0;
+            for (int i = 0; i < n; i++) {
+                len += snprintf(line + len, sizeof(line) - len, "%lu,", (unsigned long)arrivals_ms_[i]);
+                if (len > (int)sizeof(line) - 16 || i == n - 1) {
+                    ESP_LOGI(TAG, "AUDIO_ARRIVALS %s", line);
+                    len = 0;
+                }
+            }
+            ESP_LOGI(TAG, "AUDIO_ARRIVALS_END");
+        }
         bool active = now - last_activity_us_.load() < 1500000;
         if (!active || now - last_print < CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE_PERIOD_MS * 1000) {
             continue;

@@ -816,6 +816,35 @@ config CACCAGOTCHI_QEMU_CRASH_VERSION
         previous version. Chosen at run time from the version, so every
         emulator build shares one configuration and the compiler cache.
 
+config CACCAGOTCHI_AUDIO_QUEUE_MS
+    int "CaccaGotchi: speech received ahead of playback, at most (ms)"
+    range 1200 9000
+    default 2700 if CACCAGOTCHI_PET
+    default 1200
+    help
+        Opus packets from the server waiting to be played. The server often
+        sends a burst of up to ~2.4 s ahead; packets beyond this limit are
+        dropped (60 ms of speech each). Costs only the compressed packets
+        actually queued (a few hundred bytes each). Upstream XiaoZhi: 1200.
+
+config CACCAGOTCHI_AUDIO_PREBUFFER_MS
+    int "CaccaGotchi: speech to collect before the first word (ms, 0 = off)"
+    range 0 2000
+    default 480 if CACCAGOTCHI_PET
+    default 0
+    help
+        At the start of each answer from the server, wait until this much
+        speech is queued before playing, so later late packets don't cut the
+        voice. Bounded by CACCAGOTCHI_AUDIO_PREBUFFER_MAX_WAIT_MS. Measured
+        on recorded traffic (tools/dev/jitter_sim.py): 480 ms / 200 ms
+        added 126 ms on average and roughly halved the silent gaps.
+
+config CACCAGOTCHI_AUDIO_PREBUFFER_MAX_WAIT_MS
+    int "CaccaGotchi: never delay the first word more than (ms)"
+    depends on CACCAGOTCHI_AUDIO_PREBUFFER_MS > 0
+    range 20 2000
+    default 200
+
 config CACCAGOTCHI_DEV_EPD_TIMING
     bool "CaccaGotchi dev: log e-paper refresh timings"
     depends on CACCAGOTCHI_PET

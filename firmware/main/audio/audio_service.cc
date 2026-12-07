@@ -26,6 +26,27 @@
 
 #define TAG "AudioService"
 
+static_assert(MAX_DECODE_PACKETS_IN_QUEUE <= 10000 / OPUS_FRAME_DURATION_MS,
+              "the decode queue's capacity is shared with audio testing (10 s)");
+
+// CaccaGotchi: at the start of an answer from the server, wait until
+// CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MS of speech is queued before playing,
+// but never longer than CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MAX_WAIT_MS. The
+// server usually starts with a burst, so this costs little delay, and the
+// queued audio covers its later late packets (tools/dev/jitter_sim.py).
+// Only for network audio (pushed without wait), not for local sounds.
+bool AudioService::PrebufferReadyLocked() {
+    if (!prebuffering_) {
+        return true;
+    }
+    const size_t need = (CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MS + OPUS_FRAME_DURATION_MS - 1) /
+                        OPUS_FRAME_DURATION_MS;
+    if (audio_decode_queue_.size() >= need || esp_timer_get_time() >= prebuffer_deadline_us_) {
+        prebuffering_ = false;
+    }
+    return !prebuffering_;
+}
+
 AudioService::AudioService() { event_group_ = xEventGroupCreate(); }
 
 AudioService::~AudioService() {
@@ -364,6 +385,7 @@ void AudioService::AudioOutputTask() {
 
         /* Update the last output time */
         last_output_time_ = std::chrono::steady_clock::now();
+        last_played_us_ = esp_timer_get_time();  // CaccaGotchi: pre-buffer
         debug_statistics_.playback_count++;
 
         bool notify_drained = false;
@@ -393,18 +415,28 @@ void AudioService::AudioOutputTask() {
 void AudioService::OpusCodecTask() {
     while (true) {
         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
-        audio_queue_cv_.wait(lock, [this]() {
+        auto can_work = [this]() {
             return service_stopped_.load() || !audio_encode_queue_.empty() ||
                    (!audio_decode_queue_.empty() &&
-                    audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE);
-        });
+                    audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE &&
+                    PrebufferReadyLocked());
+        };
+        if (prebuffering_) {
+            // CaccaGotchi: wake up at the pre-buffer deadline even if no packet comes
+            audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(20), can_work);
+            if (!can_work()) {
+                continue;
+            }
+        } else {
+            audio_queue_cv_.wait(lock, can_work);
+        }
         if (service_stopped_.load()) {
             break;
         }
 
         /* Decode the audio from decode queue */
         if (!audio_decode_queue_.empty() &&
-            audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE) {
+            audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE && PrebufferReadyLocked()) {
             auto packet = std::move(audio_decode_queue_.front());
             audio_decode_queue_.pop_front();
             decode_in_flight_ = true;
@@ -644,6 +676,16 @@ bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> pa
     if (service_stopped_.load() || generation != playback_generation_) {
         return false;
     }
+#if CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MS > 0 && defined(CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MAX_WAIT_MS)
+    if (!wait && !prebuffering_ && audio_decode_queue_.empty() && audio_playback_queue_.empty() &&
+        !decode_in_flight_ && !output_in_flight_ &&
+        esp_timer_get_time() - last_played_us_ > 1000000) {
+        // First packet of an answer (nothing played for 1 s): pre-buffer.
+        prebuffering_ = true;
+        prebuffer_deadline_us_ =
+            esp_timer_get_time() + CONFIG_CACCAGOTCHI_AUDIO_PREBUFFER_MAX_WAIT_MS * 1000LL;
+    }
+#endif
     playback_drained_notified_ = false;
     audio_decode_queue_.push_back(std::move(packet));
     audio_queue_cv_.notify_all();
@@ -826,6 +868,7 @@ void AudioService::ResetDecoder() {
     {
         std::lock_guard<std::mutex> lock(audio_queue_mutex_);
         ++playback_generation_;
+        prebuffering_ = false;  // CaccaGotchi: pre-buffer
         std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
         if (opus_decoder_ != nullptr) {
             esp_opus_dec_reset(opus_decoder_);
