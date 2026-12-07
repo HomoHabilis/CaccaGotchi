@@ -1,0 +1,387 @@
+// CaccaGotchi: development-only tools, see caccagotchi_dev.h.
+#include "caccagotchi_dev.h"
+
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE || CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+#include <driver/usb_serial_jtag.h>
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+#include <esp_private/esp_clk.h>
+#include <esp_wifi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#include "application.h"
+
+#define TAG "dev"
+
+namespace caccagotchi_dev {
+
+static int WifiRssi() {
+    wifi_ap_record_t ap = {};
+    return esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+}
+
+// Wi-Fi power save: none = radio always on, min/max = sleeps between beacons
+// (packets can wait up to a beacon interval, ~100 ms or more).
+static const char* WifiPs() {
+    wifi_ps_type_t ps;
+    if (esp_wifi_get_ps(&ps) != ESP_OK) return "?";
+    return ps == WIFI_PS_NONE ? "none" : ps == WIFI_PS_MIN_MODEM ? "min" : "max";
+}
+
+static int CpuMhz() { return esp_clk_cpu_freq() / 1000000; }
+
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+// ---------------------------------------------------------------- experiments
+// "prio <task> <n>": keep a task at priority n, re-applied every 100 ms because
+// some tasks (udp_receive) are recreated for every conversation.
+static char prio_task_[configMAX_TASK_NAME_LEN] = "";
+static int prio_value_ = -1;
+
+static void ApplyPriorityOverride() {
+    if (prio_value_ < 0 || !prio_task_[0]) return;
+    TaskHandle_t t = xTaskGetHandle(prio_task_);
+    if (t && (int)uxTaskPriorityGet(t) != prio_value_) {
+        vTaskPrioritySet(t, prio_value_);
+        ESP_LOGI(TAG, "DEV_PRIO %s -> %d", prio_task_, prio_value_);
+    }
+}
+
+static void ExperimentTask(void*) {
+    for (;;) {
+        ApplyPriorityOverride();
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+#endif
+
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+// ---------------------------------------------------------------- audio trace
+//
+// A "cut" is a moment the speaker had nothing left to play: the audio written
+// so far ran out (now > play_end) before the next frame was written, while
+// speech was still going (the previous frame ended less than 1 s ago).
+// The I2S DMA buffer hides very short delays, so small cuts may be inaudible;
+// CONFIG_CACCAGOTCHI_DEV_AUDIO_CUT_MS sets the reporting threshold.
+
+struct CutEvent {
+    int64_t t_us;
+    int32_t gap_ms;
+    int32_t recent_pkt_gap_ms; // longest gap between packets in the last second
+    int32_t srv_ts_delta;      // server timestamp step across that gap
+    int32_t epd_busy_ms;       // e-paper refresh time overlapping the cut
+    int32_t last_in_gap_ms;   // time between the last two network packets
+    int32_t since_in_ms;      // time since the last network packet
+    int32_t decode_queue;
+    int32_t playback_queue;
+    int32_t decode_us_max;    // slowest decode in the last period
+};
+
+static constexpr int kRing = 16;
+static CutEvent ring_[kRing];
+static std::atomic<uint32_t> ring_head_{0};
+static uint32_t ring_tail_ = 0;  // reporter only
+
+// Per-period counters (reset by the reporter)
+static std::atomic<uint32_t> pkts_in_{0}, pkts_dropped_{0}, frames_out_{0}, cuts_{0};
+static std::atomic<int32_t> in_gap_max_ms_{0}, decode_us_max_{0}, out_us_max_{0};
+static std::atomic<int32_t> decq_min_{1 << 30}, decq_max_{0}, cut_ms_total_{0};
+static std::atomic<int64_t> last_activity_us_{0};
+
+// Output task state (only touched by the audio output task)
+static int64_t play_end_us_ = 0;   // when the audio written so far runs out
+static int64_t out_start_us_ = 0;
+// Packet arrival (only touched by the network receive path)
+static std::atomic<int64_t> last_in_us_{0};
+static std::atomic<int32_t> last_in_gap_ms_{0};
+// Totals for the whole conversation (reset when speech starts after a pause)
+static std::atomic<uint32_t> total_cuts_{0}, total_cut_ms_{0}, total_frames_{0};
+// Recent packet gaps (receive path writes, output task reads; races only blur a stat)
+static constexpr int kGaps = 16;
+static int64_t gap_at_us_[kGaps];
+static int32_t gap_ms_[kGaps];
+static int32_t gap_ts_delta_[kGaps];
+static uint32_t last_ts_ = 0;
+static std::atomic<uint32_t> ts_logged_{0};
+static std::atomic<uint32_t> gap_head_{0};
+// E-paper BUSY intervals (display task writes, output task reads)
+static std::atomic<int64_t> epd_busy_since_us_{0}, epd_last_start_us_{0}, epd_last_end_us_{0};
+
+void EpdBusy(bool busy) {
+    int64_t now = esp_timer_get_time();
+    if (busy) {
+        epd_busy_since_us_ = now;
+        epd_last_start_us_ = now;
+    } else {
+        epd_busy_since_us_ = 0;
+        epd_last_end_us_ = now;
+    }
+}
+
+static int32_t EpdBusyOverlapMs(int64_t from, int64_t to) {
+    int64_t s = epd_busy_since_us_.load();
+    int64_t a = s ? s : epd_last_start_us_.load();
+    int64_t b = s ? to : epd_last_end_us_.load();
+    if (a == 0) return 0;
+    int64_t lo = a > from ? a : from, hi = b < to ? b : to;
+    return hi > lo ? (int32_t)((hi - lo) / 1000) : 0;
+}
+
+static int32_t RecentPacketGapMs(int64_t now, int32_t* ts_delta) {
+    int32_t m = 0;
+    *ts_delta = -1;
+    uint32_t h = gap_head_.load();
+    for (int i = 0; i < kGaps && i < (int)h; i++) {
+        int k = (h - 1 - i) % kGaps;
+        if (now - gap_at_us_[k] > 1000000) break;
+        if (gap_ms_[k] > m) {
+            m = gap_ms_[k];
+            *ts_delta = gap_ts_delta_[k];
+        }
+    }
+    return m;
+}
+
+static void AtomicMax(std::atomic<int32_t>& a, int32_t v) {
+    int32_t cur = a.load(std::memory_order_relaxed);
+    while (v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {
+    }
+}
+static void AtomicMin(std::atomic<int32_t>& a, int32_t v) {
+    int32_t cur = a.load(std::memory_order_relaxed);
+    while (v < cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {
+    }
+}
+
+void AudioPacketIn(bool accepted, size_t decode_queue_size, uint32_t server_timestamp) {
+    int64_t now = esp_timer_get_time();
+    int32_t ts_delta = (int32_t)(server_timestamp - last_ts_);
+    last_ts_ = server_timestamp;
+    if (ts_logged_ < 8) {  // a few raw values, to learn the timestamp's unit
+        ts_logged_++;
+        ESP_LOGI(TAG, "AUDIO_TS ts=%lu delta=%ld", (unsigned long)server_timestamp, (long)ts_delta);
+    }
+    int64_t prev = last_in_us_.exchange(now);
+    if (prev) {
+        int32_t gap = (int32_t)((now - prev) / 1000);
+        last_in_gap_ms_ = gap;
+        if (gap < 2000) {  // not across conversations
+            AtomicMax(in_gap_max_ms_, gap);
+            uint32_t h = gap_head_.load();
+            gap_at_us_[h % kGaps] = now;
+            gap_ms_[h % kGaps] = gap;
+            gap_ts_delta_[h % kGaps] = ts_delta;
+            gap_head_ = h + 1;
+        }
+    }
+    pkts_in_++;
+    if (!accepted) pkts_dropped_++;
+    AtomicMin(decq_min_, (int32_t)decode_queue_size);
+    AtomicMax(decq_max_, (int32_t)decode_queue_size);
+    last_activity_us_ = now;
+}
+
+void AudioDecoded(int64_t decode_us) { AtomicMax(decode_us_max_, (int32_t)decode_us); }
+
+void AudioOutputStart(size_t samples, int sample_rate, size_t decode_queue_size,
+                      size_t playback_queue_size) {
+    int64_t now = esp_timer_get_time();
+    out_start_us_ = now;
+    int64_t frame_us = sample_rate > 0 ? (int64_t)samples * 1000000 / sample_rate : 60000;
+    // Within 1 s of the previous frame's end we are mid-utterance; after 5 s of
+    // silence a new conversation starts its own totals.
+    bool speaking = play_end_us_ != 0 && now - play_end_us_ < 1000000;
+    if (play_end_us_ == 0 || now - play_end_us_ >= 5000000) {
+        total_cuts_ = 0;
+        total_cut_ms_ = 0;
+        total_frames_ = 0;
+    }
+    if (speaking && now > play_end_us_) {
+        int32_t gap_ms = (int32_t)((now - play_end_us_) / 1000);
+        if (gap_ms >= CONFIG_CACCAGOTCHI_DEV_AUDIO_CUT_MS) {
+            cuts_++;
+            total_cuts_++;
+            cut_ms_total_ += gap_ms;
+            total_cut_ms_ += gap_ms;
+            uint32_t h = ring_head_.load();
+            CutEvent& e = ring_[h % kRing];
+            e.t_us = now;
+            e.gap_ms = gap_ms;
+            e.last_in_gap_ms = last_in_gap_ms_.load();
+            int64_t li = last_in_us_.load();
+            e.since_in_ms = li ? (int32_t)((now - li) / 1000) : -1;
+            e.decode_queue = (int32_t)decode_queue_size;
+            e.playback_queue = (int32_t)playback_queue_size;
+            e.decode_us_max = decode_us_max_.load();
+            e.recent_pkt_gap_ms = RecentPacketGapMs(now, &e.srv_ts_delta);
+            e.epd_busy_ms = EpdBusyOverlapMs(play_end_us_, now);
+            ring_head_ = h + 1;
+        }
+    }
+    play_end_us_ = (now > play_end_us_ ? now : play_end_us_) + frame_us;
+    frames_out_++;
+    total_frames_++;
+    last_activity_us_ = now;
+}
+
+void AudioOutputEnd() {
+    AtomicMax(out_us_max_, (int32_t)(esp_timer_get_time() - out_start_us_));
+}
+
+static const char* Guess(const CutEvent& e) {
+    // Packets stopped coming for longer than the cut: they arrived late. That
+    // is either the network or the receive task not running (see epd_busy).
+    bool late = e.recent_pkt_gap_ms >= e.gap_ms || e.since_in_ms >= e.gap_ms;
+    bool epd = e.epd_busy_ms >= e.gap_ms / 2;
+    if (late && epd) return "packets late while e-paper refresh (receive task starved?)";
+    if (late) return "packets late (network)";
+    if (e.playback_queue > 0) return epd ? "output task starved during e-paper refresh"
+                                         : "output task starved (decoded audio waiting)";
+    return epd ? "decoder starved during e-paper refresh" : "decoder starved (CPU busy?)";
+}
+
+static void ReportTask(void*) {
+    int64_t last_print = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        // Cuts: print each one as soon as possible
+        while (ring_tail_ != ring_head_.load()) {
+            const CutEvent& e = ring_[ring_tail_ % kRing];
+            ESP_LOGW(TAG,
+                     "AUDIO_CUT t_ms=%lld gap_ms=%ld decq=%ld playq=%ld since_pkt_ms=%ld "
+                     "recent_pkt_gap_ms=%ld srv_ts_delta=%ld epd_busy_ms=%ld decode_us_max=%ld rssi=%d wifi_ps=%s "
+                     "cpu_mhz=%d -> %s",
+                     e.t_us / 1000, (long)e.gap_ms, (long)e.decode_queue, (long)e.playback_queue,
+                     (long)e.since_in_ms, (long)e.recent_pkt_gap_ms, (long)e.srv_ts_delta, (long)e.epd_busy_ms,
+                     (long)e.decode_us_max, WifiRssi(),
+                     WifiPs(), CpuMhz(), Guess(e));
+            ring_tail_++;
+        }
+        int64_t now = esp_timer_get_time();
+        bool active = now - last_activity_us_.load() < 1500000;
+        if (!active || now - last_print < CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE_PERIOD_MS * 1000) {
+            continue;
+        }
+        last_print = now;
+        int32_t dmin = decq_min_.exchange(1 << 30);
+        ESP_LOGI(TAG,
+                 "AUDIO_STAT pkts=%lu dropped=%lu max_pkt_gap_ms=%ld decq=%ld..%ld frames=%lu "
+                 "decode_us_max=%ld out_us_max=%ld cuts=%lu cut_ms=%ld rssi=%d wifi_ps=%s cpu_mhz=%d heap_int=%u "
+                 "| conv: frames=%lu cuts=%lu cut_ms=%lu",
+                 (unsigned long)pkts_in_.exchange(0), (unsigned long)pkts_dropped_.exchange(0),
+                 (long)in_gap_max_ms_.exchange(0), (long)(dmin == (1 << 30) ? 0 : dmin),
+                 (long)decq_max_.exchange(0), (unsigned long)frames_out_.exchange(0),
+                 (long)decode_us_max_.exchange(0), (long)out_us_max_.exchange(0),
+                 (unsigned long)cuts_.exchange(0), (long)cut_ms_total_.exchange(0), WifiRssi(), WifiPs(), CpuMhz(),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned long)total_frames_.load(), (unsigned long)total_cuts_.load(),
+                 (unsigned long)total_cut_ms_.load());
+    }
+}
+#endif  // CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+// ---------------------------------------------------------------- console
+// Lines typed on the USB serial port (tools/dev/epd_capture.py forwards them):
+//   say <text>   start a conversation as if the owner had said <text>
+//   state        print the device state, Wi-Fi signal and free memory
+//   prio <task> <n>   keep task <task> at priority <n> (experiment; "prio off")
+//   tasks        list tasks with their priority
+static void Handle(const std::string& line) {
+    auto& app = Application::GetInstance();
+    if (line.rfind("say ", 0) == 0 && line.size() > 4) {
+        std::string text = line.substr(4);
+        for (auto& c : text) {
+            if (c == '"' || c == '\\' || (unsigned char)c < 0x20) c = '\'';  // goes into JSON
+        }
+        ESP_LOGI(TAG, "DEV_SAY \"%s\"", text.c_str());
+        app.TextInvoke(text);
+    } else if (line == "state") {
+        ESP_LOGI(TAG, "DEV_STATE state=%d rssi=%d heap_int=%u heap_psram=%u", (int)app.GetDeviceState(),
+                 WifiRssi(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    } else if (line == "prio off") {
+        prio_value_ = -1;
+        ESP_LOGI(TAG, "DEV_PRIO override off (takes effect when the task is recreated)");
+    } else if (line.rfind("prio ", 0) == 0) {
+        char name[configMAX_TASK_NAME_LEN] = {};
+        int value = -1;
+        if (sscanf(line.c_str() + 5, "%15s %d", name, &value) == 2 && value >= 1 &&
+            value < configMAX_PRIORITIES) {
+            strlcpy(prio_task_, name, sizeof(prio_task_));
+            prio_value_ = value;
+            ESP_LOGI(TAG, "DEV_PRIO keep %s at %d", prio_task_, prio_value_);
+            ApplyPriorityOverride();
+        } else {
+            ESP_LOGW(TAG, "usage: prio <task> <1..%d> | prio off", configMAX_PRIORITIES - 1);
+        }
+    } else if (line == "tasks") {
+        UBaseType_t n = uxTaskGetNumberOfTasks() + 4;
+        auto* st = (TaskStatus_t*)malloc(sizeof(TaskStatus_t) * n);
+        if (st) {
+            n = uxTaskGetSystemState(st, n, nullptr);
+            for (UBaseType_t i = 0; i < n; i++) {
+                ESP_LOGI(TAG, "DEV_TASK %-16s prio=%u stack_free=%lu", st[i].pcTaskName,
+                         (unsigned)st[i].uxCurrentPriority, (unsigned long)st[i].usStackHighWaterMark);
+            }
+            free(st);
+        }
+    } else if (!line.empty()) {
+        ESP_LOGW(TAG, "unknown command \"%s\" (say <text> | state | tasks | prio <task> <n>)",
+                 line.c_str());
+    }
+}
+
+static void ConsoleTask(void*) {
+    if (!usb_serial_jtag_is_driver_installed()) {
+        usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+        if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) {
+            ESP_LOGE(TAG, "console: USB serial driver install failed");
+            vTaskDelete(nullptr);
+        }
+    }
+    ESP_LOGI(TAG, "DEV_CONSOLE ready: say <text> | state");
+    std::string line;
+    uint8_t buf[64];
+    for (;;) {
+        int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), portMAX_DELAY);
+        for (int i = 0; i < n; i++) {
+            char c = (char)buf[i];
+            if (c == '\n' || c == '\r') {
+                Handle(line);
+                line.clear();
+            } else if (line.size() < 200) {
+                line += c;
+            }
+        }
+    }
+}
+#endif  // CONFIG_CACCAGOTCHI_DEV_CONSOLE
+
+void Start() {
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+    xTaskCreate(ReportTask, "dev_audio", 4096, nullptr, 1, nullptr);
+#endif
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+    xTaskCreate(ConsoleTask, "dev_console", 4096, nullptr, 1, nullptr);
+    xTaskCreate(ExperimentTask, "dev_exp", 2048, nullptr, 1, nullptr);
+#endif
+}
+
+}  // namespace caccagotchi_dev
+
+#else
+
+namespace caccagotchi_dev {
+void Start() {}
+}  // namespace caccagotchi_dev
+
+#endif

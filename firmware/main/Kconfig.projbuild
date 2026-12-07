@@ -845,6 +845,46 @@ config CACCAGOTCHI_DEV_TASK_STATS
         Development only. A lowest-priority task prints every task's share
         of CPU time (both cores) and the free heap, once per period.
 
+config CACCAGOTCHI_DEV_CONSOLE
+    bool "CaccaGotchi dev: commands over the USB serial port (say <text>)"
+    default n
+    help
+        Development only. Reads lines from the USB serial port:
+        "say <text>" starts a conversation as if the owner had said <text>
+        (no microphone needed), "state" prints state, Wi-Fi signal, memory.
+        tools/dev/epd_capture.py forwards what you type, or --say.
+
+config CACCAGOTCHI_DEV_AUDIO_TRACE
+    bool "CaccaGotchi dev: trace speaker gaps (voice cuts) and their cause"
+    default n
+    help
+        Development only. Logs every moment the speaker ran out of audio
+        while the AI was talking (AUDIO_CUT, with the queue sizes, packet
+        timing and Wi-Fi signal at that moment, and a guess at the cause:
+        network, decoder/CPU or output task), plus a summary while audio
+        plays (AUDIO_STAT). The audio tasks only update counters; a
+        priority-1 task prints them.
+
+config CACCAGOTCHI_DEV_AUDIO_CUT_MS
+    int "CaccaGotchi dev: report speaker gaps from (ms)"
+    depends on CACCAGOTCHI_DEV_AUDIO_TRACE
+    range 1 500
+    default 10
+
+config CACCAGOTCHI_DEV_AUDIO_TRACE_PERIOD_MS
+    int "CaccaGotchi dev: AUDIO_STAT period (ms)"
+    depends on CACCAGOTCHI_DEV_AUDIO_TRACE
+    range 200 10000
+    default 1000
+
+config CACCAGOTCHI_DEV_EPD_SPIN_WAIT
+    bool "CaccaGotchi dev: old e-paper busy wait (spins during refresh), for A/B tests"
+    default n
+    help
+        Development only. Restores the e-paper driver's old busy wait, which
+        spins for the whole refresh (~0.57 s) because pdMS_TO_TICKS(5) is 0
+        at a 100 Hz tick. Only to compare against the fixed wait.
+
 config CACCAGOTCHI_DEV_TASK_STATS_PERIOD_S
     int "CaccaGotchi dev: CPU usage measuring period (s)"
     depends on CACCAGOTCHI_DEV_TASK_STATS

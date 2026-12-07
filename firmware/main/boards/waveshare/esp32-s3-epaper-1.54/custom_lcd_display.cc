@@ -14,6 +14,10 @@
 #include <mbedtls/base64.h>
 #endif
 
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+#include "dev/caccagotchi_dev.h"
+#endif
+
 #define TAG "CustomLcdDisplay"
 
 #define BYTES_PER_PIXEL (LV_COLOR_FORMAT_GET_SIZE(LV_COLOR_FORMAT_RGB565))
@@ -219,9 +223,24 @@ void CustomLcdDisplay::read_busy() {
     return;  // the emulated panel is never busy
 #endif
     int busy = lcd_spi_data.busy;
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+    caccagotchi_dev::EpdBusy(true);
+#endif
+    // CaccaGotchi: at CONFIG_FREERTOS_HZ=100, pdMS_TO_TICKS(5) is 0, so this
+    // loop used to spin (vTaskDelay(0) only yields) for the whole refresh,
+    // ~0.57 s each time: CPU time taken from audio and from idle/sleep. Sleep
+    // at least one tick instead.
+#if CONFIG_CACCAGOTCHI_DEV_EPD_SPIN_WAIT
+    const TickType_t poll = pdMS_TO_TICKS(5);  // old behaviour, for A/B tests
+#else
+    const TickType_t poll = pdMS_TO_TICKS(5) > 0 ? pdMS_TO_TICKS(5) : 1;
+#endif
     while (gpio_get_level((gpio_num_t) busy) == 1) {
-        vTaskDelay(pdMS_TO_TICKS(5)); // LOW: idle, HIGH: busy
+        vTaskDelay(poll); // LOW: idle, HIGH: busy
     }
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+    caccagotchi_dev::EpdBusy(false);
+#endif
 }
 
 void CustomLcdDisplay::SPI_SendByte(uint8_t data) {

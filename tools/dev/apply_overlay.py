@@ -4,8 +4,14 @@ overlay options Kconfig didn't keep (check). Run from firmware/."""
 import re
 import sys
 
-mode, overlay_path = sys.argv[1], sys.argv[2]
-overlay = [l.strip() for l in open(overlay_path) if re.match(r"CONFIG_\w+=", l.strip())]
+mode, paths = sys.argv[1], sys.argv[2:]
+merged = {}
+for path in paths:  # later overlays win
+    for l in open(path):
+        l = l.strip()
+        if re.match(r"CONFIG_\w+=", l):
+            merged[l.split("=", 1)[0]] = l
+overlay = list(merged.values())
 
 
 def key(l):

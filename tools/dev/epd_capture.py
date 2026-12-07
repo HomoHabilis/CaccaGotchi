@@ -10,6 +10,11 @@ Prints the board's log like a monitor and, with a --dev build
 
   tools/dev/epd_capture.py                 # port from $ESPPORT or /dev/cu.usbmodem*
   tools/dev/epd_capture.py --log run.txt   # replay a saved log instead
+  tools/dev/epd_capture.py --say "Raccontami una storia" --say-every 60
+                                           # dev console: make the AI talk, no microphone
+Lines you type are sent to the board (dev console: "say <text>", "state").
+AUDIO_CUT / AUDIO_STAT lines (build.sh --dev --audio) go to audio_cuts.csv /
+audio_stats.csv next to the screens.
 Ctrl+C to stop. Runs in the ESP-IDF Python (source tools/dev/env.sh) for pyserial.
 """
 import argparse
@@ -31,6 +36,9 @@ import zlib
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 FRAME_RE = re.compile(r"EPD_FRAME n=(\d+) t_ms=(-?\d+) w=(\d+) h=(\d+) b64=(\S+)")
 REFRESH_RE = re.compile(r"EPD_REFRESH (.*)")
+AUDIO_RE = re.compile(r"(AUDIO_CUT|AUDIO_STAT) (.*)")
+SEQ_RE = re.compile(r"wrong sequence: (\d+), expected: (\d+)")
+STATE_RE = re.compile(r"State: (\w+) -> (\w+)")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 BT_RE = re.compile(r"Backtrace:(.*)")
 
@@ -89,6 +97,14 @@ class Capture:
         self.csv_file = open(os.path.join(out, "screens", "refresh.csv"), "w", newline="")
         self.csv = csv.writer(self.csv_file)
         self.csv.writerow(["n", "t_ms", "type", "draw_us", "spi_us", "busy_us"])
+        self.lost = 0          # UDP voice packets lost in this conversation
+        self.lost_events = 0
+        self.conv = 0
+        self.audio = {}
+        for kind in ("AUDIO_CUT", "AUDIO_STAT"):
+            f = open(os.path.join(out, "screens", "audio_cuts.csv" if kind == "AUDIO_CUT" else "audio_stats.csv"),
+                     "w", newline="")
+            self.audio[kind] = (f, csv.writer(f), [])
         with open(os.path.join(out, "index.html"), "w") as f:
             f.write(PAGE)
         self._status()
@@ -125,6 +141,30 @@ class Capture:
             self.csv.writerow([fields.get(k, "") for k in ("n", "t_ms", "type", "draw_us", "spi_us", "busy_us")])
             self.csv_file.flush()
             self._status()
+        m = SEQ_RE.search(clean)
+        if m:
+            self.lost += max(0, int(m[1]) - int(m[2]))
+            self.lost_events += 1
+        m = STATE_RE.search(clean)
+        if m and m[1] == "speaking" and m[2] != "speaking":
+            self.conv += 1
+            print(f"\x1b[33m[capture] answer #{self.conv} ended: {self.lost} UDP voice packets lost "
+                  f"({self.lost * 60} ms of speech) in {self.lost_events} gaps\x1b[0m")
+            with open(os.path.join(self.out, "screens", "udp_loss.csv"), "a") as f:
+                f.write(f"{self.conv},{self.lost},{self.lost_events}\n")
+            self.lost = self.lost_events = 0
+        m = AUDIO_RE.search(clean)
+        if m:
+            body = m[2].split(" -> ")
+            fields = dict(kv.split("=", 1) for kv in body[0].replace("| conv:", "").split() if "=" in kv)
+            if len(body) > 1:
+                fields["cause"] = body[1].strip()
+            f, w, cols = self.audio[m[1]]
+            if not cols:
+                cols += list(fields)
+                w.writerow(cols)
+            w.writerow([fields.get(c, "") for c in cols])
+            f.flush()
         sys.stdout.write(text if text.endswith("\n") else text + "\n")
         m = BT_RE.search(clean)
         if m and self.elf and shutil.which("xtensa-esp32s3-elf-addr2line"):
@@ -143,6 +183,50 @@ def serve(out, port):
     print(f"[capture] live screen: http://localhost:{port}")
 
 
+_input_started = False
+
+
+def start_input(ser, a):
+    """Forward typed lines and timed --say prompts to the board's dev console."""
+    global _input_started, _ser
+    _ser = ser  # replaced on reconnect
+    if _input_started:
+        return
+    _input_started = True
+
+    def send(line):
+        try:
+            _ser.write((line + "\n").encode())
+            print(f"\x1b[35m[capture] > {line}\x1b[0m")
+        except Exception as e:  # port gone (board resetting)
+            print(f"[capture] could not send: {e}")
+
+    def keyboard():
+        for line in sys.stdin:
+            send(line.rstrip("\n"))
+
+    def timed():
+        if a.send:
+            time.sleep(2)
+            for line in a.send:
+                send(line)
+        if not a.say:
+            return
+        time.sleep(max(0, a.say_after - (2 if a.send else 0)))
+        i = 0
+        while True:
+            send("say " + a.say[i % len(a.say)])
+            i += 1
+            if not a.say_every:
+                return
+            time.sleep(a.say_every)
+
+    if sys.stdin and sys.stdin.isatty():
+        threading.Thread(target=keyboard, daemon=True).start()
+    if a.say or a.send:
+        threading.Thread(target=timed, daemon=True).start()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", default=os.environ.get("ESPPORT") or next(iter(glob.glob("/dev/cu.usbmodem*")), None))
@@ -152,6 +236,12 @@ def main():
     ap.add_argument("--http", type=int, default=8001, help="live page port, 0 = off")
     ap.add_argument("--reset", action="store_true", help="reset the board when connecting")
     ap.add_argument("--save-log", help="also write the raw log to this file")
+    ap.add_argument("--say", action="append", default=[], metavar="TEXT",
+                    help="dev console: start a conversation with TEXT (repeat for several, used in turn)")
+    ap.add_argument("--send", action="append", default=[], metavar="LINE",
+                    help="dev console command sent 2 s after connecting (e.g. \"prio udp_receive 5\")")
+    ap.add_argument("--say-after", type=float, default=5, help="seconds before the first --say")
+    ap.add_argument("--say-every", type=float, default=0, help="repeat --say every N seconds (0 = once)")
     a = ap.parse_args()
 
     elf = os.path.join(ROOT, "firmware", "build", "xiaozhi.elf")
@@ -184,6 +274,7 @@ def main():
                 ser.rts = True; time.sleep(0.1); ser.rts = False
                 a.reset = False
             print(f"[capture] connected to {a.port}")
+            start_input(ser, a)
             buf = b""
             while True:
                 chunk = ser.read(4096)

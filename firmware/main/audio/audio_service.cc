@@ -1,3 +1,4 @@
+#include "dev/caccagotchi_dev.h"  // CaccaGotchi: dev audio trace (off by default)
 #include "audio_service.h"
 #include <esp_log.h>
 #include <cstring>
@@ -335,6 +336,10 @@ void AudioService::AudioOutputTask() {
         auto task = std::move(audio_playback_queue_.front());
         audio_playback_queue_.pop_front();
         output_in_flight_ = true;
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+        const size_t dev_decq = audio_decode_queue_.size();
+        const size_t dev_playq = audio_playback_queue_.size();
+#endif
         audio_queue_cv_.notify_all();
         lock.unlock();
 
@@ -348,7 +353,14 @@ void AudioService::AudioOutputTask() {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
 
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+        caccagotchi_dev::AudioOutputStart(task.pcm.size(), codec_->output_sample_rate(), dev_decq,
+                                          dev_playq);
+#endif
         codec_->OutputData(task.pcm);
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+        caccagotchi_dev::AudioOutputEnd();
+#endif
 
         /* Update the last output time */
         last_output_time_ = std::chrono::steady_clock::now();
@@ -422,9 +434,15 @@ void AudioService::OpusCodecTask() {
                     .decoded_size = 0,
                 };
                 esp_audio_dec_info_t dec_info = {};
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+                int64_t dev_decode_t0 = esp_timer_get_time();
+#endif
                 std::unique_lock<std::mutex> decoder_lock(decoder_mutex_);
                 auto ret = esp_opus_dec_decode(opus_decoder_, &raw, &out_frame, &dec_info);
                 decoder_lock.unlock();
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+                caccagotchi_dev::AudioDecoded(esp_timer_get_time() - dev_decode_t0);
+#endif
                 if (ret == ESP_AUDIO_ERR_OK) {
                     task.pcm.resize(out_frame.decoded_size / sizeof(int16_t));
                     if (decoder_sample_rate_ != codec_->output_sample_rate() &&
@@ -609,6 +627,10 @@ void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t
 bool AudioService::PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait) {
     std::unique_lock<std::mutex> lock(audio_queue_mutex_);
     const uint32_t generation = playback_generation_;
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+    caccagotchi_dev::AudioPacketIn(audio_decode_queue_.size() < MAX_DECODE_PACKETS_IN_QUEUE || wait,
+                                   audio_decode_queue_.size(), packet->timestamp);
+#endif
     if (audio_decode_queue_.size() >= MAX_DECODE_PACKETS_IN_QUEUE) {
         if (wait) {
             audio_queue_cv_.wait(lock, [this, generation]() {

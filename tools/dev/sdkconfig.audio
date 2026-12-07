@@ -1,0 +1,17 @@
+# Voice-cut profiling, applied on top of sdkconfig.dev by
+#   tools/dev/build.sh --dev --audio
+# Turns the screen dump off: printing 6.7 KB per refresh on the serial port
+# could itself delay the audio tasks.
+CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP=n
+CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE=y
+CONFIG_CACCAGOTCHI_DEV_AUDIO_CUT_MS=10
+CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE_PERIOD_MS=1000
+# CPU per task every 2 s, to see who ran when a cut happened
+CONFIG_CACCAGOTCHI_DEV_TASK_STATS_PERIOD_S=2
+
+# Keep the release power behaviour (CPU slows down when idle, light sleep
+# when the wake word is off): sdkconfig.dev turns it off for JTAG, which would
+# run the CPU at full speed all the time and could hide CPU-related cuts.
+# JTAG breakpoints are unreliable with this build; use the logs.
+CONFIG_PM_ENABLE=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y

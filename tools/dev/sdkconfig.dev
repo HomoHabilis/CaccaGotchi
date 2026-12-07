@@ -5,6 +5,9 @@
 CONFIG_CACCAGOTCHI_DEV_EPD_TIMING=y
 CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP=y
 
+# "say <text>" over the USB serial port starts a conversation (no microphone)
+CONFIG_CACCAGOTCHI_DEV_CONSOLE=y
+
 # Per-task CPU usage + heap every 5 s
 CONFIG_CACCAGOTCHI_DEV_TASK_STATS=y
 CONFIG_CACCAGOTCHI_DEV_TASK_STATS_PERIOD_S=5

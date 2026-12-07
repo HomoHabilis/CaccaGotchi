@@ -14,6 +14,7 @@
 #if CONFIG_CACCAGOTCHI_DEV_TASK_STATS
 #include "system_info.h"
 #endif
+#include "dev/caccagotchi_dev.h"
 
 #define TAG "main"
 
@@ -55,5 +56,6 @@ extern "C" void app_main(void)
     // Initialize and run the application
     auto& app = Application::GetInstance();
     app.Initialize();
+    caccagotchi_dev::Start();  // CaccaGotchi: dev console / audio trace (no-op unless enabled)
     app.Run();  // This function runs the main event loop and never returns
 }
