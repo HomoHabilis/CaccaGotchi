@@ -75,8 +75,13 @@ static gimg_t scene_img, icon_img[ICON_COUNT][2], big_img, item_img[3], pet_img;
 /* ---------------------------------------------------------------- state */
 
 typedef enum {
-    SCR_HOME, SCR_FOOD, SCR_STATS, SCR_LOG, SCR_BRISTOL, SCR_GAME, SCR_ANIM, SCR_RESULT, SCR_GONE, SCR_NOTICE, SCR_WEIGHT,
+    SCR_HOME, SCR_FOOD, SCR_STATS, SCR_LOG, SCR_BRISTOL, SCR_GAME, SCR_ANIM, SCR_RESULT, SCR_GONE, SCR_NOTICE, SCR_WEIGHT, SCR_CONFIRM,
 } screen_t;
+
+/* Rows of the Stats screen, in BOOT order. The language and wake word rows are
+ * on the stats page, the battery has its own page, then the options page with
+ * the two resets. Rows the platform does not offer are skipped. */
+typedef enum { SET_LANG, SET_WAKE, SET_POWER, SET_NEW_EGG, SET_WIFI, SET_COUNT } set_item_t;
 
 typedef enum {
     ANIM_NONE, ANIM_EAT, ANIM_DRINK, ANIM_POTTY, ANIM_POTTY_FAIL, ANIM_FLUSH, ANIM_MEDICINE, ANIM_NO, ANIM_CHEER, ANIM_EAT_POOP,
@@ -121,8 +126,10 @@ static struct {
 
     char status[32];
 
-    /* Stats screen: 0 = language row, 1 = wake word row, 2 = battery page */
+    /* Stats screen: the selected setting (set_item_t) and, on the confirm
+     * screen, which reset is asked */
     int set_sel;
+    int confirm_what;
     int wake_mode;
 
     /* menu action waiting for its animation to end before pf.acted */
@@ -457,9 +464,59 @@ static void show_power(void)
     hint(PET_TR("BOOT avanti", "BOOT next"));
 }
 
+static bool set_available(int item)
+{
+    switch (item) {
+    case SET_WAKE: return ui.pf.load_wake_mode != NULL;
+    case SET_POWER: return ui.pf.power != NULL;
+    case SET_WIFI: return ui.pf.reset_wifi != NULL;
+    default: return item >= 0 && item < SET_COUNT;
+    }
+}
+
+static int set_next(int item)
+{
+    do item = (item + 1) % SET_COUNT;
+    while (!set_available(item));
+    return item;
+}
+
+static lv_obj_t *set_row(int y, const char *text, bool selected)
+{
+    lv_obj_t *row = mk_box(ui.ov, 4, y, W - 8, 18);
+    lv_obj_set_style_radius(row, 4, 0);
+    lv_obj_t *l = mk_label(row, FONT_S, text);
+    lv_obj_align(l, LV_ALIGN_LEFT_MID, 6, 0);
+    invert_box(row, selected);
+    return row;
+}
+
+/* Options page: start over with a new egg, forget the Wi-Fi. */
+static void show_options(void)
+{
+    ui.screen = SCR_STATS;
+    open_overlay(PET_TR("OPZIONI", "OPTIONS"));
+    lv_obj_t *l = mk_label(ui.ov, FONT_S,
+                           ui.pf.reset_wifi
+                               ? PET_TR("Nuovo uovo: ricomincia\nda capo con un pet\nnuovo.\n\n"
+                                        "Reset Wi-Fi: dimentica\nla rete e riapre\nl'hotspot di setup.\nIl pet resta.",
+                                        "New egg: start over\nwith a new pet.\n\n"
+                                        "Reset Wi-Fi: forget\nthe network and open\nthe setup hotspot.\nThe pet stays.")
+                               : PET_TR("Nuovo uovo: ricomincia\nda capo con un pet\nnuovo.",
+                                        "New egg: start over\nwith a new pet."));
+    lv_obj_set_pos(l, 6, 28);
+    int nrows = ui.pf.reset_wifi ? 2 : 1;
+    int y = 145 + 20 * (2 - nrows);
+    set_row(y, PET_TR("Nuovo uovo", "New egg"), ui.set_sel == SET_NEW_EGG);
+    if (ui.pf.reset_wifi) set_row(y + 20, "Reset Wi-Fi", ui.set_sel == SET_WIFI);
+    hint(PET_TR("BOOT avanti PWR scegli", "BOOT next  PWR choose"));
+}
+
 static void show_stats(void)
 {
-    if (ui.set_sel == 2) { show_power(); return; }
+    if (!set_available(ui.set_sel)) ui.set_sel = SET_LANG;
+    if (ui.set_sel == SET_POWER) { show_power(); return; }
+    if (ui.set_sel >= SET_NEW_EGG) { show_options(); return; }
     ui.screen = SCR_STATS;
     const pet_t *p = &ui.pet;
     open_overlay(PET_TR("STATO", "STATS"));
@@ -476,24 +533,41 @@ static void show_stats(void)
     lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
     lv_obj_set_pos(l, 6, y);
     /* settings: screen language and, on the device, the wake word */
-    bool has_wake = ui.pf.load_wake_mode != NULL;
+    bool has_wake = set_available(SET_WAKE);
     static const char *const WAKE_LABELS[PET_LANG_COUNT][PET_WAKE_COUNT] = {
         {"Ascolto: sempre", "Ascolto: non di notte", "Ascolto: spento"},
         {"Listening: always on", "Listening: night off", "Listening: off"},
     };
-    const char *labels[2] = {PET_TR("Lingua: Italiano", "Language: English"),
-                             WAKE_LABELS[pet_lang][ui.wake_mode % PET_WAKE_COUNT]};
     int nrows = has_wake ? 2 : 1;
-    if (ui.set_sel >= nrows) ui.set_sel = 0;
-    for (int i = 0; i < nrows; i++) {
-        lv_obj_t *row = mk_box(ui.ov, 4, 145 + 20 * (2 - nrows) + 20 * i, W - 8, 18);
-        lv_obj_set_style_radius(row, 4, 0);
-        l = mk_label(row, FONT_S, labels[i]);
-        lv_obj_align(l, LV_ALIGN_LEFT_MID, 6, 0);
-        invert_box(row, i == ui.set_sel);
-    }
-    if (has_wake) hint(PET_TR("BOOT avanti PWR cambia", "BOOT next  PWR change"));
-    else hint(PET_TR("BOOT indietro PWR lingua", "BOOT back  PWR language"));
+    y = 145 + 20 * (2 - nrows);
+    set_row(y, PET_TR("Lingua: Italiano", "Language: English"), ui.set_sel == SET_LANG);
+    if (has_wake) set_row(y + 20, WAKE_LABELS[pet_lang][ui.wake_mode % PET_WAKE_COUNT], ui.set_sel == SET_WAKE);
+    hint(PET_TR("BOOT avanti PWR cambia", "BOOT next  PWR change"));
+}
+
+/* Confirmation before a reset: "No" is selected first, so a stray PWR press
+ * changes nothing. */
+static void show_confirm(void)
+{
+    ui.screen = SCR_CONFIRM;
+    bool egg = ui.confirm_what == SET_NEW_EGG;
+    open_overlay(egg ? PET_TR("NUOVO UOVO?", "NEW EGG?") : PET_TR("RESET WI-FI?", "RESET WI-FI?"));
+    char buf[160];
+    if (egg)
+        snprintf(buf, sizeof buf,
+                 PET_TR("%s se ne va per\nsempre, con diario e\ncacche d'oro. Al suo\nposto arriva un uovo.",
+                        "%s goes away for\ngood, with the poop\nlog and golden poops.\nAn egg takes its place."),
+                 ui.pet.name);
+    else
+        snprintf(buf, sizeof buf, "%s",
+                 PET_TR("Dimentico la rete e\nmi riavvio. Poi col\ntelefono collegati\nall'hotspot e scegli\nla nuova rete.",
+                        "I forget the network\nand restart. Then join\nmy hotspot with your\nphone and pick the\nnew network."));
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
+    lv_obj_set_pos(l, 6, 28);
+    menu_row(140, 20, PET_TR("No, indietro", "No, go back"), NULL);
+    menu_row(162, 20, egg ? PET_TR("Sì, nuovo uovo", "Yes, new egg") : PET_TR("Sì, reset Wi-Fi", "Yes, reset Wi-Fi"), NULL);
+    menu_highlight();
+    hint(PET_TR("BOOT avanti  PWR ok", "BOOT next   PWR ok"));
 }
 
 static void show_log(void)
@@ -520,7 +594,7 @@ static void show_log(void)
         } else {
             snprintf(when, sizeof when, PET_TR("%2dgg fa", "%2dd ago"), (int)(ago / 86400));
         }
-        static const char *where[PET_LANG_COUNT][3] = {{"vaso", "terra", "tu"}, {"pet", "floor", "you"}};
+        static const char *where[PET_LANG_COUNT][3] = {{"vaso", "terra", "tu"}, {"potty", "floor", "you"}};
         char weight[8] = "";
         if (e->weight_hg) snprintf(weight, sizeof weight, "%dg", e->weight_hg * 100);
         snprintf(buf, sizeof buf, "%-7s T%d %-5s %-5s%s", when, e->bristol, weight, where[pet_lang][e->where % 3],
@@ -954,18 +1028,40 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         if (!boot) pet_ui_new_egg();
         break;
     case SCR_STATS:
-        if (boot && (!click || !ui.pf.load_wake_mode)) { go_home(); break; }
-        if (boot) { ui.set_sel = (ui.set_sel + 1) % (ui.pf.power ? 3 : 2); show_stats(); break; }
-        if (ui.set_sel == 2) break; /* battery page: nothing to change */
-        if (ui.set_sel == 1) {
+        if (boot && !click) { go_home(); break; }
+        if (boot) { ui.set_sel = set_next(ui.set_sel); show_stats(); break; }
+        switch (ui.set_sel) {
+        case SET_POWER: break; /* battery page: nothing to change */
+        case SET_WAKE:
             ui.wake_mode = (ui.wake_mode + 1) % PET_WAKE_COUNT;
             if (ui.pf.save_wake_mode) ui.pf.save_wake_mode(ui.wake_mode);
-        } else {
+            show_stats();
+            break;
+        case SET_NEW_EGG:
+        case SET_WIFI:
+            ui.confirm_what = ui.set_sel;
+            ui.msel = 0;
+            show_confirm();
+            break;
+        default:
             pet_lang = (pet_lang_t)((pet_lang + 1) % PET_LANG_COUNT);
             if (ui.pf.save_lang) ui.pf.save_lang((int)pet_lang);
             update_bar();
+            show_stats();
+            break;
         }
-        show_stats();
+        break;
+    case SCR_CONFIRM:
+        if (boot && click) { ui.msel = (ui.msel + 1) % ui.ov_nrows; menu_highlight(); break; }
+        if (boot || ui.msel == 0) { show_stats(); break; }
+        if (ui.confirm_what == SET_NEW_EGG) {
+            pet_ui_new_egg();
+        } else {
+            save(); /* the pet stays: keep it as it is now */
+            close_overlay();
+            ui.screen = SCR_HOME;
+            ui.pf.reset_wifi();
+        }
         break;
     case SCR_RESULT:
     default:
