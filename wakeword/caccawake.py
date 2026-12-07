@@ -379,7 +379,7 @@ def gen_piper(jobs, desc):
                 log(f"  {i}/{len(jobs)} ({rate:.1f}/s)")
 
 
-async def _edge_main(jobs, concurrency=6):
+async def _edge_main(jobs, concurrency=8):
     import edge_tts
 
     sem = asyncio.Semaphore(concurrency)
@@ -394,9 +394,14 @@ async def _edge_main(jobs, concurrency=6):
                 try:
                     buf = bytearray()
                     comm = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
-                    async for chunk in comm.stream():
-                        if chunk.get("type") == "audio":
-                            buf.extend(chunk["data"])
+
+                    async def fetch():
+                        async for chunk in comm.stream():
+                            if chunk.get("type") == "audio":
+                                buf.extend(chunk["data"])
+
+                    # A request that hangs must not stall the whole run.
+                    await asyncio.wait_for(fetch(), timeout=20)
                     if not buf:
                         raise RuntimeError("no audio")
                     audio = await asyncio.to_thread(ffmpeg_decode, bytes(buf))
@@ -410,11 +415,15 @@ async def _edge_main(jobs, concurrency=6):
                     await asyncio.sleep(1 + attempt * 2)
             failures += 1
 
-    for i in range(0, len(jobs), 200):
-        await asyncio.gather(*(one(j) for j in jobs[i:i + 200]))
-        log(f"  edge-tts {min(i + 200, len(jobs))}/{len(jobs)} (ok {ok}, failed {failures})")
-        if i >= 400 and ok == 0:
-            log("  edge-tts is not answering; skipping it")
+    for i in range(0, len(jobs), 100):
+        t0 = time.time()
+        await asyncio.gather(*(one(j) for j in jobs[i:i + 100]))
+        log(f"  edge-tts {min(i + 100, len(jobs))}/{len(jobs)} (ok {ok}, failed {failures})")
+        if (i >= 200 and ok == 0) or failures > max(50, ok):
+            log("  edge-tts is not answering well; skipping it")
+            break
+        if time.time() - t0 > 240:
+            log("  edge-tts is too slow right now; continuing with the clips made so far")
             break
     return ok
 
