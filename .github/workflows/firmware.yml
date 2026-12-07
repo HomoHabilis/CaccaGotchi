@@ -33,6 +33,11 @@ on:
       - "!**/*.md"
       - ".github/workflows/firmware.yml"
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Run the OTA update + rollback check too"
+        type: boolean
+        default: true
   workflow_call:
 
 concurrency:
@@ -70,6 +75,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          FULL_INPUT: ${{ inputs.full }}
         run: |
           # Files that drive downloading, installing or rolling back an update,
           # the partition layout and flash settings, or the emulator test itself.
@@ -83,7 +89,9 @@ jobs:
           ota_paths+='|firmware/partitions/'
           ota_paths+='|firmware/sdkconfig'
           ota_paths+='|firmware/scripts/build\.py)'
-          if [ "$EVENT" != pull_request ]; then
+          if [ "$EVENT" = workflow_dispatch ] && [ "$FULL_INPUT" = false ]; then
+            ota=false; why="manual run without the OTA check"
+          elif [ "$EVENT" != pull_request ]; then
             ota=true; why="$EVENT run: full suite"
           elif [ "$FULL_LABEL" = true ]; then
             ota=true; why='"full-ci" label'
