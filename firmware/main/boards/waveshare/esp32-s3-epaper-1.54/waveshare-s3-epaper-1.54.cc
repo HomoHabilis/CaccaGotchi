@@ -388,7 +388,14 @@ class CustomBoard : public WifiBoard {
     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
         charging = false;
         discharging = !charging;
-        level = BatteryPercentFromMv(BatteryAverageMv());
+        int mv = BatteryAverageMv();
+        // CaccaGotchi: no usable reading (ADC failed, or no cell on the connector). A Li-ion
+        // cell below 3 V would have shut the board down already, so this is not "0%", and
+        // must not hold updates back (Ota::BatteryTooLowToUpdate).
+        if (mv < 3000) {
+            return false;
+        }
+        level = BatteryPercentFromMv(mv);
 
         return true;
     }

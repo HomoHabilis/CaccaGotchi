@@ -9,6 +9,7 @@ speaker or Wi-Fi). What we *can* check safely, with Espressif's QEMU:
 | What the e-paper shows | the **real** Waveshare e-paper driver runs; its SPI writes feed a model of the panel controller (`firmware/main/boards/caccagotchi/qemu-epaper-1.54/epd_qemu_panel.cc`) that is shown on QEMU's virtual screen and saved as PNG |
 | How often the panel refreshes | every refresh is logged as `EPD_REFRESH type=full\|partial`, so we can catch a UI that refreshes the e-paper too often |
 | Over-the-air updates | a local fake OTA server offers updates; the test checks that a good update installs, a corrupted download is rejected, and a firmware that crashes on boot is rolled back by the bootloader |
+| Power cut during an assets update | the fake server stops halfway through a new assets image and the emulator is killed; at the next power-on the device must boot, notice the damaged partition, download it again and load its wake word |
 
 Not covered: wake word, microphone and speaker, Wi-Fi provisioning, battery,
 real e-paper timing and ghosting. Those need the board.
@@ -18,10 +19,10 @@ real e-paper timing and ghosting. Those need the board.
 GitHub Actions (`.github/workflows/firmware.yml`) runs on firmware, pet and
 emulator changes. One job builds the emulator images, then each check runs in
 its own job, side by side, and uploads screenshots and serial logs as the
-`emulator-results-boot` / `emulator-results-ota` artifacts:
+`emulator-results-boot` / `-ota` / `-assets` artifacts:
 
 - every run: board build, then boot + display check in the emulator;
-- OTA update + rollback check (the long one): on pushes to main, on releases
+- OTA update + rollback check and assets power-cut check (the long ones): on pushes to main, on releases
   (the release waits for it before publishing), and on pull requests that
   touch the update path (`ota.*`, `assets.*`, partitions, sdkconfig,
   `scripts/build.py`, the QEMU board or this folder). Add the `full-ci` label

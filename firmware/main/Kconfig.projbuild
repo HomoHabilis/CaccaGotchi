@@ -795,6 +795,17 @@ config CACCAGOTCHI_FIRMWARE_MANIFEST_URL
     default "http://10.0.2.2:8070/caccagotchi/manifest.json" if CACCAGOTCHI_QEMU
     default "https://homohabilis.github.io/CaccaGotchi/firmware/manifest.json"
 
+config CACCAGOTCHI_UPDATE_MIN_BATTERY
+    int "CaccaGotchi: lowest battery level (%) to install an update"
+    depends on CACCAGOTCHI_OWN_UPDATES
+    range 0 100
+    default 30
+    help
+        Firmware and assets updates are postponed (to a later boot) while the
+        battery is below this level and not known to be charging, so that the
+        battery does not run out halfway through. Boards that cannot read
+        their battery are never held back. 0 turns the check off.
+
 config CACCAGOTCHI_QEMU_CRASH_VERSION
     string "Emulator OTA test: version that crashes on boot"
     depends on CACCAGOTCHI_QEMU

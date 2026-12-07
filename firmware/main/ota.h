@@ -33,6 +33,9 @@ public:
 #if CONFIG_CACCAGOTCHI_OWN_UPDATES
     // New speech models / assets were queued for download at the next boot.
     bool HasAssetsUpdate() const { return has_assets_update_; }
+    // True when the battery is too low to start an update safely (below
+    // CONFIG_CACCAGOTCHI_UPDATE_MIN_BATTERY and not charging). Logs why.
+    static bool BatteryTooLowToUpdate();
 #endif
     bool HasMqttConfig() { return has_mqtt_config_; }
     bool HasWebsocketConfig() { return has_websocket_config_; }

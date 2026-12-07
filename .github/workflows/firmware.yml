@@ -251,7 +251,7 @@ jobs:
           retention-days: 3
 
   emulator-test:
-    name: Emulator ${{ matrix.test == 'ota' && 'OTA update + rollback' || 'boot + display' }} check
+    name: Emulator ${{ matrix.test == 'ota' && 'OTA update + rollback' || matrix.test == 'assets' && 'assets power cut + repair' || 'boot + display' }} check
     needs: [changes, emulator-build]
     runs-on: ubuntu-latest
     strategy:
@@ -259,7 +259,7 @@ jobs:
       matrix:
         # Both checks use the fake OTA server's fixed port, but each job has
         # its own machine, so they run side by side.
-        test: ${{ fromJSON(needs.changes.outputs.ota == 'true' && '["boot","ota"]' || '["boot"]') }}
+        test: ${{ fromJSON(needs.changes.outputs.ota == 'true' && '["boot","ota","assets"]' || '["boot"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -281,6 +281,9 @@ jobs:
         run: |
           python3 emulator/qemu_test.py ota --flash emu/base-merged.bin \
             --good-app emu/good-app.bin --crash-app emu/crash-app.bin --out emu/ota
+      - name: Assets power cut and repair check
+        if: matrix.test == 'assets'
+        run: python3 emulator/qemu_test.py assets --flash emu/base-merged.bin --out emu/assets
       - name: Show emulator logs and screenshots
         if: always()
         run: |
