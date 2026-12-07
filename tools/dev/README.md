@@ -99,3 +99,30 @@ DOUT 45) or I2C to the codec (SDA 47, SCL 48), use a logic analyzer (any cheap
 24 MHz 8-channel one with PulseView/sigrok, `brew install --cask pulseview`, or a
 Saleae) on the board's test points or header. Set PulseView's SPI decoder
 to mode 0, MSB first, CS active low.
+
+## Voice cuts: profiling the AI's speech
+
+```bash
+tools/dev/build.sh --dev --audio && tools/dev/flash_app.py
+tools/dev/epd_capture.py --say "Raccontami una storia" --say-after 25 --say-every 45
+```
+
+- `--say` makes the pet talk with no microphone (dev console `say <text>`,
+  the same path as the menu's spoken reactions). Type `say …`, `tasks`,
+  `state` or `prio <task> <n>` while the capture runs.
+- The `--audio` profile keeps the release power settings (CPU slows down when
+  idle), turns the screen dump off, and logs:
+  - `AUDIO_CUT`: every time the speaker ran out of audio, with the decode
+    queue, the longest recent gap between voice packets, how much of the cut
+    an e-paper refresh overlapped, Wi-Fi power save and CPU MHz, and a guess
+    at the cause;
+  - `AUDIO_STAT` once a second while audio plays.
+  `out/capture/screens/audio_cuts.csv`, `audio_stats.csv` and `udp_loss.csv`
+  (voice packets that never arrived, per answer) collect them.
+- To compare the local Wi-Fi hop with the Internet path during a run, ping the
+  board's IP and the server from the Mac at the same time.
+
+eFuses: `env.sh` blocks `espefuse` and `idf.py efuse-*/secure-*/erase-flash`,
+and `build.sh` refuses any configuration that enables secure boot or flash
+encryption (they burn eFuses on first boot). Nothing in these tools writes
+eFuses or the bootloader.
