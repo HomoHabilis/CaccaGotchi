@@ -225,6 +225,14 @@ void PlatformActed(pet_action_t action, int arg, int arg2, const pet_result_t* r
     app.TextInvoke(cue);
 }
 
+// "% self.pet.get_status...", "% self.get_device_status..." and the like.
+bool IsToolNotice(const std::string& text) {
+    size_t i = text.find_first_not_of(" \t");
+    if (i == std::string::npos) return false;
+    if (text[i] == '%') return true;
+    return text.compare(i, 5, "self.") == 0 || text.find("self.pet.") != std::string::npos;
+}
+
 bool ShowsNotice(DeviceState s) {
     return s == kDeviceStateWifiConfiguring || s == kDeviceStateActivating ||
            s == kDeviceStateUpgrading || s == kDeviceStateFatalError;
@@ -358,6 +366,9 @@ void PetDisplay::SetChatMessage(const char* role, const char* content) {
     if (empty) return;
     // Keep bubbles short enough for the 200x200 screen.
     std::string text(content);
+    // The server reports the AI's tool calls as assistant text ("% self.pet.
+    // get_status..."): not something the pet says, so keep them off screen.
+    if (strcmp(role, "assistant") == 0 && IsToolNotice(text)) return;
     // XiaoZhi's startup wake word hint comes as an "assistant" message. Only
     // whole-message templates are translated, never the AI's own words.
     std::string translated;
