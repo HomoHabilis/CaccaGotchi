@@ -27,7 +27,7 @@
 <main>
   <h1>CaccaGotchi</h1>
 <p class="muted" id="pagever">Page version: loading…</p>
-  <p class="sub">Firmware <strong>0.4.0</strong> for the Waveshare ESP32-S3-ePaper-1.54</p>
+  <p class="sub">Firmware <strong>0.4.1</strong> for the Waveshare ESP32-S3-ePaper-1.54</p>
   <p class="sub"><a href="./sim/">Try the pet in the simulator</a> (no board needed, works on any phone)</p>
   <p class="warn" id="unsupported">This browser can't talk to USB devices. Use Chrome or Edge (Android, Windows, Mac, Linux, ChromeOS). iPhone and iPad can't flash over USB.</p>
 
@@ -43,7 +43,7 @@
 
   <div class="card">
     <h2>2. Install</h2>
-    <p class="muted" id="target">Connect first. The right image (V1 or V2) is picked from the board's flash size.</p>
+    <p class="muted" id="target">Connect first. The board's flash size is checked: CaccaGotchi needs the V2 board (8 MB).</p>
     <button id="backup" disabled>Save a backup first (recommended, takes a few minutes)</button>
     <button class="primary" id="install" disabled>Install CaccaGotchi</button>
     <details class="muted" style="margin-top:10px">
@@ -70,7 +70,7 @@ document.getElementById("pagever").textContent = `Page version ${PAGE_VERSION}`;
 const $ = (id) => document.getElementById(id);
 const log = (s) => { $("log").textContent += s + "\n"; $("log").scrollTop = $("log").scrollHeight; };
 const terminal = { clean() {}, writeLine: log, write: (s) => { $("log").textContent += s; } };
-const IMAGES = { "8MB": "firmware/caccagotchi-v2-merged.bin", "4MB": "firmware/caccagotchi-v1-merged.bin" };
+const IMAGES = { "8MB": "firmware/caccagotchi-v2-merged.bin" };
 let loader = null, transport = null, flashSize = null, viaUsb = false, busy = false;
 
 if (!("usb" in navigator) && !("serial" in navigator)) $("unsupported").style.display = "block";
@@ -98,8 +98,10 @@ async function connect(useUsb) {
     flashSize = await loader.detectFlashSize();
     log(`\nConnected: ${chip}, flash ${flashSize}`);
     $("target").textContent = IMAGES[flashSize]
-      ? `Board: ${flashSize === "8MB" ? "V2" : "V1"} (${flashSize} flash). Ready to install.`
-      : `Unexpected flash size ${flashSize}: this doesn't look like the ESP32-S3-ePaper-1.54.`;
+      ? `Board: V2 (${flashSize} flash). Ready to install.`
+      : flashSize === "4MB"
+        ? "This is a V1 board (4 MB flash). CaccaGotchi needs the V2 board (8 MB)."
+        : `Unexpected flash size ${flashSize}: this doesn't look like the ESP32-S3-ePaper-1.54.`;
   } catch (e) {
     log(`Error: ${e?.message ?? e}`);
     loader = null;
