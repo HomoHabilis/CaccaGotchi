@@ -38,6 +38,8 @@ Kept small and marked with `CaccaGotchi` comments, so upstream updates stay easy
 - **E-paper busy wait** — `custom_lcd_display.cc`: the wait for the panel's BUSY pin slept `pdMS_TO_TICKS(5)` = 0 ticks at the 100 Hz tick, so it spun for each whole refresh (~0.57 s). It now sleeps at least one tick: the display task went from 13–45% CPU to 0–2%.
 - **Speaker amplifier** — `main/audio/codecs/es8311_audio_codec.*`, `audio_service.cc`: while the microphone keeps the codec's output on (listening for the wake word), the amplifier (GPIO46) is switched off once nothing has played for 15 s, and back on before the next sound.
 - **Pet tick when quiet** — `pet_display.cc`, `pet/src/pet_ui.c`: after 2 minutes with no input and nothing on screen changing, the pet UI ticks once a second instead of every 100 ms; a button, a status or a message brings 100 ms back at once.
+- **LVGL clock** — `custom_lcd_display.cc`: esp_lvgl_port counted LVGL's time with an esp_timer every 50 ms, which woke the chip from light sleep 20 times a second. LVGL now reads the system clock (`lv_tick_set_cb`) and that timer fires once a minute: with the wake word off, wake-ups went from 16–20/s to about 6/s (now mostly lwIP's TCP timer and Wi-Fi beacons).
+- **Audio clock from the crystal** — `es8311_audio_codec.cc`, `CONFIG_CACCAGOTCHI_AUDIO_XTAL_CLOCK`: I2S runs from the 40 MHz crystal instead of the PLL. From the PLL, the I2S driver held the bus at 80 MHz for as long as the microphone ran, i.e. always while listening for the wake word; now the CPU idles at 40 MHz (`CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ`, was 80).
 
 ### Dropped (on the CaccaGotchi boards only)
 

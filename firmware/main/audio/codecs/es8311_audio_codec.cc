@@ -26,6 +26,11 @@ Es8311AudioCodec::Es8311AudioCodec(void* i2c_master_handle, i2c_port_t i2c_port,
         .port = I2S_NUM_0,
         .rx_handle = rx_handle_,
         .tx_handle = tx_handle_,
+#if CONFIG_CACCAGOTCHI_AUDIO_XTAL_CLOCK
+        // CaccaGotchi (battery): esp_codec_dev reconfigures the clock when it
+        // opens the codec; keep the crystal (see CreateDuplexChannels)
+        .clk_src = I2S_CLK_SRC_XTAL,
+#endif
     };
     data_if_ = audio_codec_new_i2s_data(&i2s_cfg);
     assert(data_if_ != NULL);
@@ -141,7 +146,15 @@ void Es8311AudioCodec::CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gp
     i2s_std_config_t std_cfg = {
         .clk_cfg = {
             .sample_rate_hz = (uint32_t)output_sample_rate_,
+#if CONFIG_CACCAGOTCHI_AUDIO_XTAL_CLOCK
+            // CaccaGotchi (battery): from the PLL, the I2S driver holds the
+            // bus at 80 MHz (and the PLL on) whenever the microphone runs,
+            // i.e. always while listening for the wake word; the crystal lets
+            // the CPU idle at 40 MHz.
+            .clk_src = I2S_CLK_SRC_XTAL,
+#else
             .clk_src = I2S_CLK_SRC_DEFAULT,
+#endif
 #if SOC_I2S_HW_VERSION_2
             .ext_clk_freq_hz = 0,
 #endif

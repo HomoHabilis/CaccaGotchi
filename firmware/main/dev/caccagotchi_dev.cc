@@ -18,11 +18,16 @@
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <freertos/semphr.h>
+#include <lwip/inet.h>
+#include <lwip/sockets.h>
+#include <cstdarg>
 
 #include "application.h"
 #include "board.h"
 #if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
 #include <esp_pm.h>
+#include <esp_sleep.h>
 #endif
 
 #define TAG "dev"
@@ -91,6 +96,80 @@ static void ApplyPriorityOverride() {
     }
 }
 
+// "netlog <ip> <port>": also send every log line by UDP to that address
+// (RAM only). With the wake word off the chip light-sleeps and USB goes
+// silent, but Wi-Fi keeps working, so tools/dev/epd_capture.py --netlog still
+// sees the log. Each line costs a Wi-Fi packet: power figures read a little
+// high while it is on.
+static int netlog_sock_ = -1;
+static sockaddr_in netlog_dest_ = {};
+static vprintf_like_t netlog_prev_ = nullptr;
+static SemaphoreHandle_t netlog_mutex_ = nullptr;
+static char netlog_buf_[512];
+
+static int NetlogVprintf(const char* fmt, va_list ap) {
+    va_list copy;
+    va_copy(copy, ap);
+    int r = netlog_prev_ ? netlog_prev_(fmt, ap) : vprintf(fmt, ap);
+    // Not from an interrupt, nor from the Wi-Fi / network tasks themselves
+    // (sending from there could deadlock); skip a line rather than wait.
+    const char* task = pcTaskGetName(nullptr);
+    if (netlog_sock_ >= 0 && !xPortInIsrContext() && strcmp(task, "wifi") != 0 && strcmp(task, "tiT") != 0 &&
+        xSemaphoreTake(netlog_mutex_, 0) == pdTRUE) {
+        int n = vsnprintf(netlog_buf_, sizeof(netlog_buf_), fmt, copy);
+        if (n > 0) {
+            if (n >= (int)sizeof(netlog_buf_)) n = sizeof(netlog_buf_) - 1;
+            sendto(netlog_sock_, netlog_buf_, n, MSG_DONTWAIT, (sockaddr*)&netlog_dest_, sizeof(netlog_dest_));
+        }
+        xSemaphoreGive(netlog_mutex_);
+    }
+    va_end(copy);
+    return r;
+}
+
+static void NetlogCommand(const std::string& args) {
+    char ip[40] = {};
+    int port = 0;
+    if (args == "off") {
+        if (netlog_sock_ >= 0) {
+            int s = netlog_sock_;
+            netlog_sock_ = -1;
+            esp_log_set_vprintf(netlog_prev_);
+            close(s);
+        }
+        ESP_LOGI(TAG, "DEV_NETLOG off");
+        return;
+    }
+    if (sscanf(args.c_str(), "%39s %d", ip, &port) != 2 || port <= 0 || port > 65535) {
+        ESP_LOGW(TAG, "usage: netlog <ip> <port> | netlog off");
+        return;
+    }
+    if (!netlog_mutex_) netlog_mutex_ = xSemaphoreCreateMutex();
+    netlog_dest_.sin_family = AF_INET;
+    netlog_dest_.sin_port = htons(port);
+    if (inet_pton(AF_INET, ip, &netlog_dest_.sin_addr) != 1) {
+        ESP_LOGW(TAG, "netlog: bad address %s", ip);
+        return;
+    }
+    if (netlog_sock_ < 0) {
+        int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (s < 0) {
+            ESP_LOGW(TAG, "netlog: no socket");
+            return;
+        }
+        netlog_sock_ = s;
+        netlog_prev_ = esp_log_set_vprintf(NetlogVprintf);
+    }
+    ESP_LOGI(TAG, "DEV_NETLOG to %s:%d", ip, port);
+}
+
+// Sleeps until a console command needs it, so it does not wake the chip
+// (and skew power measurements) when no experiment runs.
+static TaskHandle_t experiment_task_ = nullptr;
+static void PokeExperimentTask() {
+    if (experiment_task_) xTaskNotifyGive(experiment_task_);
+}
+
 static void ExperimentTask(void*) {
     for (;;) {
         ApplyPriorityOverride();
@@ -101,7 +180,8 @@ static void ExperimentTask(void*) {
             ESP_LOGI(TAG, "DEV_WAKE override ended, back to the setting");
             if (on_wake_override_changed) on_wake_override_changed();
         }
-        vTaskDelay(pdMS_TO_TICKS(100));
+        bool busy = prio_value_ >= 0 || wake_override_until_us_.load();
+        ulTaskNotifyTake(pdTRUE, busy ? pdMS_TO_TICKS(500) : portMAX_DELAY);
     }
 }
 #endif
@@ -407,6 +487,7 @@ static void Handle(const std::string& line) {
         wake_override_until_us_ = secs > 0 ? esp_timer_get_time() + secs * 1000000LL : 0;
         ESP_LOGI(TAG, "DEV_WAKE override=%d for %d s (RAM only, not saved)", v, secs);
         if (on_wake_override_changed) on_wake_override_changed();
+        PokeExperimentTask();
     } else if (line == "pmlocks") {
 #if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
         // Which power locks keep the CPU fast / awake, with their held time
@@ -423,6 +504,23 @@ static void Handle(const std::string& line) {
             free(buf);
         }
 #endif
+    } else if (line.rfind("netlog", 0) == 0) {
+        NetlogCommand(line.size() > 7 ? line.substr(7) : "");
+    } else if (line == "timers") {
+        // esp_timer callbacks: how often each fired (counts need
+        // CONFIG_ESP_TIMER_PROFILING, as in sdkconfig.power)
+        char* buf = nullptr;
+        size_t len = 0;
+        FILE* f = open_memstream(&buf, &len);
+        if (f) {
+            esp_timer_dump(f);
+            fclose(f);
+            for (char* l = strtok(buf, "\n"); l; l = strtok(nullptr, "\n")) {
+                ESP_LOGI(TAG, "TIMER %s", l);
+                vTaskDelay(pdMS_TO_TICKS(5));
+            }
+            free(buf);
+        }
     } else if (line == "power") {
 #if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
         DumpPowerLines();
@@ -439,23 +537,37 @@ static void Handle(const std::string& line) {
             value < configMAX_PRIORITIES) {
             strlcpy(prio_task_, name, sizeof(prio_task_));
             prio_value_ = value;
+            PokeExperimentTask();
             ESP_LOGI(TAG, "DEV_PRIO keep %s at %d", prio_task_, prio_value_);
             ApplyPriorityOverride();
         } else {
             ESP_LOGW(TAG, "usage: prio <task> <1..%d> | prio off", configMAX_PRIORITIES - 1);
         }
     } else if (line == "tasks") {
-        UBaseType_t n = uxTaskGetNumberOfTasks() + 4;
-        auto* st = (TaskStatus_t*)malloc(sizeof(TaskStatus_t) * n);
-        if (st) {
-            n = uxTaskGetSystemState(st, n, nullptr);
-            for (UBaseType_t i = 0; i < n; i++) {
-                ESP_LOGI(TAG, "DEV_TASK %-16s prio=%u stack_free=%lu", st[i].pcTaskName,
-                         (unsigned)st[i].uxCurrentPriority,
-                         (unsigned long)st[i].usStackHighWaterMark);
+        // Each task's share of CPU time over 5 s (both cores: 200% = both
+        // fully busy), its priority and free stack.
+        UBaseType_t cap = uxTaskGetNumberOfTasks() + 8;
+        auto* a = (TaskStatus_t*)malloc(sizeof(TaskStatus_t) * cap);
+        auto* b = (TaskStatus_t*)malloc(sizeof(TaskStatus_t) * cap);
+        if (a && b) {
+            configRUN_TIME_COUNTER_TYPE ta = 0, tb = 0;
+            UBaseType_t na = uxTaskGetSystemState(a, cap, &ta);
+            vTaskDelay(pdMS_TO_TICKS(5000));
+            UBaseType_t nb = uxTaskGetSystemState(b, cap, &tb);
+            uint64_t span = (uint64_t)(tb - ta);
+            for (UBaseType_t i = 0; i < nb; i++) {
+                configRUN_TIME_COUNTER_TYPE before = 0;
+                for (UBaseType_t j = 0; j < na; j++)
+                    if (a[j].xHandle == b[i].xHandle) before = a[j].ulRunTimeCounter;
+                uint64_t used = (uint64_t)(b[i].ulRunTimeCounter - before);
+                ESP_LOGI(TAG, "DEV_TASK %-16s cpu_pm=%4lu prio=%u stack_free=%lu", b[i].pcTaskName,
+                         (unsigned long)(span ? used * 1000 / span : 0), (unsigned)b[i].uxCurrentPriority,
+                         (unsigned long)b[i].usStackHighWaterMark);
+                vTaskDelay(pdMS_TO_TICKS(5));
             }
-            free(st);
         }
+        free(a);
+        free(b);
     } else if (!line.empty()) {
         ESP_LOGW(TAG, "unknown command \"%s\" (say <text> | state | tasks | prio <task> <n>)",
                  line.c_str());
@@ -530,7 +642,7 @@ static bool ReadPmStats(int64_t us[4], int mhz[4], uint32_t* sleeps, uint32_t* r
 }
 
 static constexpr int kPowerLines = 48;  // 8 min at 10 s
-static char power_lines_[kPowerLines][260];
+static char power_lines_[kPowerLines][340];
 static std::atomic<uint32_t> power_head_{0};
 
 void DumpPowerLines() {
@@ -544,7 +656,41 @@ void DumpPowerLines() {
     ESP_LOGI(TAG, "POWER_DUMP_END");
 }
 
+// What ended each light sleep (needs CONFIG_PM_LIGHT_SLEEP_CALLBACKS). A timer
+// wake is split by who asked for it: an esp_timer callback, or a FreeRTOS task
+// whose delay / timeout ran out (the sleep length is the nearer of the two).
+enum Wake { kWakeEspTimer, kWakeTask, kWakeWifi, kWakeGpio, kWakeOther, kWakeKinds };
+static const char* kWakeNames[kWakeKinds] = {"esptimer", "task", "wifi", "gpio", "other"};
+static std::atomic<uint32_t> wakes_[kWakeKinds];
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+static bool planned_by_esp_timer_;
+
+static esp_err_t IRAM_ATTR SleepEnter(int64_t sleep_time_us, void*) {
+    int64_t to_timer = esp_timer_get_next_alarm_for_wake_up() - esp_timer_get_time();
+    planned_by_esp_timer_ = to_timer <= sleep_time_us + 1000;
+    return ESP_OK;
+}
+
+static esp_err_t IRAM_ATTR SleepExit(int64_t slept_us, void*) {
+    if (slept_us <= 0) return ESP_OK;  // sleep skipped or rejected
+    uint32_t causes = esp_sleep_get_wakeup_causes();
+    Wake w = kWakeOther;
+    if (causes & BIT(ESP_SLEEP_WAKEUP_WIFI)) w = kWakeWifi;
+    else if (causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) w = kWakeGpio;
+    else if (causes & BIT(ESP_SLEEP_WAKEUP_TIMER)) w = planned_by_esp_timer_ ? kWakeEspTimer : kWakeTask;
+    wakes_[w].fetch_add(1, std::memory_order_relaxed);
+    return ESP_OK;
+}
+#endif
+
 static void PowerTask(void*) {
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+    esp_pm_sleep_cbs_register_config_t cbs = {};
+    cbs.enter_cb = SleepEnter;
+    cbs.exit_cb = SleepExit;
+    if (esp_pm_light_sleep_register_cbs(&cbs) != ESP_OK) ESP_LOGW(TAG, "light sleep callbacks not registered");
+#endif
+    uint32_t prev_wakes[kWakeKinds] = {};
     int64_t prev[4] = {}, cur[4];
     int mhz[4] = {};
     uint32_t prev_sleeps = 0, prev_rejects = 0, sleeps, rejects;
@@ -584,6 +730,14 @@ static void PowerTask(void*) {
                  codec && codec->input_enabled() ? 1 : 0, codec && codec->output_enabled() ? 1 : 0,
                  codec && codec->output_enabled() && !codec->output_idle() ? 1 : 0,
                  WifiPs(), WifiRssi(), (unsigned long)(epd - prev_epd), (epd_us - prev_epd_us) / 1000);
+        size_t used = strlen(l);
+        for (int i = 0; i < kWakeKinds; i++) {
+            uint32_t w = wakes_[i].load();
+            used += snprintf(l + used, sizeof(power_lines_[0]) - used, " wk_%s=%lu", kWakeNames[i],
+                             (unsigned long)(w - prev_wakes[i]));
+            prev_wakes[i] = w;
+            if (used >= sizeof(power_lines_[0])) break;
+        }
         power_head_++;
         ESP_LOGI(TAG, "POWER %s", l);
         prev_sleeps = sleeps;
@@ -604,7 +758,7 @@ void Start() {
 #endif
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
     xTaskCreate(ConsoleTask, "dev_console", 4096, nullptr, 1, nullptr);
-    xTaskCreate(ExperimentTask, "dev_exp", 2048, nullptr, 1, nullptr);
+    xTaskCreate(ExperimentTask, "dev_exp", 2048, nullptr, 1, &experiment_task_);
 #endif
 }
 

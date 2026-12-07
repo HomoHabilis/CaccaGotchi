@@ -771,15 +771,28 @@ config CACCAGOTCHI_MWW_WINDOW
     range 1 10
     default 5
 
+config CACCAGOTCHI_AUDIO_XTAL_CLOCK
+    bool "CaccaGotchi: clock the audio codec (I2S) from the 40 MHz crystal"
+    default y if CACCAGOTCHI_PET
+    help
+        Saves battery while listening for the wake word. Clocked from the PLL
+        (the ESP-IDF default), I2S keeps the bus at 80 MHz and the PLL on for
+        as long as the microphone runs; from the crystal, the CPU can idle at
+        40 MHz with the PLL off. The codec clock is then divided
+        fractionally (24 kHz does not divide 40 MHz evenly), with a little
+        more jitter. ES8311 boards only.
+
 config CACCAGOTCHI_IDLE_CPU_MHZ
-    int "CaccaGotchi: CPU speed (MHz) while only listening for the wake word"
+    int "CaccaGotchi: slowest CPU speed (MHz) while listening for the wake word"
     depends on PM_ENABLE
-    range 80 240
+    range 40 240
+    default 40 if CACCAGOTCHI_AUDIO_XTAL_CLOCK
     default 80
     help
-        Saves battery. In every other state (talking, connecting, updating)
-        the CPU runs at full speed. Raise it if the wake word gets less
-        reliable.
+        Saves battery: the CPU drops to this speed whenever it has nothing to
+        do, and runs at full speed when busy. Below 80 MHz only helps with
+        CACCAGOTCHI_AUDIO_XTAL_CLOCK (otherwise I2S holds the bus at 80 MHz).
+        Raise it if the wake word gets less reliable.
 
 config CACCAGOTCHI_OWN_UPDATES
     bool "CaccaGotchi: take firmware updates from our own manifest"

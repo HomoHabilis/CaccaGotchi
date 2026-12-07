@@ -127,7 +127,7 @@ tools/dev/epd_capture.py --say "Raccontami una storia" --say-after 25 --say-ever
 
 ```bash
 tools/dev/build.sh --dev --power && tools/dev/flash_app.py --no-assets
-tools/dev/epd_capture.py --save-log out/capture/power.log --at "150:wake off 120" --at "330:power"
+tools/dev/epd_capture.py --netlog 5555 --save-log out/capture/power.log --at "150:wake off 120" --at "330:power"
 tools/dev/power_model.py out/capture/power.log
 ```
 
@@ -144,6 +144,16 @@ tools/dev/power_model.py out/capture/power.log
   its own; `epd_capture.py` reopens the port when the log has been silent for
   15 s. The last 48 `POWER` lines stay in RAM: `power` prints them, covering
   the time USB was down. `pmlocks` shows which power locks keep the CPU fast.
+- `wk_*` in each `POWER` line counts what ended each light sleep: an
+  esp_timer, a task's delay or timeout running out (`task`), Wi-Fi, or a
+  button (`gpio`). `timers` lists every esp_timer with how often it fired;
+  `tasks` shows each task's CPU share over 5 s (`cpu_pm`, per mille of one
+  core).
+- `--netlog 5555` also receives the log over Wi-Fi (the board sends each
+  line by UDP once the capture tells it where; RAM only, gone after a reset).
+  The log then keeps coming while USB is down in light sleep. Each line costs
+  a Wi-Fi packet, so the figures read a little high while it is on. Allow
+  incoming UDP for Python if the macOS firewall asks.
 
 eFuses: `env.sh` blocks `espefuse` and `idf.py efuse-*/secure-*/erase-flash`,
 and `build.sh` refuses any configuration that enables secure boot or flash

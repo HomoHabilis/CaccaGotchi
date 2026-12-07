@@ -251,6 +251,9 @@ def main():
                     help="dev console command sent 2 s after connecting (e.g. \"prio udp_receive 5\")")
     ap.add_argument("--at", action="append", default=[], metavar="SECONDS:LINE",
                     help="dev console command sent SECONDS after connecting, e.g. 200:'wake off'")
+    ap.add_argument("--netlog", type=int, default=0, metavar="UDP_PORT",
+                    help="also receive the log over Wi-Fi on this UDP port (dev console netlog), "
+                         "used while USB is silent (light sleep)")
     ap.add_argument("--say-after", type=float, default=5, help="seconds before the first --say")
     ap.add_argument("--say-every", type=float, default=0, help="repeat --say every N seconds (0 = once)")
     a = ap.parse_args()
@@ -260,6 +263,24 @@ def main():
     if a.http:
         serve(a.out, a.http)
     raw = open(a.save_log, "a") if a.save_log else None
+    lock = threading.Lock()
+    recent = {}  # line -> when seen: with --netlog most lines come twice
+
+    def feed(t, net=False):
+        with lock:
+            now = time.monotonic()
+            # Wi-Fi lines are cut at 511 characters: compare on a prefix.
+            # Log lines carry the board's uptime, so a repeat is a duplicate.
+            key = t[:200]
+            if key.strip() and now - recent.get(key, -1e9) < 60:
+                return
+            recent[key] = now
+            if len(recent) > 2000:
+                for k in [k for k, v in recent.items() if now - v > 60]:
+                    del recent[k]
+            if raw:
+                raw.write(t + "\n"); raw.flush()
+            cap.line(t)
 
     if a.log:
         with open(a.log, errors="replace") as f:
@@ -268,6 +289,25 @@ def main():
         print(f"[capture] {cap.frames} frames in {a.out}/screens")
         return
 
+    netlog_cmd = None
+    if a.netlog:
+        import socket
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("0.0.0.0", a.netlog))
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("10.255.255.255", 1))  # no packet sent: finds the LAN address
+        netlog_cmd = f"netlog {probe.getsockname()[0]} {a.netlog}"
+        probe.close()
+
+        def receive():
+            while True:
+                data, _ = sock.recvfrom(4096)
+                for l in data.decode("utf-8", "replace").splitlines():
+                    if l.strip():
+                        feed(l.rstrip("\r"), net=True)
+        threading.Thread(target=receive, daemon=True).start()
+        print(f"[capture] listening for the Wi-Fi log on UDP {a.netlog}")
+
     import serial  # from the ESP-IDF Python environment
     if not a.port:
         sys.exit("no board found (/dev/cu.usbmodem*); pass --port")
@@ -275,6 +315,7 @@ def main():
         try:
             ser = serial.Serial()
             ser.port, ser.baudrate, ser.timeout = a.port, 115200, 0.2
+            ser.write_timeout = 1  # a sleeping board must not block a send
             # The ESP32-S3 USB Serial/JTAG resets the chip on DTR low + RTS high.
             # pyserial would lower DTR before RTS when opening (a reset), so open
             # with the lines untouched, then drop RTS first, then DTR.
@@ -286,6 +327,11 @@ def main():
                 a.reset = False
             print(f"[capture] connected to {a.port}")
             start_input(ser, a)
+            if netlog_cmd:
+                try:
+                    ser.write((netlog_cmd + "\n").encode())
+                except Exception:
+                    pass
             buf = b""
             last_data = time.monotonic()
             while True:
@@ -304,10 +350,7 @@ def main():
                 buf += chunk
                 *lines, buf = buf.split(b"\n")
                 for l in lines:
-                    t = l.decode("utf-8", "replace").rstrip("\r")
-                    if raw:
-                        raw.write(t + "\n"); raw.flush()
-                    cap.line(t)
+                    feed(l.decode("utf-8", "replace").rstrip("\r"))
         except KeyboardInterrupt:
             print(f"\n[capture] {cap.frames} frames in {a.out}/screens")
             return
