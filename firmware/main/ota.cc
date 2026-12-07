@@ -1,4 +1,5 @@
 #include "ota.h"
+#include "assets.h"
 #include "assets/lang_config.h"
 #include "cjson_utils.h"
 #include "protocols/protocol.h"
@@ -365,6 +366,13 @@ void Ota::CheckOwnFirmwareManifest() {
     has_new_version_ = IsNewVersionAvailable(current_version_, firmware_version_);
     ESP_LOGI(TAG, "Firmware manifest: latest %s for %s (%s)", firmware_version_.c_str(), BOARD_NAME,
              has_new_version_ ? "update available" : "up to date");
+    // Neither the firmware nor the assets are written on a nearly empty battery: they are
+    // offered again at a later boot. (Both writes survive a power cut, but the assets then
+    // have to be downloaded again, and the device is without its wake word meanwhile.)
+    if (BatteryTooLowToUpdate()) {
+        has_new_version_ = false;
+        return;
+    }
     // A newer app first: it brings its own idea of which assets it needs.
     if (!has_new_version_) {
         CheckOwnAssets(cJSON_GetObjectItem(build, "assets"));
@@ -392,14 +400,34 @@ void Ota::CheckOwnAssets(cJSON* assets) {
     }
     uint32_t want_checksum = (uint32_t)checksum->valuedouble;
     uint32_t want_length = (uint32_t)length->valuedouble;
-    if (header[1] == want_checksum && header[2] == want_length) {
+    // The partition is rewritten in place and its header is written last, so a download cut
+    // short (power loss, battery out, network drop) leaves a partition that fails the
+    // header/checksum check at boot. The device runs without it (no wake word, built-in
+    // font): download it again, a few times at most so a broken image cannot loop forever.
+    bool repair = !Assets::GetInstance().partition_valid();
+    Settings tried("caccagotchi", true);
+    if (!repair && header[1] == want_checksum && header[2] == want_length) {
         ESP_LOGI(TAG, "Assets are up to date");
+        if (tried.GetInt("assets_repairs") != 0) {
+            tried.EraseKey("assets_repairs");
+        }
         return;
     }
     char key[24];
     snprintf(key, sizeof(key), "%08lx%08lx", (unsigned long)want_checksum, (unsigned long)want_length);
-    Settings tried("caccagotchi", true);
-    if (tried.GetString("assets_tried") == key) {
+    if (repair) {
+        constexpr int kMaxRepairs = 3;
+        // Counted per image: a new release gets its own attempts.
+        int repairs = tried.GetString("assets_tried") == key ? tried.GetInt("assets_repairs") : 0;
+        if (repairs >= kMaxRepairs) {
+            ESP_LOGE(TAG, "Assets partition is damaged and %d downloads did not fix it, giving up",
+                     repairs);
+            return;
+        }
+        tried.SetInt("assets_repairs", repairs + 1);
+        ESP_LOGW(TAG, "Assets partition is damaged (interrupted update?), repair %d/%d",
+                 repairs + 1, kMaxRepairs);
+    } else if (tried.GetString("assets_tried") == key) {
         ESP_LOGW(TAG, "Assets %s were already tried once, not again", key);
         return;
     }
@@ -409,6 +437,21 @@ void Ota::CheckOwnAssets(cJSON* assets) {
     has_assets_update_ = true;
     ESP_LOGI(TAG, "New assets %s (have %08lx%08lx), download queued", key, (unsigned long)header[1],
              (unsigned long)header[2]);
+}
+
+bool Ota::BatteryTooLowToUpdate() {
+    int level = 0;
+    bool charging = false, discharging = false;
+    if (CONFIG_CACCAGOTCHI_UPDATE_MIN_BATTERY <= 0 ||
+        !Board::GetInstance().GetBatteryLevel(level, charging, discharging)) {
+        return false;  // no check, or no battery reading on this board
+    }
+    if (charging || level >= CONFIG_CACCAGOTCHI_UPDATE_MIN_BATTERY) {
+        return false;
+    }
+    ESP_LOGW(TAG, "Battery at %d%% (below %d%%), update postponed until it is charged", level,
+             CONFIG_CACCAGOTCHI_UPDATE_MIN_BATTERY);
+    return true;
 }
 #endif
 

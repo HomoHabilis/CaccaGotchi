@@ -12,10 +12,15 @@ Nothing here touches real hardware. Two scenarios:
           2. broken file   a corrupted download must be rejected, old version keeps running
           3. bad firmware  an update that crashes on boot must be rolled back by the bootloader
 
+  assets  Cut the power in the middle of an assets (wake word, fonts) download, then
+          power back on: the device must still boot, see that the partition is
+          damaged, download the assets again and get its wake word back.
+
 Usage (after building, see emulator/README.md):
   python3 emulator/qemu_test.py boot --flash build/merged-binary.bin --out out/
   python3 emulator/qemu_test.py ota  --flash base-merged.bin --good-app good.bin \
       --crash-app crash.bin --out out/
+  python3 emulator/qemu_test.py assets --flash base-merged.bin --out out/
 
 Requires qemu-system-xtensa from ESP-IDF (idf_tools.py install qemu-xtensa) on PATH.
 Only the Python standard library is used.
@@ -102,6 +107,10 @@ class OtaServer:
         self.requests = []            # reported versions, in order
         self.manifest_requests = 0
         self.stock_downloads = 0      # must stay 0: the AI server's offer is ignored
+        self.assets = None            # (url path, checksum, length) offered in the manifest
+        self.cut_after = {}           # url path -> bytes to send before the "power cut"
+        self.cut_reached = threading.Event()  # set once those bytes were sent
+        self.release = threading.Event()      # lets a stalled transfer end (test cleanup)
         self.lock = threading.Lock()
         server = self
 
@@ -138,10 +147,15 @@ class OtaServer:
                 with server.lock:
                     server.manifest_requests += 1
                     offer = server.offer
+                    assets = server.assets
                 builds = {}
                 if offer:
                     version, path = offer
                     builds[BOARD_NAME] = {"version": version, "url": HOST_FROM_GUEST + path}
+                    if assets:
+                        a_path, a_sum, a_len = assets
+                        builds[BOARD_NAME]["assets"] = {"url": HOST_FROM_GUEST + a_path,
+                                                        "checksum": a_sum, "length": a_len}
                 payload = json.dumps({"builds": builds}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -161,11 +175,21 @@ class OtaServer:
                 body = server.files.get(self.path)
                 if body is None:
                     return self.send_error(404)
+                with server.lock:
+                    cut = server.cut_after.get(self.path)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                if cut is None:
+                    self.wfile.write(body)
+                    return
+                # Send the start of the file, then stall: the test cuts the power
+                # while the device is still writing.
+                self.wfile.write(body[:cut])
+                self.wfile.flush()
+                server.cut_reached.set()
+                server.release.wait(900)
 
         http.server.ThreadingHTTPServer.allow_reuse_address = True
         self.httpd = http.server.ThreadingHTTPServer(("0.0.0.0", OTA_PORT), Handler)
@@ -175,6 +199,7 @@ class OtaServer:
         self.thread.start()
 
     def stop(self):
+        self.release.set()
         self.httpd.shutdown()
 
 
@@ -497,6 +522,138 @@ def run_ota(args) -> dict:
             "ota_checks": server.requests}
 
 
+# Assets partition (partitions/v2/8m.csv) and the header the firmware checks:
+# file count, 16-bit checksum of the payload, payload length (Assets::InitializePartition).
+ASSETS_OFFSET = 0x600000
+ASSETS_SIZE = 0x200000
+ASSET_ENTRY = struct.Struct("<32sIIHH")  # mmap_assets_table
+
+
+def assets_header(flash: bytes) -> tuple:
+    return struct.unpack_from("<III", flash, ASSETS_OFFSET)
+
+
+def assets_checksum(payload: bytes, signed_chars: bool) -> int:
+    if signed_chars:  # the firmware sums `char`, which may be signed on the target
+        return sum(b - 256 if b > 127 else b for b in payload) & 0xFFFF
+    return sum(payload) & 0xFFFF
+
+
+def newer_assets(flash: bytes) -> bytes:
+    """The emulator image's own assets plus one extra file: a different, valid image
+    (new checksum and length), as a release with a new wake word would publish."""
+    files, chksum, length = assets_header(flash)
+    if length == 0 or length > ASSETS_SIZE - 12:
+        raise ValueError(f"no valid assets image in the base flash (length {length:#x})")
+    payload = flash[ASSETS_OFFSET + 12:ASSETS_OFFSET + 12 + length]
+    signed = None
+    for candidate in (False, True):
+        if assets_checksum(payload, candidate) == chksum:
+            signed = candidate
+            break
+    if signed is None:
+        raise ValueError("cannot reproduce the assets checksum of the base flash")
+    table = payload[:files * ASSET_ENTRY.size]
+    data = payload[files * ASSET_ENTRY.size:]
+    extra = b"ZZ" + bytes(range(256)) * 64
+    entry = ASSET_ENTRY.pack(b"caccagotchi_test.bin", len(extra) - 2, len(data), 0, 0)
+    new_payload = table + entry + data + extra
+    header = struct.pack("<III", files + 1, assets_checksum(new_payload, signed), len(new_payload))
+    return header + new_payload
+
+
+def flash_app_version(flash: bytes) -> str:
+    """Version of the app in ota_0 (0x20000) of a merged flash image."""
+    data = flash[0x20000:0x20000 + 4096]
+    magic = data.find(struct.pack("<I", 0xABCD5432))
+    if magic < 0:
+        raise ValueError("no app image at 0x20000")
+    return data[magic + 16:magic + 48].split(b"\0")[0].decode()
+
+
+def run_assets(args) -> dict:
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    flash = prepare_flash(Path(args.flash), out)
+    base = flash.read_bytes()
+    new = newer_assets(base)
+    _, new_sum, new_len = struct.unpack_from("<III", new)
+    version = flash_app_version(base)
+    server = OtaServer({"/assets/new.bin": new})
+    # Same app version (nothing to install), new assets image.
+    server.offer = (version, "/fw/unused.bin")
+    server.assets = ("/assets/new.bin", new_sum, new_len)
+    # Cut in the middle, well past the first sector so the header is already erased.
+    server.cut_after["/assets/new.bin"] = len(new) // 2
+    server.start()
+    steps = []
+
+    def step(name, ok, detail=""):
+        steps.append({"step": name, "ok": ok, "detail": detail})
+        print(f"[test] {'PASS' if ok else 'FAIL'} {name} {detail}")
+
+    def no_crash(name, q):
+        bad = [l for l in q.history if "Guru Meditation" in l or "abort() was called" in l]
+        step(f"{name}: no crash", not bad, "; ".join(bad[:3]))
+
+    wake_ready = r"MicroWakeWord: .* ready"
+    try:
+        print(f"[test] base {version}: assets {assets_header(base)}, offering {new_sum:#x}/{new_len:#x}")
+        # Step 1: the download starts, then the power goes out halfway through it.
+        q = Qemu(flash, out, out / "assets-1-cut-serial.log", args.octal_psram)
+        try:
+            q.expect(r"App version:", 60)
+            q.expect(r"New assets \S+ .*download queued", 240)
+            q.expect(r"Rebooting to install new assets", 60)
+            q.expect(r"Downloading new version of assets", 180)
+            if not server.cut_reached.wait(300):
+                raise TimeoutError("the device never fetched half of the assets")
+            time.sleep(5)  # let it write what it received, then pull the plug
+            q.screenshot(out / "assets-1-downloading.png")
+            no_crash("before the power cut", q)
+        finally:
+            q.stop()
+        cut = flash.read_bytes()
+        files, chksum, length = assets_header(cut)
+        written = cut[ASSETS_OFFSET + 12:ASSETS_OFFSET + 12 + 4096] == new[12:12 + 4096]
+        step("power cut mid-write leaves the assets unmarked (header not written yet)",
+             length == 0xFFFFFFFF and written,
+             f"header {files:#x}/{chksum:#x}/{length:#x}, new data on flash: {written}")
+
+        # Step 2: power back on, the server answers normally again.
+        with server.lock:
+            server.cut_after.clear()
+        q = Qemu(flash, out, out / "assets-2-repair-serial.log", args.octal_psram)
+        try:
+            q.expect(r"App version:", 60)
+            q.expect(r"Assets partition is not valid, running without it", 120)
+            step("boots without crashing on the damaged partition", True)
+            q.expect(r"Assets partition is damaged .*repair 1/3", 240)
+            q.expect(r"Rebooting to install new assets", 60)
+            q.expect(r"Downloading new version of assets", 180)
+            q.expect(r"assets download completed", 300)
+            # The version check (which now finds the assets up to date) runs before the
+            # wake word starts, once the device is idle.
+            q.expect(wake_ready, 300)
+            time.sleep(5)
+            q.screenshot(out / "assets-2-repaired.png")
+            up_to_date = any("Assets are up to date" in l for l in q.history)
+            step("assets downloaded again, wake word back", up_to_date,
+                 "manifest check then finds them up to date" if up_to_date else
+                 "no 'Assets are up to date' after the repair")
+            no_crash("repair", q)
+        finally:
+            q.stop()
+        files, chksum, length = assets_header(flash.read_bytes())
+        step("partition holds the new assets", (chksum, length) == (new_sum, new_len),
+             f"header {files}/{chksum:#x}/{length:#x}")
+    except Exception as e:  # noqa: BLE001 - report every failure as a failed step
+        step("scenario error", False, repr(e))
+    finally:
+        server.stop()
+    return {"steps": steps, "ok": bool(steps) and all(s["ok"] for s in steps)}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -511,8 +668,13 @@ def main():
     o.add_argument("--crash-app", required=True, help="app .bin whose version is CONFIG_CACCAGOTCHI_QEMU_CRASH_VERSION (2.7.0)")
     o.add_argument("--out", required=True)
     o.add_argument("--octal-psram", action="store_true")
+    a = sub.add_parser("assets")
+    a.add_argument("--flash", required=True, help="merged flash image of the base emulator build")
+    a.add_argument("--out", required=True)
+    a.add_argument("--octal-psram", action="store_true")
     args = p.parse_args()
-    results = run_boot(args) if args.cmd == "boot" else run_ota(args)
+    run = {"boot": run_boot, "ota": run_ota, "assets": run_assets}[args.cmd]
+    results = run(args)
     Path(args.out, f"{args.cmd}-results.json").write_text(json.dumps(results, indent=2))
     print(json.dumps(results, indent=2))
     sys.exit(0 if results.get("ok") else 1)
