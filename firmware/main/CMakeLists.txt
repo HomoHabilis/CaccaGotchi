@@ -507,13 +507,15 @@ elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v1)
     set(BOARD_DIR "waveshare/esp32-s3-epaper-1.54")
 elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v2)
     set(BOARD_DIR "waveshare/esp32-s3-epaper-1.54")
-    set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
-    set(BUILTIN_ICON_FONT font_material_symbols_20_4)
+    # CaccaGotchi: the pet draws its own 1-bit fonts; XiaoZhi's are only linked
+    # in, so use the small 1-bit ones (as V1 does) to save app space.
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
+    set(BUILTIN_ICON_FONT font_material_symbols_14_1)
 elseif(CONFIG_BOARD_TYPE_CACCAGOTCHI_QEMU_EPAPER_1_54)
     # Emulator board: reuses the real Waveshare e-paper driver (see its README)
     set(BOARD_DIR "caccagotchi/qemu-epaper-1.54")
-    set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
-    set(BUILTIN_ICON_FONT font_material_symbols_20_4)
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_14_1)
+    set(BUILTIN_ICON_FONT font_material_symbols_14_1)
     list(APPEND SOURCES "boards/waveshare/esp32-s3-epaper-1.54/custom_lcd_display.cc"
                         "boards/common/ethernet_board.cc")
     list(APPEND INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/boards/caccagotchi/qemu-epaper-1.54
@@ -1217,7 +1219,8 @@ if(CONFIG_CACCAGOTCHI_PET)
                              "boards/common/rndis_board.cc"
                              "boards/common/esp_video.cc"
                              "boards/common/esp32_camera.cc"
-                             "display/lvgl_display/jpg/jpeg_to_image.c")
+                             "display/lvgl_display/jpg/jpeg_to_image.c"
+                             "display/oled_display.cc")
     if(NOT CONFIG_LV_USE_SNAPSHOT)
         list(REMOVE_ITEM SOURCES "display/lvgl_display/jpg/image_to_jpeg.cpp")
     endif()
