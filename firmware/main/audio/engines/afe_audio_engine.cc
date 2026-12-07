@@ -13,11 +13,12 @@
 #include "audio_service.h"
 #include "wake_words/custom_wake_word.h"
 #if CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD
+#include "assets.h"
 #include "wake_words/micro_wake_word.h"
 
-// CaccaGotchi: the model trained with wakeword/ (see its README).
-extern const uint8_t ciao_caccagotchi_tflite_start[] asm("_binary_ciao_caccagotchi_tflite_start");
-extern const uint8_t ciao_caccagotchi_tflite_end[] asm("_binary_ciao_caccagotchi_tflite_end");
+// CaccaGotchi: the model trained with wakeword/ (see its README), packed into
+// the assets partition from main/audio/wake_words/micro/.
+static constexpr char kMicroWakeWordModel[] = "ciao_caccagotchi.tflite";
 #endif
 
 #define TAG "AfeAudioEngine"
@@ -520,11 +521,18 @@ void AfeAudioEngine::WakeWordDetected(const std::string& wake_word) {
 
 bool AfeAudioEngine::InitializeMicroWakeWord() {
 #if CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD
+    void* data = nullptr;
+    size_t size = 0;
+    if (!Assets::GetInstance().GetAssetData(kMicroWakeWordModel, data, size)) {
+        ESP_LOGE(TAG, "%s not found in the assets partition", kMicroWakeWordModel);
+        return false;
+    }
     // CaccaGotchi: values from the model's manifest (ciao_caccagotchi.json);
-    // cutoff and window can be changed in menuconfig.
+    // cutoff and window can be changed in menuconfig. The detector keeps its
+    // own copy of the model, so an assets update later can't pull it away.
     MicroWakeWord::Model model = {
-        .data = ciao_caccagotchi_tflite_start,
-        .size = static_cast<size_t>(ciao_caccagotchi_tflite_end - ciao_caccagotchi_tflite_start),
+        .data = static_cast<const uint8_t*>(data),
+        .size = size,
         .wake_word = "Ciao CaccaGotchi",
         .tensor_arena_size = 30000,
         .cutoff = static_cast<uint8_t>(CONFIG_CACCAGOTCHI_MWW_CUTOFF * 255 / 100),

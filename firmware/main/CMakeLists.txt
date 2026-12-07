@@ -1038,7 +1038,10 @@ if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4 OR CONFIG_IDF_TARGET_E
     # CaccaGotchi: our own "Ciao CaccaGotchi" wake word (microWakeWord)
     if(CONFIG_CACCAGOTCHI_MICRO_WAKE_WORD)
         list(APPEND SOURCES "audio/wake_words/micro_wake_word.cc")
-        set(CACCAGOTCHI_EMBED_FILES "audio/wake_words/micro/ciao_caccagotchi.tflite")
+        # The model goes into the assets partition, not the app (saves app space).
+        if(NOT DEFAULT_ASSETS_EXTRA_FILES)
+            set(DEFAULT_ASSETS_EXTRA_FILES "${CMAKE_CURRENT_SOURCE_DIR}/audio/wake_words/micro")
+        endif()
     endif()
 else()
     list(APPEND SOURCES "audio/engines/lite_audio_engine.cc")
@@ -1232,7 +1235,7 @@ if(IDF_TARGET STREQUAL "esp32s3")
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA esp_driver_usb_serial_jtag)
 endif()
 idf_component_register(SRCS ${SOURCES}
-                    EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS} ${CACCAGOTCHI_EMBED_FILES}
+                    EMBED_FILES ${LANG_SOUNDS} ${COMMON_SOUNDS}
                     INCLUDE_DIRS ${INCLUDE_DIRS}
                     WHOLE_ARCHIVE
                     PRIV_REQUIRES
@@ -1469,6 +1472,9 @@ function(build_default_assets_bin)
     # Add default assets extra files if defined
     if(DEFAULT_ASSETS_EXTRA_FILES)
         list(APPEND BUILD_ARGS "--extra_files" "${DEFAULT_ASSETS_EXTRA_FILES}")
+        # CaccaGotchi: rebuild the assets when an extra file (our wake word model) changes
+        file(GLOB_RECURSE EXTRA_ASSET_FILES CONFIGURE_DEPENDS "${DEFAULT_ASSETS_EXTRA_FILES}/*")
+        list(APPEND DEFAULT_ASSETS_DEPENDENCIES ${EXTRA_ASSET_FILES})
     endif()
 
     list(APPEND BUILD_ARGS "--esp_sr_model_path" "${ESP_SR_MODEL_PATH}")

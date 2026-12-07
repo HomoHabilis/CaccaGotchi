@@ -48,6 +48,10 @@ public:
     bool Feed(const int16_t* samples, size_t count);
 
     const std::string& wake_word() const { return wake_word_; }
+    // Latest model output and sliding-window average, 0..255 (the web
+    // simulator shows them as a meter).
+    uint8_t last_probability() const { return probabilities_.empty() ? 0 : probabilities_[probability_index_]; }
+    uint8_t cutoff() const { return cutoff_; }
 
 private:
     static constexpr size_t kFeatureSize = 40;
