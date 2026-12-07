@@ -34,6 +34,8 @@ void AudioOutputEnd();
 #if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
 // Audio about to go to the speaker (interleaved samples), from AudioService.
 void PcmOut(const int16_t* samples, size_t count, int sample_rate, int channels);
+// What the microphone delivered (before resampling), recorded on "rec".
+void PcmIn(const int16_t* samples, size_t count, int sample_rate, int channels);
 #endif
 
 #if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || CONFIG_CACCAGOTCHI_DEV_POWER_TRACE

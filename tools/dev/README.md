@@ -170,6 +170,15 @@ speaker: noise in the WAV came from the server or the decoder; noise only in
 the recording comes from the codec, its clock or the amplifier. (A noisy
 burst at the start of answers turned out to be the AI saying "Zzz...".)
 
+The board can also record itself: `rec 7 test` (dev console) records the
+microphone for 7 s while playing the same sounds every time (popup, spoken
+digits, success), so builds can be compared sample for sample, e.g.
+`--at "40:rec 7 test"`. Printing over USB is slow (~12 KB/s: about 40 s for
+7 s of audio); `rec` refuses while a recording is still printing. Loud
+playback clips the microphone, so compare quiet passages and word ends.
+This is how the crystal audio clock was checked against the PLL: no clicks,
+same hiss and spectrum.
+
 eFuses: `env.sh` blocks `espefuse` and `idf.py efuse-*/secure-*/erase-flash`,
 and `build.sh` refuses any configuration that enables secure boot or flash
 encryption (they burn eFuses on first boot). Nothing in these tools writes

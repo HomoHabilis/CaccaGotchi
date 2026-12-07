@@ -226,6 +226,9 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
         if (!codec_->InputData(data)) {
             return false;
         }
+#if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
+        caccagotchi_dev::PcmIn(data.data(), data.size(), codec_->input_sample_rate(), codec_->input_channels());
+#endif
         if (input_resampler_ != nullptr) {
             std::lock_guard<std::mutex> lock(input_resampler_mutex_);
             uint32_t in_sample_num = data.size() / codec_->input_channels();

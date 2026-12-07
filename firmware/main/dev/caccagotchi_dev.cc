@@ -26,6 +26,9 @@
 
 #include "application.h"
 #include "board.h"
+#if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
+#include "assets/lang_config.h"
+#endif
 #if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
 #include <esp_pm.h>
 #include <esp_sleep.h>
@@ -34,6 +37,19 @@
 #define TAG "dev"
 
 namespace caccagotchi_dev {
+
+#if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
+static std::atomic<int> mic_arm_s_{0};  // "rec": seconds to record from the next mic block
+struct Rec {
+    const char* kind;
+    int16_t* buf = nullptr;
+    size_t cap = 0, len = 0, want = 0;
+    int rate = 0, channels = 1;
+    int64_t start_us = 0;
+    std::atomic<int> state{0};  // 0 idle/recording, 1 full (task prints), 2 printing
+};
+static Rec rec_out_{"out"}, rec_mic_{"mic"};
+#endif
 
 static int WifiRssi() {
     wifi_ap_record_t ap = {};
@@ -505,6 +521,32 @@ static void Handle(const std::string& line) {
             free(buf);
         }
 #endif
+#if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
+    } else if (line.rfind("rec ", 0) == 0) {
+        // rec <seconds> [test]: record the microphone; "test" also plays the
+        // same sounds every time (popup, spoken digits, success), so runs
+        // with different builds can be compared sample for sample.
+        int secs = 0;
+        char what[16] = {};
+        sscanf(line.c_str() + 4, "%d %15s", &secs, what);
+        if (secs < 1) secs = 1;
+        if (secs > 8) secs = 8;
+        if (rec_mic_.state.load() != 0 || rec_out_.state.load() != 0) {
+            ESP_LOGW(TAG, "DEV_REC busy: the previous recording is still printing");
+            return;
+        }
+        mic_arm_s_ = secs;
+        ESP_LOGI(TAG, "DEV_REC mic %d s%s", secs, what[0] ? " + test sounds" : "");
+        if (strcmp(what, "test") == 0) {
+            auto& audio = Application::GetInstance().GetAudioService();
+            vTaskDelay(pdMS_TO_TICKS(300));
+            audio.PlaySound(Lang::Sounds::OGG_POPUP);
+            for (auto d : {Lang::Sounds::OGG_1, Lang::Sounds::OGG_2, Lang::Sounds::OGG_3, Lang::Sounds::OGG_4,
+                           Lang::Sounds::OGG_5, Lang::Sounds::OGG_6, Lang::Sounds::OGG_7})
+                audio.PlaySound(d);
+            audio.PlaySound(Lang::Sounds::OGG_SUCCESS);
+        }
+#endif
     } else if (line.rfind("netlog", 0) == 0) {
         NetlogCommand(line.size() > 7 ? line.substr(7) : "");
     } else if (line == "timers") {
@@ -752,69 +794,90 @@ static void PowerTask(void*) {
 
 #if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
 // ---------------------------------------------------------------- PCM dump
-// The first 2 s sent to the speaker after at least 1 s of silence, kept in
-// PSRAM, then printed by a priority-1 task: PCM_BEGIN, PCM lines of 128
-// samples (short enough for netlog), PCM_END.
-static constexpr int kPcmMaxSamples = 2 * 24000 * 2;  // 2 s, 24 kHz, up to stereo
-static int16_t* pcm_buf_ = nullptr;
-static size_t pcm_len_ = 0, pcm_want_ = 0;
-static int pcm_rate_ = 0, pcm_channels_ = 1;
-static int64_t pcm_last_us_ = 0, pcm_start_us_ = 0;
+// Two recorders, kept in PSRAM and printed by a priority-1 task (PCM_BEGIN,
+// PCM lines of 128 samples, short enough for netlog, PCM_END):
+//  - "out": the first 2 s sent to the speaker after at least 1 s of silence;
+//  - "mic": what the microphone heard, for the seconds asked by "rec".
+// tools/dev/epd_capture.py saves each as a WAV file.
+static int64_t pcm_last_us_ = 0;
 static uint32_t pcm_id_ = 0;
-static std::atomic<int> pcm_state_{0};  // 0 idle/recording, 1 full (task prints), 2 printing
 static TaskHandle_t pcm_task_ = nullptr;
+
+static void RecStart(Rec& r, int rate, int channels, size_t samples) {
+    r.len = 0;
+    r.rate = rate;
+    r.channels = channels > 0 ? channels : 1;
+    r.want = samples < r.cap ? samples : r.cap;
+    r.start_us = esp_timer_get_time();
+}
+
+static void RecAdd(Rec& r, const int16_t* samples, size_t count) {
+    if (r.want == 0 || r.len >= r.want) return;
+    size_t n = count < r.want - r.len ? count : r.want - r.len;
+    memcpy(r.buf + r.len, samples, n * sizeof(int16_t));
+    r.len += n;
+    if (r.len >= r.want) {
+        r.state = 1;
+        xTaskNotifyGive(pcm_task_);
+    }
+}
 
 void PcmOut(const int16_t* samples, size_t count, int sample_rate, int channels) {
     int64_t now = esp_timer_get_time();
     bool new_start = now - pcm_last_us_ > 1000000;
     pcm_last_us_ = now;
-    if (!pcm_buf_ || pcm_state_.load() != 0) return;
-    if (new_start) {
-        pcm_len_ = 0;
-        pcm_rate_ = sample_rate;
-        pcm_channels_ = channels > 0 ? channels : 1;
-        pcm_want_ = (size_t)sample_rate * pcm_channels_ * 2;
-        if (pcm_want_ > (size_t)kPcmMaxSamples) pcm_want_ = kPcmMaxSamples;
-        pcm_start_us_ = now;
+    if (!rec_out_.buf || rec_out_.state.load() != 0) return;
+    if (new_start) RecStart(rec_out_, sample_rate, channels, (size_t)sample_rate * channels * 2);
+    RecAdd(rec_out_, samples, count);
+}
+
+
+void PcmIn(const int16_t* samples, size_t count, int sample_rate, int channels) {
+    if (!rec_mic_.buf || rec_mic_.state.load() != 0) return;
+    int secs = mic_arm_s_.exchange(0);
+    if (secs > 0) RecStart(rec_mic_, sample_rate, channels, (size_t)sample_rate * channels * secs);
+    RecAdd(rec_mic_, samples, count);
+}
+
+static void PrintRec(Rec& r) {
+    static char line[400];
+    uint32_t id = ++pcm_id_;
+    ESP_LOGI(TAG, "PCM_BEGIN id=%lu t_ms=%lld rate=%d channels=%d samples=%u kind=%s", (unsigned long)id,
+             r.start_us / 1000, r.rate, r.channels, (unsigned)r.len, r.kind);
+    for (size_t i = 0; i < r.len; i += 128) {
+        size_t n = r.len - i < 128 ? r.len - i : 128;
+        size_t out = 0;
+        mbedtls_base64_encode((unsigned char*)line, sizeof(line), &out, (const unsigned char*)(r.buf + i),
+                              n * sizeof(int16_t));
+        line[out] = 0;
+        ESP_LOGI(TAG, "PCM id=%lu i=%u b64=%s", (unsigned long)id, (unsigned)i, line);
+        vTaskDelay(pdMS_TO_TICKS(3));
     }
-    if (pcm_want_ == 0 || pcm_len_ >= pcm_want_) return;
-    size_t n = count < pcm_want_ - pcm_len_ ? count : pcm_want_ - pcm_len_;
-    memcpy(pcm_buf_ + pcm_len_, samples, n * sizeof(int16_t));
-    pcm_len_ += n;
-    if (pcm_len_ >= pcm_want_) {
-        pcm_state_ = 1;
-        xTaskNotifyGive(pcm_task_);
-    }
+    ESP_LOGI(TAG, "PCM_END id=%lu", (unsigned long)id);
+    r.want = 0;
+    r.state = 0;
 }
 
 static void PcmTask(void*) {
-    static char line[400];
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        if (pcm_state_.load() != 1) continue;
-        pcm_state_ = 2;
-        uint32_t id = ++pcm_id_;
-        ESP_LOGI(TAG, "PCM_BEGIN id=%lu t_ms=%lld rate=%d channels=%d samples=%u", (unsigned long)id,
-                 pcm_start_us_ / 1000, pcm_rate_, pcm_channels_, (unsigned)pcm_len_);
-        for (size_t i = 0; i < pcm_len_; i += 128) {
-            size_t n = pcm_len_ - i < 128 ? pcm_len_ - i : 128;
-            size_t out = 0;
-            mbedtls_base64_encode((unsigned char*)line, sizeof(line), &out, (const unsigned char*)(pcm_buf_ + i),
-                                  n * sizeof(int16_t));
-            line[out] = 0;
-            ESP_LOGI(TAG, "PCM id=%lu i=%u b64=%s", (unsigned long)id, (unsigned)i, line);
-            vTaskDelay(pdMS_TO_TICKS(3));
+        for (Rec* r : {&rec_out_, &rec_mic_}) {
+            int expected = 1;
+            if (r->state.compare_exchange_strong(expected, 2)) PrintRec(*r);
         }
-        ESP_LOGI(TAG, "PCM_END id=%lu", (unsigned long)id);
-        pcm_want_ = 0;
-        pcm_state_ = 0;
     }
+}
+
+static void PcmAlloc(Rec& r, size_t samples) {
+    r.buf = (int16_t*)heap_caps_malloc(samples * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    r.cap = r.buf ? samples : 0;
 }
 #endif  // CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
 
 void Start() {
 #if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
-    pcm_buf_ = (int16_t*)heap_caps_malloc(kPcmMaxSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    PcmAlloc(rec_out_, 2 * 24000 * 2);  // 2 s, 24 kHz, up to stereo
+    PcmAlloc(rec_mic_, 8 * 24000 * 2);  // 8 s
     xTaskCreate(PcmTask, "dev_pcm", 3072, nullptr, 1, &pcm_task_);
 #endif
 #if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE

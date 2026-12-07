@@ -38,7 +38,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 FRAME_RE = re.compile(r"EPD_FRAME n=(\d+) t_ms=(-?\d+) w=(\d+) h=(\d+) b64=(\S+)")
 REFRESH_RE = re.compile(r"EPD_REFRESH (.*)")
 AUDIO_RE = re.compile(r"(AUDIO_CUT|AUDIO_STAT) (.*)")
-PCM_BEGIN_RE = re.compile(r"PCM_BEGIN id=(\d+) t_ms=(-?\d+) rate=(\d+) channels=(\d+) samples=(\d+)")
+PCM_BEGIN_RE = re.compile(r"PCM_BEGIN id=(\d+) t_ms=(-?\d+) rate=(\d+) channels=(\d+) samples=(\d+)(?: kind=(\w+))?")
 PCM_RE = re.compile(r"PCM id=(\d+) i=(\d+) b64=(\S+)")
 PCM_END_RE = re.compile(r"PCM_END id=(\d+)")
 SEQ_RE = re.compile(r"wrong sequence: (\d+), expected: (\d+)")
@@ -126,7 +126,7 @@ class Capture:
         m = PCM_BEGIN_RE.search(clean)
         if m:
             self.pcm_cur = {"id": m[1], "t_ms": m[2], "rate": int(m[3]), "ch": int(m[4]),
-                            "n": int(m[5]), "chunks": {}}
+                            "n": int(m[5]), "kind": m[6] or "out", "chunks": {}}
             return True
         m = PCM_RE.search(clean)
         if m:
@@ -144,12 +144,12 @@ class Capture:
             data = b"".join(c["chunks"][i] for i in sorted(c["chunks"]))
             missing = c["n"] * 2 - len(data)
             os.makedirs(os.path.join(self.out, "pcm"), exist_ok=True)
-            name = os.path.join(self.out, "pcm", f"pcm_{int(c['id']):03d}_t{c['t_ms']}ms.wav")
+            name = os.path.join(self.out, "pcm", f"pcm_{int(c['id']):03d}_{c['kind']}_t{c['t_ms']}ms.wav")
             with wave.open(name, "wb") as w:
                 w.setnchannels(c["ch"]); w.setsampwidth(2); w.setframerate(c["rate"])
                 w.writeframes(data)
             note = f" ({missing // 2} samples missing)" if missing > 0 else ""
-            print(f"[capture] speaker audio -> {name}{note}")
+            print(f"[capture] {'microphone' if c['kind'] == 'mic' else 'speaker'} audio -> {name}{note}")
             return True
         return False
 
