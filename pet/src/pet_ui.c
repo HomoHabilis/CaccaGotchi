@@ -81,7 +81,7 @@ typedef enum {
 /* Rows of the Stats screen, in BOOT order. The language and wake word rows are
  * on the stats page, the battery has its own page, then the options page with
  * the two resets. Rows the platform does not offer are skipped. */
-typedef enum { SET_LANG, SET_WAKE, SET_POWER, SET_NEW_EGG, SET_WIFI, SET_COUNT } set_item_t;
+typedef enum { SET_LANG, SET_WAKE, SET_DOZE, SET_POWER, SET_NEW_EGG, SET_WIFI, SET_COUNT } set_item_t;
 
 typedef enum {
     ANIM_NONE, ANIM_EAT, ANIM_DRINK, ANIM_POTTY, ANIM_POTTY_FAIL, ANIM_FLUSH, ANIM_MEDICINE, ANIM_NO, ANIM_CHEER, ANIM_EAT_POOP,
@@ -131,6 +131,7 @@ static struct {
     int set_sel;
     int confirm_what;
     int wake_mode;
+    int doze_min;
 
     /* menu action waiting for its animation to end before pf.acted */
     bool via_tool; /* inside pet_ui_do: not the owner's own menu action */
@@ -468,6 +469,7 @@ static bool set_available(int item)
 {
     switch (item) {
     case SET_WAKE: return ui.pf.load_wake_mode != NULL;
+    case SET_DOZE: return ui.pf.load_wake_mode != NULL && ui.pf.load_doze_min != NULL && ui.wake_mode != PET_WAKE_OFF;
     case SET_POWER: return ui.pf.power != NULL;
     case SET_WIFI: return ui.pf.reset_wifi != NULL;
     default: return item >= 0 && item < SET_COUNT;
@@ -512,9 +514,79 @@ static void show_options(void)
     hint(PET_TR("BOOT avanti PWR scegli", "BOOT next  PWR choose"));
 }
 
+int pet_wake_mode_normalize(int mode)
+{
+    switch (mode) {
+    case PET_WAKE_NIGHT_OFF:
+    case PET_WAKE_AUTO_NIGHT_OFF: return PET_WAKE_AUTO_NIGHT_OFF;
+    case PET_WAKE_OFF: return PET_WAKE_OFF;
+    default: return PET_WAKE_AUTO; /* ON (no longer offered), AUTO, unknown */
+    }
+}
+
+static int next_wake_mode(int mode)
+{
+    switch (mode) {
+    case PET_WAKE_AUTO: return PET_WAKE_AUTO_NIGHT_OFF;
+    case PET_WAKE_AUTO_NIGHT_OFF: return PET_WAKE_OFF;
+    default: return PET_WAKE_AUTO;
+    }
+}
+
+static const int DOZE_CHOICES[] = PET_DOZE_CHOICES;
+#define DOZE_NCHOICES ((int)(sizeof DOZE_CHOICES / sizeof DOZE_CHOICES[0]))
+
+static int next_doze_min(int min)
+{
+    for (int i = 0; i < DOZE_NCHOICES; i++)
+        if (DOZE_CHOICES[i] > min) return DOZE_CHOICES[i];
+    return DOZE_CHOICES[0];
+}
+
+/* Listening page: wake word mode and, for the auto modes, the doze time. */
+static void show_listening(void)
+{
+    ui.screen = SCR_STATS;
+    open_overlay(PET_TR("ASCOLTO", "LISTENING"));
+    char buf[256];
+    bool has_doze = ui.pf.load_doze_min != NULL;
+    if (ui.wake_mode == PET_WAKE_OFF)
+        snprintf(buf, sizeof buf, "%s",
+                 PET_TR("Non sento \"Ciao\nCaccaGotchi\". Per\nparlarmi tieni BOOT.\n\nLa batteria dura di\npiù.",
+                        "I don't hear \"Ciao\nCaccaGotchi\". To talk\nto me, hold BOOT.\n\nThe battery lasts\nlonger."));
+    else if (has_doze)
+        snprintf(buf, sizeof buf,
+                 PET_TR("Sento \"Ciao\nCaccaGotchi\". Dopo\n%d min senza tasti\nmi appisolo: niente\nascolto né Wi-Fi.\nUn tasto mi sveglia.\nCon l'USB ascolto\nsempre.%s",
+                        "I hear \"Ciao\nCaccaGotchi\". After\n%d min with no button\nI doze: no listening,\nno Wi-Fi. A button\nwakes me. On USB\npower I always\nlisten.%s"),
+                 ui.doze_min,
+                 ui.wake_mode == PET_WAKE_AUTO_NIGHT_OFF ? PET_TR("\nDi notte (22-7) no.", "\nNot at night (22-7).") : "");
+    else
+        snprintf(buf, sizeof buf, "%s",
+                 ui.wake_mode == PET_WAKE_AUTO_NIGHT_OFF
+                     ? PET_TR("Sento \"Ciao\nCaccaGotchi\", ma\nnon di notte (22-7).", "I hear \"Ciao\nCaccaGotchi\", but\nnot at night (22-7).")
+                     : PET_TR("Sento \"Ciao\nCaccaGotchi\".", "I hear \"Ciao\nCaccaGotchi\"."));
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
+    lv_obj_set_pos(l, 6, 28);
+    static const char *const MODE_LABELS[PET_LANG_COUNT][3] = {
+        {"Auto", "Auto, spento di notte", "Spento"},
+        {"Auto", "Auto, off at night", "Off"},
+    };
+    int m = ui.wake_mode == PET_WAKE_AUTO ? 0 : ui.wake_mode == PET_WAKE_AUTO_NIGHT_OFF ? 1 : 2;
+    bool doze_row = set_available(SET_DOZE);
+    int y = doze_row ? 145 : 165;
+    set_row(y, MODE_LABELS[pet_lang][m], ui.set_sel == SET_WAKE);
+    if (doze_row) {
+        char row[32];
+        snprintf(row, sizeof row, PET_TR("Pisolino dopo: %d min", "Doze after: %d min"), ui.doze_min);
+        set_row(y + 20, row, ui.set_sel == SET_DOZE);
+    }
+    hint(PET_TR("BOOT avanti PWR cambia", "BOOT next  PWR change"));
+}
+
 static void show_stats(void)
 {
     if (!set_available(ui.set_sel)) ui.set_sel = SET_LANG;
+    if (ui.set_sel == SET_WAKE || ui.set_sel == SET_DOZE) { show_listening(); return; }
     if (ui.set_sel == SET_POWER) { show_power(); return; }
     if (ui.set_sel >= SET_NEW_EGG) { show_options(); return; }
     ui.screen = SCR_STATS;
@@ -532,16 +604,8 @@ static void show_stats(void)
              (unsigned)p->accidents, p->sick ? PET_TR("sì", "yes") : "no");
     lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
     lv_obj_set_pos(l, 6, y);
-    /* settings: screen language and, on the device, the wake word */
-    bool has_wake = set_available(SET_WAKE);
-    static const char *const WAKE_LABELS[PET_LANG_COUNT][PET_WAKE_COUNT] = {
-        {"Ascolto: sempre", "Ascolto: non di notte", "Ascolto: spento", "Ascolto: auto 10 min"},
-        {"Listening: always on", "Listening: night off", "Listening: off", "Listening: auto 10 min"},
-    };
-    int nrows = has_wake ? 2 : 1;
-    y = 145 + 20 * (2 - nrows);
-    set_row(y, PET_TR("Lingua: Italiano", "Language: English"), ui.set_sel == SET_LANG);
-    if (has_wake) set_row(y + 20, WAKE_LABELS[pet_lang][ui.wake_mode % PET_WAKE_COUNT], ui.set_sel == SET_WAKE);
+    /* settings: screen language here; listening (on the device) on the next page */
+    set_row(165, PET_TR("Lingua: Italiano", "Language: English"), ui.set_sel == SET_LANG);
     hint(PET_TR("BOOT avanti PWR cambia", "BOOT next  PWR change"));
 }
 
@@ -1033,8 +1097,13 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         switch (ui.set_sel) {
         case SET_POWER: break; /* battery page: nothing to change */
         case SET_WAKE:
-            ui.wake_mode = (ui.wake_mode + 1) % PET_WAKE_COUNT;
+            ui.wake_mode = next_wake_mode(ui.wake_mode);
             if (ui.pf.save_wake_mode) ui.pf.save_wake_mode(ui.wake_mode);
+            show_stats();
+            break;
+        case SET_DOZE:
+            ui.doze_min = next_doze_min(ui.doze_min);
+            if (ui.pf.save_doze_min) ui.pf.save_doze_min(ui.doze_min);
             show_stats();
             break;
         case SET_NEW_EGG:
@@ -1189,7 +1258,9 @@ void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform)
     ui.pf = *platform;
     ui.floor_override = -1;
     int wake = ui.pf.load_wake_mode ? ui.pf.load_wake_mode() : -1;
-    ui.wake_mode = wake >= 0 && wake < PET_WAKE_COUNT ? wake : PET_WAKE_AUTO;
+    ui.wake_mode = pet_wake_mode_normalize(wake);
+    int doze = ui.pf.load_doze_min ? ui.pf.load_doze_min() : -1;
+    ui.doze_min = doze > 0 ? doze : PET_DOZE_DEFAULT_MIN;
     int lang = ui.pf.load_lang ? ui.pf.load_lang() : -1;
     pet_lang = lang >= 0 && lang < PET_LANG_COUNT ? (pet_lang_t)lang : PET_LANG_IT;
 

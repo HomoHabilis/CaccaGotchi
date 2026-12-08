@@ -88,18 +88,20 @@ static int BatteryPercentFromMv(int voltage) {
 // because the application tells it about every state change.
 // - CPU: may slow down to CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ while idle, full speed
 //   in every other state (starting, connecting, talking, updating...).
-// - Wake word: follows the Stats screen setting (auto / always on / off at
-//   night / always off). While it is off and the device is idle, the chip may
-//   light-sleep between Wi-Fi beacons; buttons and hold BOOT to talk still work.
-// - Auto (the default): after CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN with no button
-//   press and no conversation, the device dozes: wake word off and Wi-Fi off
+// - Wake word: follows the listening setting (auto / auto, off at night /
+//   off; saved "always on" and "off at night" load as the auto ones). While it
+//   is off and the device is idle, the chip may light-sleep between Wi-Fi
+//   beacons; buttons and hold BOOT to talk still work.
+// - Auto (the default) and auto off at night: after the doze time (listening
+//   page: 3/5/10/15 min, default CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN) with no
+//   button press and no conversation, the device dozes: wake word off and Wi-Fi off
 //   (the radio is most of what is left in light sleep). A button press starts
 //   Wi-Fi again; the wake word comes back once it is connected (or after
 //   kResumeWaitUs anyway, while Wi-Fi keeps trying), so the pet never tries
 //   to talk without a network. The setup hotspot is never opened from here.
 // - On USB power (computer, phone, charger, power bank) the device never
-//   dozes: with "auto" or "always on" the wake word stays on; "off at night"
-//   still turns it off at night and "always off" stays off.
+//   dozes: with "auto" the wake word stays on; "auto, off at night" still
+//   turns it off at night and "off" stays off.
 // - Updates: besides the check at power on, the firmware manifest is checked
 //   again every CONFIG_CACCAGOTCHI_UPDATE_CHECK_HOURS (by day, while idle).
 class PowerPolicy : public Led {
@@ -360,7 +362,7 @@ class PowerPolicy : public Led {
 
 #if CONFIG_CACCAGOTCHI_PET
     // ---- auto listening: doze after a while idle ----
-    static constexpr int64_t kDozeAfterUs = CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN * 60 * 1000000LL;
+    static int64_t DozeAfterUs() { return PetDisplay::DozeMinutes() * 60 * 1000000LL; }
     static constexpr int64_t kResumeWaitUs = 30 * 1000000LL;
     static inline std::atomic<int64_t> last_activity_us_{0};
     static inline bool wifi_off_ = false;   // dozing: Wi-Fi stopped by us
@@ -372,18 +374,18 @@ class PowerPolicy : public Led {
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
         if (caccagotchi_dev::WakeOverride() >= 0) return caccagotchi_dev::WakeOverride() == 2;
 #endif
-        return PetDisplay::WakeMode() == PET_WAKE_AUTO;
+        return PetDisplay::AutoListening();
     }
 
     // Main task, device idle. Stops or restarts Wi-Fi for auto listening.
     static void ApplyDoze() {
         int64_t now = esp_timer_get_time();
         bool doze = AutoMode() && !external_power_.load() && !UpdateWantsWifi() &&
-                    now - last_activity_us_.load() >= kDozeAfterUs;
+                    now - last_activity_us_.load() >= DozeAfterUs();
         auto& wifi = WifiManager::GetInstance();
         if (doze && !wifi_off_ && !resuming_) {
             ESP_LOGI(TAG, "Auto listening: idle %d min, dozing (wake word and Wi-Fi off)",
-                     CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN);
+                     PetDisplay::DozeMinutes());
             PetDisplay::voice_ready = false;
             wifi.StopStation();
             wifi_off_ = true;
@@ -424,7 +426,7 @@ class PowerPolicy : public Led {
         if (AutoMode() && !doze && !wifi_off_ && !resuming_ && !external_power_.load()) {
             // check again right when the idle time runs out (the policy
             // timer only runs once a minute)
-            int64_t left = kDozeAfterUs - (now - last_activity_us_.load());
+            int64_t left = DozeAfterUs() - (now - last_activity_us_.load());
             esp_timer_stop(resume_poll_);
             esp_timer_start_once(resume_poll_, (left > 0 ? left : 0) + 100 * 1000);
         }
@@ -525,8 +527,8 @@ class PowerPolicy : public Led {
         static bool logged = false;
         if (!logged) {
             logged = true;
-            ESP_LOGI(TAG, "Listening setting %d (0 on, 1 night off, 2 off, 3 auto %d min)", PetDisplay::WakeMode(),
-                     CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN);
+            ESP_LOGI(TAG, "Listening setting %d (2 off, 3 auto, 4 auto night off), doze after %d min",
+                     PetDisplay::WakeMode(), PetDisplay::DozeMinutes());
         }
         ApplyDoze();
         ApplyUpdateCheck();

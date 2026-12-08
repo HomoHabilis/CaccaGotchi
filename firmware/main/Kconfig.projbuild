@@ -783,14 +783,16 @@ config CACCAGOTCHI_AUDIO_XTAL_CLOCK
         more jitter. ES8311 boards only.
 
 config CACCAGOTCHI_AUTO_DOZE_MIN
-    int "CaccaGotchi: minutes idle before \"auto\" listening dozes"
+    int "CaccaGotchi: default minutes idle before \"auto\" listening dozes"
     depends on CACCAGOTCHI_PET
     range 1 240
-    default 10
+    default 5
     help
-        With the listening setting on "auto" (the default), the wake word
-        and Wi-Fi turn off after this long with no button press and no
-        conversation; the chip then light-sleeps. Any button brings them
+        With the listening setting on "auto" (the default) or "auto, off at
+        night", the wake word and Wi-Fi turn off after this long with no
+        button press and no conversation; the chip then light-sleeps. This
+        is only the default: the listening page offers 3, 5, 10 and 15 min,
+        and a time chosen there (NVS caccagotchi/doze) wins. Any button brings them
         back (Wi-Fi first, then the wake word).
 
 config CACCAGOTCHI_IDLE_CPU_MHZ
