@@ -1,4 +1,5 @@
 #include "application.h"
+#include "audio/wake_words/echo_guard.h"
 #include "assets.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
@@ -616,6 +617,7 @@ void Application::InitializeProtocol() {
 
     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
         if (GetDeviceState() == kDeviceStateSpeaking) {
+            packet->echo_guard = echo_risky_sentence_.load();  // CaccaGotchi
             audio_service_.PushPacketToDecodeQueue(std::move(packet));
         }
     });
@@ -685,6 +687,7 @@ void Application::InitializeProtocol() {
                 return;
             }
             if (strcmp(state->valuestring, "start") == 0) {
+                echo_risky_sentence_ = false;  // CaccaGotchi
                 Schedule([this]() {
                     aborted_ = false;
                     SetDeviceState(kDeviceStateSpeaking);
@@ -701,6 +704,17 @@ void Application::InitializeProtocol() {
                 });
             } else if (strcmp(state->valuestring, "sentence_start") == 0) {
                 auto text = cJSON_GetObjectItem(root, "text");
+#ifdef CONFIG_CACCAGOTCHI_WAKE_ECHO_GUARD_MS
+                // CaccaGotchi: set here, in the network task, so the audio that
+                // follows on the same connection is marked. With MQTT+UDP the audio
+                // can come a little before the text: guard from now as well.
+                const bool risky = cJSON_IsString(text) &&
+                                   caccagotchi::SentenceSoundsLikeWakeWord(text->valuestring);
+                echo_risky_sentence_ = risky;
+                if (risky) {
+                    audio_service_.GuardWakeWordEcho(CONFIG_CACCAGOTCHI_WAKE_ECHO_GUARD_MS);
+                }
+#endif
                 if (cJSON_IsString(text)) {
                     std::vector<TextGlyph> glyphs;
                     uint8_t bpp = 0;
@@ -965,6 +979,18 @@ void Application::HandleWakeWordDetectedEvent() {
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
 
+#ifdef CONFIG_CACCAGOTCHI_WAKE_ECHO_GUARD_MS
+    // CaccaGotchi: the pet just said (something like) its own name: that was
+    // its own voice. Keep listening for the owner.
+    if (audio_service_.IsWakeWordEchoGuarded()) {
+        ESP_LOGI(TAG, "Wake word ignored: the pet was saying its name");
+        if (state == kDeviceStateSpeaking || state == kDeviceStateIdle) {
+            audio_service_.EnableWakeWordDetection(true);
+        }
+        return;
+    }
+#endif
+
     if (state == kDeviceStateIdle) {
         BeginWakeWordInvoke(wake_word);
     } else if (state == kDeviceStateNotifying) {
@@ -1136,8 +1162,16 @@ void Application::HandleStateChangedEvent() {
 
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);
+#ifdef CONFIG_CACCAGOTCHI_WAKE_ECHO_GUARD_MS
+                // CaccaGotchi: our wake word listens while the pet speaks too (the
+                // echo guard ignores the pet's own name), unless the owner's
+                // listening setting has it off right now.
+                audio_service_.EnableWakeWordDetection(
+                    audio_service_.HasWakeWord() && (!wake_word_allowed_ || wake_word_allowed_()));
+#else
                 // Only AFE wake word can be detected in speaking mode
                 audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+#endif
             }
             audio_service_.ResetDecoder();
             break;

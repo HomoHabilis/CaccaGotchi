@@ -13,6 +13,8 @@ struct AudioStreamPacket {
     uint32_t timestamp = 0;
     uint32_t playback_id = 0;
     uint32_t media_position_ms = 0;
+    // CaccaGotchi: part of a sentence that sounds like the wake word (echo guard).
+    bool echo_guard = false;
     std::vector<uint8_t> payload;
 };
 

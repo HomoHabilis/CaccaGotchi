@@ -103,6 +103,7 @@ struct AudioTask {
     uint32_t timestamp = 0;
     uint32_t playback_id = 0;
     uint32_t media_position_ms = 0;
+    bool echo_guard = false;  // CaccaGotchi: see AudioStreamPacket
 };
 
 struct DebugStatistics {
@@ -135,6 +136,13 @@ public:
         return xEventGroupGetBits(event_group_) & AS_EVENT_AUDIO_PROCESSOR_RUNNING;
     }
     bool IsAfeWakeWord();
+    // CaccaGotchi: a wake word model is loaded (ours or WakeNet/MultiNet).
+    bool HasWakeWord();
+    // CaccaGotchi echo guard: ignore wake word detections until `ms` from now
+    // (extends, never shortens). Audio packets marked echo_guard call it as
+    // they reach the speaker.
+    void GuardWakeWordEcho(int ms);
+    bool IsWakeWordEchoGuarded() const;
 
     void EnableWakeWordDetection(bool enable);
     void ReleaseWakeWordResources();
@@ -198,6 +206,7 @@ private:
     bool prebuffering_ = false;
     int64_t prebuffer_deadline_us_ = 0;
     std::atomic<int64_t> last_played_us_{0};
+    std::atomic<int64_t> wake_echo_guard_until_us_{0};  // CaccaGotchi
     bool PrebufferReadyLocked();
     bool output_in_flight_ = false;
     bool playback_drained_notified_ = true;

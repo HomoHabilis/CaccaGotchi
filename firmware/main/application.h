@@ -10,6 +10,7 @@
 #include <mutex>
 #include <deque>
 #include <memory>
+#include <atomic>
 #include <functional>
 #include <cstdint>
 #include <vector>
@@ -116,6 +117,11 @@ public:
     // words, sent like a wake word but without its audio. An open
     // conversation (listening or speaking) is closed first.
     void TextInvoke(const std::string& text);
+    // CaccaGotchi: the board's say on whether the wake word may listen while
+    // the pet speaks (the owner's listening setting). Unset = yes.
+    void SetWakeWordAllowed(std::function<bool()> allowed) {
+        wake_word_allowed_ = std::move(allowed);
+    }
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
 #if CONFIG_CACCAGOTCHI_OWN_UPDATES
     // CaccaGotchi: check our firmware manifest again while running (the board's power
@@ -157,6 +163,9 @@ private:
     std::string startup_wake_word_hint_message_;
     // CaccaGotchi: TextInvoke waiting for an open conversation to close.
     std::string pending_text_invoke_;
+    // CaccaGotchi echo guard: the sentence being received sounds like the wake word.
+    std::atomic<bool> echo_risky_sentence_{false};
+    std::function<bool()> wake_word_allowed_;
     int64_t pending_text_invoke_us_ = 0;
     AudioService audio_service_;
     NotifyPlayer notify_player_;

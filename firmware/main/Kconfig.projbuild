@@ -771,6 +771,18 @@ config CACCAGOTCHI_MWW_WINDOW
     range 1 10
     default 5
 
+config CACCAGOTCHI_WAKE_ECHO_GUARD_MS
+    int "CaccaGotchi: wake word while speaking, ignore the pet's own name for (ms)"
+    depends on CACCAGOTCHI_MICRO_WAKE_WORD
+    range 0 5000
+    default 1500
+    help
+        The wake word keeps listening while the pet speaks, so the owner can
+        interrupt it by voice. The board has no echo cancellation, so while
+        the pet says a sentence containing "cacc" (cacca, cacche...), "gotchi" or "gocci" (the
+        text arrives before the audio), and for this long after its last
+        audio frame, detections count as the pet's own voice and are ignored.
+
 config CACCAGOTCHI_AUDIO_XTAL_CLOCK
     bool "CaccaGotchi: clock the audio codec (I2S) from the 40 MHz crystal"
     default y if CACCAGOTCHI_PET

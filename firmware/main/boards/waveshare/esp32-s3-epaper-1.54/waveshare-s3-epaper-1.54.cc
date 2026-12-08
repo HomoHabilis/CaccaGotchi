@@ -117,6 +117,9 @@ class PowerPolicy : public Led {
         SampleBattery();
 #if CONFIG_CACCAGOTCHI_PET
         PetDisplay::on_wake_mode_changed = [] { ScheduleApply(); };
+        // CaccaGotchi: the listening setting also decides whether the wake word
+        // listens while the pet speaks (to interrupt it).
+        Application::GetInstance().SetWakeWordAllowed([] { return PetDisplay::VoiceAllowedNow(); });
         PetDisplay::on_user_activity = [] {
             last_activity_us_ = esp_timer_get_time();
             if (wifi_off_ || resuming_) ScheduleApply();

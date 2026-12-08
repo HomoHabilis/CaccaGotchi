@@ -391,6 +391,13 @@ void AudioService::AudioOutputTask() {
 #if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
         caccagotchi_dev::AudioOutputEnd();
 #endif
+#ifdef CONFIG_CACCAGOTCHI_WAKE_ECHO_GUARD_MS
+        // CaccaGotchi: this frame sounds like the wake word; OutputData returns
+        // once it is in the I2S buffers, the tail covers the rest.
+        if (task.echo_guard) {
+            GuardWakeWordEcho(CONFIG_CACCAGOTCHI_WAKE_ECHO_GUARD_MS);
+        }
+#endif
 
         /* Update the last output time */
         last_output_time_ = std::chrono::steady_clock::now();
@@ -458,6 +465,7 @@ void AudioService::OpusCodecTask() {
             task.timestamp = packet->timestamp;
             task.playback_id = packet->playback_id;
             task.media_position_ms = packet->media_position_ms;
+            task.echo_guard = packet->echo_guard;
 
             SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
             bool decoded = false;
@@ -942,6 +950,21 @@ void AudioService::SetModelsList(srmodel_list_t* models_list) {
 
 bool AudioService::IsAfeWakeWord() {
     return audio_engine_initialized_ && audio_engine_->IsAfeWakeWord();
+}
+
+bool AudioService::HasWakeWord() {
+    return audio_engine_initialized_ && audio_engine_->HasWakeWord();
+}
+
+void AudioService::GuardWakeWordEcho(int ms) {
+    const int64_t until = esp_timer_get_time() + static_cast<int64_t>(ms) * 1000;
+    int64_t current = wake_echo_guard_until_us_.load();
+    while (current < until && !wake_echo_guard_until_us_.compare_exchange_weak(current, until)) {
+    }
+}
+
+bool AudioService::IsWakeWordEchoGuarded() const {
+    return esp_timer_get_time() < wake_echo_guard_until_us_.load();
 }
 
 bool AudioService::InitializeAudioEngine() {
