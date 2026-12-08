@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>CaccaGotchi simulator</title>
+  <meta name="theme-color" content="#d9d4c7">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <div class="device" aria-label="CaccaGotchi device">
+    <div class="bezel">
+      <canvas id="screen" width="200" height="200" aria-label="e-paper screen"></canvas>
+    </div>
+    <div class="buttons">
+      <button id="boot" class="hw" aria-label="BOOT button: next; hold to talk on the home screen, or back in menus">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.3 7.3 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.3 7.3 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.3 7.3 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.3 7.3 0 0 0 1.7-1l2.4 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
+        <span>BOOT</span><i class="ring"></i>
+      </button>
+      <button id="pwr" class="hw" aria-label="PWR button: choose">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0" fill="none" stroke-width="2.4" stroke-linecap="round"/></svg>
+        <span>PWR</span>
+      </button>
+    </div>
+    <p class="help">BOOT: next &middot; hold: back (talk on home) &nbsp; PWR: choose</p>
+  </div>
+
+  <section id="wake" class="card">
+    <h3>Wake word test</h3>
+    <p class="note">Say <strong>"Ciao CaccaGotchi"</strong>. The same detector and model as the firmware
+      listen to this device's microphone (no echo cancellation here).</p>
+    <div class="row">
+      <button id="mic">&#127908; Start listening</button>
+      <label class="check">Cutoff <input type="range" id="cutoff" min="50" max="99" value="97"> <b id="cutoffv">97%</b></label>
+    </div>
+    <div class="meter thin" aria-label="Microphone level"><i id="vol"></i></div>
+    <div class="meter" aria-label="Wake word score"><i id="level"></i><span id="mark"></span></div>
+    <p class="note" id="mwwstate">Off</p>
+    <ol id="heard"></ol>
+  </section>
+
+  <details id="dev">
+    <summary>Developer tools</summary>
+    <section>
+      <h3>Time</h3>
+      <p class="clock">Pet time <strong id="vclock">--</strong></p>
+      <div class="row" id="speeds">
+        <button data-speed="1">1x</button>
+        <button data-speed="60">1 min/s</button>
+        <button data-speed="600">10 min/s</button>
+        <button data-speed="3600">1 h/s</button>
+      </div>
+      <div class="row">
+        <button data-skip="3600">+1 h</button>
+        <button data-skip="21600">+6 h</button>
+        <button data-skip="86400">+1 day</button>
+        <button id="realtime">Back to real time</button>
+      </div>
+    </section>
+    <section>
+      <h3>Actions (as voice / MCP tools would call them)</h3>
+      <div class="row">
+        <button data-act="0" data-arg="0">feed meal</button>
+        <button data-act="0" data-arg="1">feed veggies</button>
+        <button data-act="0" data-arg="2">feed snack</button>
+        <button data-act="1">drink</button>
+        <button data-act="2">potty</button>
+        <button data-act="3">flush</button>
+        <button data-act="4" data-arg="4">play (won 4)</button>
+        <button data-act="5">medicine</button>
+        <button data-act="6" data-arg="4" data-arg2="3">log_poop 4, 300 g</button>
+        <button data-act="6" data-arg="1" data-arg2="1">log_poop 1, 100 g</button>
+        <button data-act="6" data-arg="7" data-arg2="5">log_poop 7, 500 g</button>
+      </div>
+    </section>
+    <section>
+      <h3>Cheats</h3>
+      <div class="row">
+        <button data-stat="6" data-val="65">Needs potty</button>
+        <button data-stat="6" data-val="99">About to burst</button>
+        <button data-stat="7" data-val="3">3 floor poops</button>
+        <button data-stat="5" data-val="30">Make sick</button>
+        <button data-stat="0" data-val="10">Hungry</button>
+        <button data-stat="1" data-val="10">Thirsty</button>
+        <button id="egg">New egg</button>
+      </div>
+      <label class="check"><input type="checkbox" id="sound" checked> Sound</label>
+      <label class="check"><input type="checkbox" id="ghost"> E-paper refresh flash</label>
+    </section>
+    <section>
+      <h3>Status (get_status)</h3>
+      <pre id="status">{}</pre>
+    </section>
+  </details>
+  <p class="foot">Simulator of the <a href="https://github.com/HomoHabilis/CaccaGotchi">CaccaGotchi</a> firmware UI &middot; same C code as the device &middot; <span id="build">build afcdc47</span></p>
+</main>
+<script src="caccagotchi.js"></script>
+<script src="mww.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
