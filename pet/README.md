@@ -26,6 +26,12 @@ long gaps such as deep sleep are caught up in 1-minute steps).
   can start.
 - It sleeps at night (22:00 to 07:00, babies 20:00 to 08:00) and grows from
   baby to kid after a day and to adult after three.
+- Waking it at night takes insistence: the first action is refused ("let me
+  sleep"), the 2nd or 3rd within 5 minutes wakes it, grumpy (-3 health,
+  -10 happiness); that try only wakes it. It then stays up while it is looked
+  after and goes back to sleep 10 minutes after the last action. Cleaning the
+  floor and logging your poop work without waking it. This is kept in RAM
+  only, not in the save: after a reboot it is simply asleep again.
 - Five golden poops earn a crown.
 - Logging your own poop (type + weight in 100 g steps) feeds it to the
   CaccaGotchi: about 7 food points per 100 g. Types 3-4 are the good stuff
