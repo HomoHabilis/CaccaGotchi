@@ -25,6 +25,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -83,8 +84,28 @@ def boot_slot(otadata, n_slots):
     return 0 if best is None else (best - 1) % n_slots
 
 
+def wait_for_board(port, seconds=90):
+    """First contact. The board may be in light sleep (wake word off, night,
+    auto listening doze) with its USB port gone: it wakes at least every 20 s
+    for the screen, so keep trying instead of failing. Once esptool reaches
+    it, the chip stays in its ROM bootloader, which never sleeps."""
+    deadline = time.time() + seconds
+    while True:
+        if os.path.exists(port):
+            cmd = [sys.executable, "-m", "esptool", "--chip", "esp32s3", "-p", port, "-b", "921600",
+                   "--connect-attempts", "2", "--after", "no-reset", "read-mac"]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode == 0:
+                return res.stdout
+        if time.time() > deadline:
+            sys.exit(f"board not answering on {port} for {seconds} s. Unplug and plug it back in.")
+        print("board not answering (asleep?), retrying...")
+        time.sleep(3)
+
+
 def mac(port):
-    out = esptool(port, "--after", "no-reset", "read-mac", capture=True)
+    out = wait_for_board(port)
+    print("+ board reached")
     for l in out.splitlines():
         if l.strip().startswith("MAC:"):
             return l.split("MAC:")[1].strip().replace(":", "")
@@ -101,13 +122,20 @@ def main():
     ap.add_argument("--backup-only", action="store_true")
     ap.add_argument("--restore", metavar="BACKUP.bin", help="write a full backup back (everything, as it was)")
     a = ap.parse_args()
+    for _ in range(30):  # a sleeping board's port comes and goes
+        if a.port:
+            break
+        print("board not found (/dev/cu.usbmodem*), waiting...")
+        time.sleep(3)
+        a.port = next(iter(glob.glob("/dev/cu.usbmodem*")), None)
     if not a.port:
-        sys.exit("board not found (/dev/cu.usbmodem*). Plug it in; if it sleeps, press RESET.")
+        sys.exit("board not found (/dev/cu.usbmodem*). Plug it in.")
 
     if a.restore:
         size = os.path.getsize(a.restore)
         if size not in (4 << 20, 8 << 20):
             sys.exit(f"{a.restore}: {size} bytes, not a full 4/8 MB backup")
+        wait_for_board(a.port)
         esptool(a.port, "write-flash", "0x0", a.restore)
         return
 

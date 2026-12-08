@@ -23,6 +23,8 @@ Then in every new terminal: `. tools/dev/env.sh` (loads ESP-IDF, sets `ESPPORT`)
 | --- | --- |
 | `tools/dev/build.sh` | release build, same as CI (V2, en-US + pet in Italian) |
 | `tools/dev/build.sh --dev` | + [`sdkconfig.dev`](sdkconfig.dev): refresh timings, screen dump, CPU stats, no light sleep, crash halts for GDB |
+| `tools/dev/build.sh --dev --power` | + [`sdkconfig.power`](sdkconfig.power): release power settings plus a `POWER` trace every 10 s (see Battery below) |
+| `tools/dev/build.sh --dev --pcm` | + [`sdkconfig.pcm`](sdkconfig.pcm): record what the speaker is sent, as WAV files (combines with `--power`/`--audio`) |
 | `tools/dev/build.sh --dev --fast` | rebuild after a code change, keep the configuration |
 | `tools/dev/flash_app.py` | **flash safely**: app + assets only, into the slot the board boots now. Never writes NVS (Wi-Fi, pet) or otadata. Backs up the whole flash first (once a day) to `~/caccagotchi-backups/` |
 | `tools/dev/flash_app.py --no-assets` | app only |
@@ -121,6 +123,95 @@ tools/dev/epd_capture.py --say "Raccontami una storia" --say-after 25 --say-ever
   (voice packets that never arrived, per answer) collect them.
 - To compare the local Wi-Fi hop with the Internet path during a run, ping the
   board's IP and the server from the Mac at the same time.
+
+## Battery: estimating consumption without a battery
+
+```bash
+tools/dev/build.sh --dev --power && tools/dev/flash_app.py --no-assets
+tools/dev/epd_capture.py --netlog 5555 --save-log out/capture/power.log --at "150:wake off 120" --at "330:power"
+tools/dev/power_model.py out/capture/power.log
+```
+
+- The `--power` profile keeps the release power settings (light sleep,
+  slower CPU when idle) and every 10 s logs a `POWER` line: time spent in
+  light sleep / slow CPU / fast CPU (from the power-management profiler),
+  wake-ups, microphone, speaker, amplifier, Wi-Fi power save and e-paper
+  refreshes. A crash reboots instead of halting.
+- `power_model.py` turns those lines into an estimated current per state
+  (wake word on/off). The per-part currents at its top are datasheet
+  estimates: adjust them once you can measure the real board.
+- With the wake word off the chip light-sleeps and USB drops. `wake off N`
+  (dev console) turns it off for N seconds only, so the board comes back on
+  its own; `epd_capture.py` reopens the port when the log has been silent for
+  15 s. The last 48 `POWER` lines stay in RAM: `power` prints them, covering
+  the time USB was down. `pmlocks` shows which power locks keep the CPU fast.
+- `wk_*` in each `POWER` line counts what ended each light sleep: an
+  esp_timer, a task's delay or timeout running out (`task`), Wi-Fi, or a
+  button (`gpio`). `timers` lists every esp_timer with how often it fired;
+  `tasks` shows each task's CPU share over 5 s (`cpu_pm`, per mille of one
+  core).
+- `--netlog 5555` also receives the log over Wi-Fi (the board sends each
+  line by UDP once the capture tells it where; RAM only, gone after a reset).
+  The log then keeps coming while USB is down in light sleep. Each line costs
+  a Wi-Fi packet, so the figures read a little high while it is on. Allow
+  incoming UDP for Python if the macOS firewall asks.
+
+## Auto listening: doze and resume
+
+```bash
+tools/dev/epd_capture.py --netlog 5555 --save-log out/capture/doze.log \
+  --at "15:wake doze" --at "20:later 255 button pwr" --at "370:crash" --at "380:power"
+```
+
+- Release and plain `--dev` builds stay awake while a computer is connected
+  (a board found asleep is reached within a minute), so flashing just works.
+  `--power` builds keep light sleep over USB so the figures match a battery:
+  then the USB port is gone while the board sleeps, and `flash_app.py` waits
+  for it (up to 90 s). If it never shows up, unplug and plug it back in, or
+  hold BOOT while plugging in (ROM download mode, never sleeps). Once a flash
+  has started the board can't sleep. OTA updates are not affected: the device
+  is busy while upgrading, so it runs at full speed and no idle power
+  setting applies.
+- `wake doze` switches the listening setting to auto for this boot (RAM
+  only, the saved setting is untouched). For a quick test build with a
+  shorter idle time: `CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN=2`.
+- While dozing, Wi-Fi is off, so neither USB (light sleep) nor the Wi-Fi log
+  reach the Mac. `later <s> <command>` runs a command on the board after a
+  delay, e.g. `button boot|pwr` (a click, sent through the same code as the
+  real buttons).
+- `epd_capture.py` keeps the Mac and its display awake while it runs
+  (`caffeinate`), so a sleeping Mac doesn't cut long tests short.
+- Commands also go over Wi-Fi: once `--netlog` is set up, `epd_capture.py`
+  sends them by UDP when USB has been quiet for 5 s.
+- Black box: every log line is also kept in RTC memory (last 3 KB), along
+  with the reason and backtrace of an abort, a failed `ESP_ERROR_CHECK` or a
+  CPU exception. It survives a crash reboot (not a power cut); `crash` prints
+  the reset reason and that log. `DEV_BOOT reset_reason=…` is logged at boot.
+  Decode backtraces with
+  `xtensa-esp32s3-elf-addr2line -pfiaC -e firmware/build/xiaozhi.elf <addr>…`.
+
+## Speaker audio: what the firmware actually played
+
+```bash
+tools/dev/build.sh --dev --power --pcm && tools/dev/flash_app.py --no-assets
+tools/dev/epd_capture.py --say "Ciao, come stai?"
+```
+
+With `--pcm`, the first 2 s sent to the speaker after each silence are kept in
+PSRAM and printed as `PCM` lines; `epd_capture.py` saves each one to
+`out/capture/pcm/pcm_NNN_t<ms>.wav`. Compare with a phone recording of the
+speaker: noise in the WAV came from the server or the decoder; noise only in
+the recording comes from the codec, its clock or the amplifier. (A noisy
+burst at the start of answers turned out to be the AI saying "Zzz...".)
+
+The board can also record itself: `rec 7 test` (dev console) records the
+microphone for 7 s while playing the same sounds every time (popup, spoken
+digits, success), so builds can be compared sample for sample, e.g.
+`--at "40:rec 7 test"`. Printing over USB is slow (~12 KB/s: about 40 s for
+7 s of audio); `rec` refuses while a recording is still printing. Loud
+playback clips the microphone, so compare quiet passages and word ends.
+This is how the crystal audio clock was checked against the PLL: no clicks,
+same hiss and spectrum.
 
 eFuses: `env.sh` blocks `espefuse` and `idf.py efuse-*/secure-*/erase-flash`,
 and `build.sh` refuses any configuration that enables secure boot or flash

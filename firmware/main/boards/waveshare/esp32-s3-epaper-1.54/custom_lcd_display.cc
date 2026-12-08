@@ -8,13 +8,14 @@
 #include "config.h"
 #include "esp_lvgl_port.h"
 #include "settings.h"
+#include <esp_timer.h>  // CaccaGotchi: LVGL clock (lv_tick_set_cb)
 // CaccaGotchi: development hooks (refresh timing, frame dump over serial)
 #if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
 #include <esp_timer.h>
 #include <mbedtls/base64.h>
 #endif
 
-#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
 #include "dev/caccagotchi_dev.h"
 #endif
 
@@ -129,9 +130,15 @@ CustomLcdDisplay::CustomLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_p
 
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     port_cfg.task_priority   = 2;
-    port_cfg.timer_period_ms = 50;
+    // CaccaGotchi (battery): esp_lvgl_port counts LVGL's time with a
+    // periodic esp_timer (lv_tick_inc), which woke the chip from light sleep
+    // 20 times a second (every 50 ms) just to count. LVGL reads the system
+    // clock instead (lv_tick_set_cb below, which makes lv_tick_inc's count
+    // unused), so that timer can fire once a minute.
+    port_cfg.timer_period_ms = 60 * 1000;
     lvgl_port_init(&port_cfg);
     lvgl_port_lock(0);
+    lv_tick_set_cb([]() -> uint32_t { return (uint32_t)(esp_timer_get_time() / 1000); });
 
     buffer = (uint8_t *) heap_caps_malloc(lcd_spi_data.buffer_len, MALLOC_CAP_SPIRAM);
     assert(buffer);
@@ -223,7 +230,7 @@ void CustomLcdDisplay::read_busy() {
     return;  // the emulated panel is never busy
 #endif
     int busy = lcd_spi_data.busy;
-#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
     caccagotchi_dev::EpdBusy(true);
 #endif
     // CaccaGotchi: at CONFIG_FREERTOS_HZ=100, pdMS_TO_TICKS(5) is 0, so this
@@ -238,7 +245,7 @@ void CustomLcdDisplay::read_busy() {
     while (gpio_get_level((gpio_num_t) busy) == 1) {
         vTaskDelay(poll); // LOW: idle, HIGH: busy
     }
-#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
+#if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE || CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
     caccagotchi_dev::EpdBusy(false);
 #endif
 }

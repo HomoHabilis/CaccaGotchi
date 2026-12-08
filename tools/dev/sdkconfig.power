@@ -1,0 +1,31 @@
+# Battery work, applied on top of sdkconfig.dev by
+#   tools/dev/build.sh --dev --power
+# Release power behaviour (CPU slows down when idle, light sleep allowed),
+# and no other dev trace, so the measurement itself doesn't keep the chip
+# awake. JTAG is unreliable with this build; use the logs.
+CONFIG_PM_ENABLE=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_CACCAGOTCHI_DEV_POWER_TRACE=y
+CONFIG_CACCAGOTCHI_DEV_POWER_TRACE_PERIOD_S=10
+CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP=n
+CONFIG_CACCAGOTCHI_DEV_EPD_TIMING=n
+CONFIG_CACCAGOTCHI_DEV_TASK_STATS=n
+CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE=n
+# Light sleep even while USB is connected to the Mac (release keeps the chip
+# awake then, so flashing always works), so the figures match a battery.
+# flash_app.py waits for the board when it is asleep.
+CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=n
+# Watchdogs as in release
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_INT_WDT=y
+
+# A crash while USB is down (light sleep) can't be seen live: reboot instead
+# of halting for GDB, so the board never stays stuck; the reset reason is in
+# the next boot log.
+CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=n
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+
+# Who wakes the chip: light-sleep hooks count each wake's cause (POWER wk_*)
+# and the "timers" console command lists esp_timer callbacks with counts.
+CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y
+CONFIG_ESP_TIMER_PROFILING=y

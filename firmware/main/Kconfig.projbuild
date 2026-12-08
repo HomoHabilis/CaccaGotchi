@@ -771,15 +771,39 @@ config CACCAGOTCHI_MWW_WINDOW
     range 1 10
     default 5
 
+config CACCAGOTCHI_AUDIO_XTAL_CLOCK
+    bool "CaccaGotchi: clock the audio codec (I2S) from the 40 MHz crystal"
+    default y if CACCAGOTCHI_PET
+    help
+        Saves battery while listening for the wake word. Clocked from the PLL
+        (the ESP-IDF default), I2S keeps the bus at 80 MHz and the PLL on for
+        as long as the microphone runs; from the crystal, the CPU can idle at
+        40 MHz with the PLL off. The codec clock is then divided
+        fractionally (24 kHz does not divide 40 MHz evenly), with a little
+        more jitter. ES8311 boards only.
+
+config CACCAGOTCHI_AUTO_DOZE_MIN
+    int "CaccaGotchi: minutes idle before \"auto\" listening dozes"
+    depends on CACCAGOTCHI_PET
+    range 1 240
+    default 10
+    help
+        With the listening setting on "auto" (the default), the wake word
+        and Wi-Fi turn off after this long with no button press and no
+        conversation; the chip then light-sleeps. Any button brings them
+        back (Wi-Fi first, then the wake word).
+
 config CACCAGOTCHI_IDLE_CPU_MHZ
-    int "CaccaGotchi: CPU speed (MHz) while only listening for the wake word"
+    int "CaccaGotchi: slowest CPU speed (MHz) while listening for the wake word"
     depends on PM_ENABLE
-    range 80 240
+    range 40 240
+    default 40 if CACCAGOTCHI_AUDIO_XTAL_CLOCK
     default 80
     help
-        Saves battery. In every other state (talking, connecting, updating)
-        the CPU runs at full speed. Raise it if the wake word gets less
-        reliable.
+        Saves battery: the CPU drops to this speed whenever it has nothing to
+        do, and runs at full speed when busy. Below 80 MHz only helps with
+        CACCAGOTCHI_AUDIO_XTAL_CLOCK (otherwise I2S holds the bus at 80 MHz).
+        Raise it if the wake word gets less reliable.
 
 config CACCAGOTCHI_OWN_UPDATES
     bool "CaccaGotchi: take firmware updates from our own manifest"
@@ -905,6 +929,33 @@ config CACCAGOTCHI_DEV_AUDIO_TRACE_PERIOD_MS
     depends on CACCAGOTCHI_DEV_AUDIO_TRACE
     range 200 10000
     default 1000
+
+config CACCAGOTCHI_DEV_PCM_DUMP
+    bool "CaccaGotchi dev: record what the speaker is sent"
+    default n
+    help
+        Development only. Keeps the first 2 s of audio sent to the speaker
+        after each silence (in PSRAM) and prints it as PCM lines (base64);
+        tools/dev/epd_capture.py saves each one as a WAV file. Compares
+        what the firmware played with what came out of the speaker.
+
+config CACCAGOTCHI_DEV_POWER_TRACE
+    bool "CaccaGotchi dev: log where the power goes (for battery work)"
+    depends on PM_ENABLE
+    default n
+    select PM_PROFILING
+    help
+        Development only. Every period, logs a POWER line: share of time in
+        light sleep / slow CPU / fast CPU (ESP-IDF PM profiling), light
+        sleeps and rejected sleeps, device state, wake word, microphone,
+        speaker, Wi-Fi power save and e-paper refreshes. tools/dev/
+        power_model.py turns them into an estimated current.
+
+config CACCAGOTCHI_DEV_POWER_TRACE_PERIOD_S
+    int "CaccaGotchi dev: POWER line period (s)"
+    depends on CACCAGOTCHI_DEV_POWER_TRACE
+    range 2 300
+    default 10
 
 config CACCAGOTCHI_DEV_EPD_SPIN_WAIT
     bool "CaccaGotchi dev: old e-paper busy wait (spins during refresh), for A/B tests"

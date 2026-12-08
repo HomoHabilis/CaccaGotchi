@@ -193,6 +193,14 @@ pet_result_t pet_do2(pet_t *p, pet_action_t a, int arg, int arg2, int64_t now);
 /* pet_do2 with arg2 = 0 */
 pet_result_t pet_do(pet_t *p, pet_action_t a, int arg, int64_t now);
 
+/* At night the pet sleeps and refuses actions: the first try gets "let me
+ * sleep", the 2nd or 3rd within 5 minutes wakes it (a little health and
+ * happiness lost; that try does nothing else). It stays up while it is
+ * looked after and falls back asleep 10 minutes after the last action.
+ * Cleaning the floor and logging the owner's poop work while it sleeps. This state is in RAM only.
+ * True while it is up at night because someone woke it. */
+bool pet_woken_at_night(const pet_t *p, int64_t now);
+
 /* Compact JSON status for an MCP "get_status" tool. Returns bytes written. */
 int pet_status_json(const pet_t *p, int64_t now, char *buf, size_t len);
 

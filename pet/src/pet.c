@@ -27,6 +27,15 @@
 #define BOWEL_MIN_POTTY   25.0f
 #define SICK_BELOW        35.0f
 
+/* Woken at night: the first try is refused, the 2nd or 3rd within
+ * NIGHT_TRY_WINDOW wakes it, grumpy and a little worse for it. It stays up
+ * while it is being looked after and falls back asleep after NIGHT_AWAKE_SECS
+ * without any action. */
+#define NIGHT_TRY_WINDOW  (5 * 60)
+#define NIGHT_AWAKE_SECS  (10 * 60)
+#define NIGHT_WAKE_HEALTH 3.0f
+#define NIGHT_WAKE_HAPPY  10.0f
+
 enum { WARN_POTTY = 1, WARN_HUNGRY = 2, WARN_THIRSTY = 4 };
 
 static float clampf(float v) { return v < 0 ? 0 : (v > 100 ? 100 : v); }
@@ -47,6 +56,26 @@ static void push_event(pet_t *p, pet_event_t e)
     if (p->ev_count >= PET_EVENT_QUEUE) return;
     p->events[(p->ev_head + p->ev_count) % PET_EVENT_QUEUE] = (uint8_t)e;
     p->ev_count++;
+}
+
+/* Night wake-ups live in RAM only: pet_t is the saved blob and must keep its
+ * layout, so old saves still load. After a reboot the pet simply goes back
+ * to sleep. One pet per program (firmware, simulator). */
+static struct {
+    int64_t awake_until;  /* woken at night: stays up until then */
+    int64_t first_try;    /* first refused try of the current series */
+    uint8_t tries;
+    uint8_t needed;       /* 2 or 3, drawn at the first try */
+} night;
+
+static void night_reset(void)
+{
+    memset(&night, 0, sizeof night);
+}
+
+bool pet_woken_at_night(const pet_t *p, int64_t now)
+{
+    return !p->asleep && now < night.awake_until;
 }
 
 pet_event_t pet_next_event(pet_t *p)
@@ -78,6 +107,7 @@ const pet_poop_t *pet_log_get(const pet_t *p, int i)
 void pet_init(pet_t *p, const char *name, int64_t now, uint32_t seed)
 {
     memset(p, 0, sizeof(*p));
+    night_reset();
     p->magic = PET_SAVE_MAGIC;
     p->version = PET_SAVE_VERSION;
     p->size = (uint16_t)sizeof(pet_t);
@@ -101,6 +131,7 @@ bool pet_load(pet_t *p, const void *data, size_t len)
         return false;
     memcpy(p, data, len);
     p->ev_head = p->ev_count = 0;
+    night_reset();
     return true;
 }
 
@@ -163,7 +194,8 @@ static void step(pet_t *p, int64_t t, float dt_s)
 
     float h = dt_s / 3600.0f;
 
-    bool sleep = bedtime(p, t);
+    bool sleep = bedtime(p, t) && t >= night.awake_until;
+    if (!bedtime(p, t)) night.awake_until = 0; /* morning: forget the night */
     if (sleep != (bool)p->asleep) {
         p->asleep = sleep;
         push_event(p, sleep ? PET_EV_FELL_ASLEEP : PET_EV_WOKE_UP);
@@ -376,6 +408,30 @@ static pet_result_t eat_owner_poop(pet_t *p, int type, int hg, char *msg, size_t
     return r;
 }
 
+/* Someone wants something from the pet while it sleeps. True when it wakes
+ * up (this try); otherwise *msg says why not. */
+static bool night_try(pet_t *p, int64_t now, const char **msg)
+{
+    if (!night.tries || now - night.first_try > NIGHT_TRY_WINDOW) {
+        night.tries = 0;
+        night.first_try = now;
+        night.needed = (uint8_t)(2 + rnd(p) % 2);
+    }
+    night.tries++;
+    if (night.tries < night.needed) {
+        *msg = night.tries == 1 ? PET_TR("Zzz... fammi dormire.", "Zzz... let me sleep.")
+                                : PET_TR("Mmh... ancora 5 minuti...", "Mmh... 5 more minutes...");
+        return false;
+    }
+    night.tries = 0;
+    night.awake_until = now + NIGHT_AWAKE_SECS;
+    p->asleep = 0;
+    p->health = clampf(p->health - NIGHT_WAKE_HEALTH);
+    p->happiness = clampf(p->happiness - NIGHT_WAKE_HAPPY);
+    *msg = PET_TR("Uffa! Che c'è?\nÈ notte fonda...", "Ugh! What now?\nIt's the dead of night.");
+    return true;
+}
+
 pet_result_t pet_do2(pet_t *p, pet_action_t a, int arg, int arg2, int64_t now)
 {
     static char msg[48];
@@ -407,6 +463,16 @@ pet_result_t pet_do2(pet_t *p, pet_action_t a, int arg, int arg2, int64_t now)
 
     if (p->stage == PET_STAGE_EGG) return res(PET_INVALID, PET_TR("Sono ancora un uovo!", "I'm still an egg!"));
     if (p->stage == PET_STAGE_GONE) return res(PET_INVALID, PET_TR("Finito nello scarico...", "Gone down the drain..."));
+
+    if (p->asleep && a != PET_ACT_FLUSH) { /* cleaning the floor doesn't need it awake */
+        /* the try that wakes it is spent on waking it: it listens to the
+         * next one */
+        const char *why;
+        night_try(p, now, &why);
+        return res(PET_REFUSED, why);
+    }
+    /* looked after at night: stays up a while longer */
+    if (now < night.awake_until) night.awake_until = now + NIGHT_AWAKE_SECS;
 
     pet_result_t r = res(PET_OK, "");
     switch (a) {
@@ -462,7 +528,6 @@ pet_result_t pet_do2(pet_t *p, pet_action_t a, int arg, int arg2, int64_t now)
         r.msg = PET_TR("Pulito che brilla!", "Sparkling clean!");
         break;
     case PET_ACT_PLAY:
-        if (p->asleep) return res(PET_REFUSED, PET_TR("Zzz... fammi dormire.", "Zzz... let me sleep."));
         p->happiness += 4 + 4 * arg;
         p->fullness -= 5;
         p->hydration -= 5;

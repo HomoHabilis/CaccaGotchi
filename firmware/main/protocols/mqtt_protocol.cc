@@ -4,6 +4,7 @@
 #include "settings.h"
 
 #include <esp_log.h>
+#include <wifi_manager.h>  // CaccaGotchi: no reconnect without Wi-Fi
 #include <esp_random.h>
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -24,6 +25,16 @@ MqttProtocol::MqttProtocol() {
             [](void* arg) {
                 MqttProtocol* protocol = (MqttProtocol*)arg;
                 auto& app = Application::GetInstance();
+                // CaccaGotchi (battery): with Wi-Fi off (auto listening dozes),
+                // a reconnect blocks the main task in DNS and connect timeouts
+                // and then raises an error alert with a sound, every minute.
+                // Wait for Wi-Fi instead; a conversation still connects on
+                // demand (OpenAudioChannel).
+                if (Board::GetInstance().GetBoardType() == "wifi" &&
+                    !WifiManager::GetInstance().IsConnected()) {
+                    esp_timer_start_once(protocol->reconnect_timer_, MQTT_RECONNECT_INTERVAL_MS * 1000);
+                    return;
+                }
                 if (app.GetDeviceState() == kDeviceStateIdle) {
                     ESP_LOGI(TAG, "Reconnecting to MQTT server");
                     auto alive = protocol->alive_;  // Capture alive flag
@@ -113,6 +124,20 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
         ESP_LOGI(TAG, "MQTT disconnected, schedule reconnect in %d seconds",
                  MQTT_RECONNECT_INTERVAL_MS / 1000);
         esp_timer_start_once(reconnect_timer_, MQTT_RECONNECT_INTERVAL_MS * 1000);
+        // CaccaGotchi (battery): the MQTT client also retries on its own every
+        // 10 s (DNS lookup, connect timeout, error). With Wi-Fi off (auto
+        // listening dozes) stop it: the reconnect timer above starts it again
+        // once Wi-Fi is back. Not from here: this runs in the client's task.
+        if (Board::GetInstance().GetBoardType() == "wifi") {
+            auto alive = alive_;
+            Application::GetInstance().Schedule([this, alive]() {
+                if (*alive && mqtt_ && !mqtt_->IsConnected() &&
+                    !WifiManager::GetInstance().IsConnected()) {
+                    ESP_LOGI(TAG, "Wi-Fi off: MQTT client stopped until it is back");
+                    mqtt_->Disconnect();
+                }
+            });
+        }
     });
 
     mqtt_->OnConnected([this]() {

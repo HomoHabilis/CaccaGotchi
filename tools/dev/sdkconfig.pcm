@@ -1,0 +1,4 @@
+# Record what the speaker is sent, applied on top of the other overlays by
+#   tools/dev/build.sh --dev --power --pcm
+# epd_capture.py saves each recording to out/capture/pcm/*.wav
+CONFIG_CACCAGOTCHI_DEV_PCM_DUMP=y

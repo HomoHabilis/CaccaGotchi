@@ -9,17 +9,22 @@
 #include "config.h"
 #include "wifi_board.h"
 #include <ssid_manager.h>
+#include <wifi_manager.h>
 #include "board_power_bsp.h"
 #include "custom_lcd_display.h"
 #include "lvgl.h"
 #if CONFIG_CACCAGOTCHI_PET
 #include "pet_display.h"
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+#include "dev/caccagotchi_dev.h"
+#endif
 #endif
 #include "mcp_server.h"
 #include "led/led.h"
 #include <esp_pm.h>
 #include <esp_timer.h>
 #include <ctime>
+#include <atomic>
 #include <mutex>
 
 #define TAG "waveshare_epaper_1_54"
@@ -80,9 +85,15 @@ static int BatteryPercentFromMv(int voltage) {
 // because the application tells it about every state change.
 // - CPU: may slow down to CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ while idle, full speed
 //   in every other state (starting, connecting, talking, updating...).
-// - Wake word: follows the Stats screen setting (always on / off at night /
-//   always off). While it is off and the device is idle, the chip may
+// - Wake word: follows the Stats screen setting (auto / always on / off at
+//   night / always off). While it is off and the device is idle, the chip may
 //   light-sleep between Wi-Fi beacons; buttons and hold BOOT to talk still work.
+// - Auto (the default): after CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN with no button
+//   press and no conversation, the device dozes: wake word off and Wi-Fi off
+//   (the radio is most of what is left in light sleep). A button press starts
+//   Wi-Fi again; the wake word comes back once it is connected (or after
+//   kResumeWaitUs anyway, while Wi-Fi keeps trying), so the pet never tries
+//   to talk without a network. The setup hotspot is never opened from here.
 class PowerPolicy : public Led {
   public:
     PowerPolicy() {
@@ -96,12 +107,24 @@ class PowerPolicy : public Led {
         SampleBattery();
 #if CONFIG_CACCAGOTCHI_PET
         PetDisplay::on_wake_mode_changed = [] { ScheduleApply(); };
+        PetDisplay::on_user_activity = [] {
+            last_activity_us_ = esp_timer_get_time();
+            if (wifi_off_ || resuming_) ScheduleApply();
+        };
+        esp_timer_create_args_t poll = {};
+        poll.callback = [](void*) { ScheduleApply(); };
+        poll.name = "doze_resume";
+        esp_timer_create(&poll, &resume_poll_);
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+        caccagotchi_dev::on_wake_override_changed = [] { ScheduleApply(); };
+#endif
         PetDisplay::get_power = [](pet_power_t* out) { return GetPower(out); };
         esp_timer_create_args_t args = {};
         args.callback = [](void*) {
             Account();
             SampleBattery();
             ScheduleApply();
+            UsbProbe();
         };
         args.name = "wake_word_policy";
         esp_timer_handle_t timer;
@@ -111,6 +134,9 @@ class PowerPolicy : public Led {
 
     void OnStateChanged() override {
         Account();
+#if CONFIG_CACCAGOTCHI_PET
+        last_activity_us_ = esp_timer_get_time();  // a conversation counts as activity
+#endif
         bool busy = Application::GetInstance().GetDeviceState() != kDeviceStateIdle;
 #if CONFIG_PM_ENABLE
         if (lock_ && busy && !held_) {
@@ -194,15 +220,119 @@ class PowerPolicy : public Led {
     }
 #endif
 
+    // Plugged into a computer while in light sleep (wake word off, night,
+    // doze): the USB port is off in light sleep, so the computer can't see
+    // the board and can't flash it. Once a minute stay awake briefly: if a
+    // computer is there it enumerates the board, IDF's connection monitor
+    // (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION) sees its frames and keeps the
+    // chip out of light sleep for as long as it stays connected. A charger
+    // or a battery sends no frames, so nothing else changes (~1% more awake).
+    static void UsbProbe() {
+#if CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION
+        static esp_pm_lock_handle_t probe = nullptr;
+        static esp_timer_handle_t release = nullptr;
+        if (!probe) {
+            if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb_probe", &probe) != ESP_OK) return;
+            esp_timer_create_args_t args = {};
+            args.callback = [](void*) { esp_pm_lock_release(probe); };
+            args.name = "usb_probe";
+            esp_timer_create(&args, &release);
+        }
+        if (esp_timer_is_active(release)) return;
+        esp_pm_lock_acquire(probe);
+        esp_timer_start_once(release, kUsbProbeMs * 1000);
+#endif
+    }
+    static constexpr int kUsbProbeMs = 700;
+
     static void ScheduleApply() {
         Application::GetInstance().Schedule([] { Apply(); });
     }
+
+#if CONFIG_CACCAGOTCHI_PET
+    // ---- auto listening: doze after a while idle ----
+    static constexpr int64_t kDozeAfterUs = CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN * 60 * 1000000LL;
+    static constexpr int64_t kResumeWaitUs = 30 * 1000000LL;
+    static inline std::atomic<int64_t> last_activity_us_{0};
+    static inline bool wifi_off_ = false;   // dozing: Wi-Fi stopped by us
+    static inline bool resuming_ = false;   // Wi-Fi restarted, waiting for it
+    static inline int64_t resume_started_us_ = 0;
+    static inline esp_timer_handle_t resume_poll_ = nullptr;
+
+    static bool AutoMode() {
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+        if (caccagotchi_dev::WakeOverride() >= 0) return caccagotchi_dev::WakeOverride() == 2;
+#endif
+        return PetDisplay::WakeMode() == PET_WAKE_AUTO;
+    }
+
+    // Main task, device idle. Stops or restarts Wi-Fi for auto listening.
+    static void ApplyDoze() {
+        int64_t now = esp_timer_get_time();
+        bool doze = AutoMode() && now - last_activity_us_.load() >= kDozeAfterUs;
+        auto& wifi = WifiManager::GetInstance();
+        if (doze && !wifi_off_ && !resuming_) {
+            ESP_LOGI(TAG, "Auto listening: idle %d min, dozing (wake word and Wi-Fi off)",
+                     CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN);
+            PetDisplay::voice_ready = false;
+            wifi.StopStation();
+            wifi_off_ = true;
+        } else if (!doze && wifi_off_) {
+            ESP_LOGI(TAG, "Auto listening: waking up, Wi-Fi on");
+            PetDisplay::hide_network_notices = true;
+            wifi_off_ = false;
+            resuming_ = true;
+            resume_started_us_ = now;
+            wifi.StartStation();
+        }
+        if (resuming_) {
+            bool connected = wifi.IsConnected();
+            if (connected || now - resume_started_us_ >= kResumeWaitUs) {
+                resuming_ = false;
+                if (connected) {
+                    // StartStation does not restore it; idle uses the lowest level
+                    Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+                }
+                ESP_LOGI(TAG, "Auto listening: %s after %lld ms, wake word back",
+                         connected ? "Wi-Fi connected" : "Wi-Fi still connecting",
+                         (now - resume_started_us_) / 1000);
+                PetDisplay::voice_ready = true;
+                // the "Connected to..." notice comes from another task, a bit later
+                esp_timer_create_args_t args = {};
+                args.callback = [](void*) { PetDisplay::hide_network_notices = false; };
+                args.name = "doze_notices";
+                static esp_timer_handle_t notices = nullptr;
+                if (!notices) esp_timer_create(&args, &notices);
+                esp_timer_stop(notices);
+                esp_timer_start_once(notices, 5 * 1000000LL);
+            } else {
+                esp_timer_stop(resume_poll_);
+                esp_timer_start_once(resume_poll_, 500 * 1000);  // check again
+            }
+        }
+        if (!AutoMode() && !resuming_) PetDisplay::voice_ready = true;
+        if (AutoMode() && !doze && !wifi_off_ && !resuming_) {
+            // check again right when the idle time runs out (the policy
+            // timer only runs once a minute)
+            int64_t left = kDozeAfterUs - (now - last_activity_us_.load());
+            esp_timer_stop(resume_poll_);
+            esp_timer_start_once(resume_poll_, (left > 0 ? left : 0) + 100 * 1000);
+        }
+    }
+#endif
 
     // In the main task.
     static void Apply() {
 #if CONFIG_CACCAGOTCHI_PET
         auto& app = Application::GetInstance();
         if (app.GetDeviceState() != kDeviceStateIdle) return;
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            ESP_LOGI(TAG, "Listening setting %d (0 on, 1 night off, 2 off, 3 auto %d min)", PetDisplay::WakeMode(),
+                     CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN);
+        }
+        ApplyDoze();
         bool want = PetDisplay::VoiceAllowedNow();
         auto& audio = app.GetAudioService();
         if (audio.IsWakeWordRunning() != want) {
@@ -281,6 +411,13 @@ class CustomBoard : public WifiBoard {
         pwr_button_.OnClick([this]() {
             if (PetButtonsActive()) display_->Button(PET_BTN_PWR, PET_PRESS_CLICK);
         });
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+        static CustomBoard* self = this;
+        caccagotchi_dev::on_button = [](int which) {
+            if (self->PetButtonsActive())
+                self->display_->Button(which == 0 ? PET_BTN_BOOT : PET_BTN_PWR, PET_PRESS_CLICK);
+        };
+#endif
 #else
         boot_button_.OnClick([this]() {
             auto &app = Application::GetInstance();

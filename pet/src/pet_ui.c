@@ -535,8 +535,8 @@ static void show_stats(void)
     /* settings: screen language and, on the device, the wake word */
     bool has_wake = set_available(SET_WAKE);
     static const char *const WAKE_LABELS[PET_LANG_COUNT][PET_WAKE_COUNT] = {
-        {"Ascolto: sempre", "Ascolto: non di notte", "Ascolto: spento"},
-        {"Listening: always on", "Listening: night off", "Listening: off"},
+        {"Ascolto: sempre", "Ascolto: non di notte", "Ascolto: spento", "Ascolto: auto 10 min"},
+        {"Listening: always on", "Listening: night off", "Listening: off", "Listening: auto 10 min"},
     };
     int nrows = has_wake ? 2 : 1;
     y = 145 + 20 * (2 - nrows);
@@ -1077,6 +1077,9 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
 #define QUIET_FRAME_MS 20000
 
 static uint32_t last_active_ms;
+static bool quiet_now;
+
+bool pet_ui_quiet(void) { return quiet_now; }
 
 void pet_ui_tick(uint32_t ms)
 {
@@ -1101,10 +1104,14 @@ void pet_ui_tick(uint32_t ms)
     }
 
     uint32_t period = ui.pf.idle_frame_ms ? ui.pf.idle_frame_ms : 1000;
-    bool active = ui.screen != SCR_HOME || ui.status[0] || ui.bubble_until ||
-                  ms - ui.last_input_ms < QUIET_AFTER_MS || !last_active_ms;
+    bool active = ui.screen != SCR_HOME || ui.status[0] || ui.bubble_until || !last_active_ms;
     if (active) last_active_ms = ms ? ms : 1;
-    if (ms - last_active_ms >= QUIET_AFTER_MS && period < QUIET_FRAME_MS) period = QUIET_FRAME_MS;
+    /* Quiet QUIET_AFTER_MS after the last activity or button, not after both
+     * in turn (counting the button as activity made it ~4 min). */
+    uint32_t quiet_for = ms - last_active_ms;
+    if (ms - ui.last_input_ms < quiet_for) quiet_for = ms - ui.last_input_ms;
+    quiet_now = quiet_for >= QUIET_AFTER_MS;
+    if (quiet_now && period < QUIET_FRAME_MS) period = QUIET_FRAME_MS;
     else if ((int32_t)(ui.next_frame_ms - ms) > (int32_t)period) ui.next_frame_ms = ms; /* woke up */
     if ((int32_t)(ms - ui.next_frame_ms) >= 0) {
         ui.next_frame_ms = ms + period;
@@ -1182,7 +1189,7 @@ void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform)
     ui.pf = *platform;
     ui.floor_override = -1;
     int wake = ui.pf.load_wake_mode ? ui.pf.load_wake_mode() : -1;
-    ui.wake_mode = wake >= 0 && wake < PET_WAKE_COUNT ? wake : PET_WAKE_ON;
+    ui.wake_mode = wake >= 0 && wake < PET_WAKE_COUNT ? wake : PET_WAKE_AUTO;
     int lang = ui.pf.load_lang ? ui.pf.load_lang() : -1;
     pet_lang = lang >= 0 && lang < PET_LANG_COUNT ? (pet_lang_t)lang : PET_LANG_IT;
 

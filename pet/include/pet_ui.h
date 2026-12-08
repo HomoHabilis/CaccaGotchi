@@ -33,7 +33,10 @@ LV_FONT_DECLARE(pet_font_16)
 typedef enum { PET_BTN_BOOT, PET_BTN_PWR } pet_button_t;
 typedef enum { PET_PRESS_CLICK, PET_PRESS_LONG } pet_press_t;
 /* Wake word setting (Stats screen). The firmware decides what "night" means. */
-typedef enum { PET_WAKE_ON, PET_WAKE_NIGHT_OFF, PET_WAKE_OFF, PET_WAKE_COUNT } pet_wake_mode_t;
+/* Wake word ("listening") setting. Saved as its number: only append.
+ * AUTO (the default): on, but after a while with no button press or
+ * conversation the device dozes (wake word and Wi-Fi off); a button wakes it. */
+typedef enum { PET_WAKE_ON, PET_WAKE_NIGHT_OFF, PET_WAKE_OFF, PET_WAKE_AUTO, PET_WAKE_COUNT } pet_wake_mode_t;
 /* Battery and power, from the device (Stats screen, second page). */
 typedef struct {
     int percent;                         /* 0-100, -1 if unknown */
@@ -70,6 +73,10 @@ typedef struct {
 void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform);
 /* Call often (every 50-200 ms) with a monotonic millisecond clock. */
 void pet_ui_tick(uint32_t ms);
+/* True while the idle animation is in its slow, quiet pace (nothing on
+ * screen but the pet, no recent button): the platform may then call
+ * pet_ui_tick less often (once a second is enough) to save battery. */
+bool pet_ui_quiet(void);
 void pet_ui_button(pet_button_t btn, pet_press_t press);
 
 /* Run an action as if chosen from the menu, with its animation. For MCP

@@ -31,12 +31,16 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 import zlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 FRAME_RE = re.compile(r"EPD_FRAME n=(\d+) t_ms=(-?\d+) w=(\d+) h=(\d+) b64=(\S+)")
 REFRESH_RE = re.compile(r"EPD_REFRESH (.*)")
 AUDIO_RE = re.compile(r"(AUDIO_CUT|AUDIO_STAT) (.*)")
+PCM_BEGIN_RE = re.compile(r"PCM_BEGIN id=(\d+) t_ms=(-?\d+) rate=(\d+) channels=(\d+) samples=(\d+)(?: kind=(\w+))?")
+PCM_RE = re.compile(r"PCM id=(\d+) i=(\d+) b64=(\S+)")
+PCM_END_RE = re.compile(r"PCM_END id=(\d+)")
 SEQ_RE = re.compile(r"wrong sequence: (\d+), expected: (\d+)")
 STATE_RE = re.compile(r"State: (\w+) -> (\w+)")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -86,6 +90,7 @@ tick()
 
 class Capture:
     def __init__(self, out, scale, elf):
+        self.pcm_cur = None
         self.out = out
         self.scale = scale
         self.elf = elf
@@ -115,8 +120,43 @@ class Capture:
             json.dump({"frames": self.frames, "frame": self.last, "n": self.last_n, "refresh": self.refresh[-50:]}, f)
         os.replace(tmp, os.path.join(self.out, "status.json"))
 
+    def pcm(self, clean):
+        """PCM_BEGIN / PCM / PCM_END (build with CONFIG_CACCAGOTCHI_DEV_PCM_DUMP):
+        what the firmware sent to the speaker, saved as out/capture/pcm/*.wav."""
+        m = PCM_BEGIN_RE.search(clean)
+        if m:
+            self.pcm_cur = {"id": m[1], "t_ms": m[2], "rate": int(m[3]), "ch": int(m[4]),
+                            "n": int(m[5]), "kind": m[6] or "out", "chunks": {}}
+            return True
+        m = PCM_RE.search(clean)
+        if m:
+            if self.pcm_cur and m[1] == self.pcm_cur["id"]:
+                try:
+                    self.pcm_cur["chunks"][int(m[2])] = base64.b64decode(m[3])
+                except ValueError:
+                    pass
+            return True
+        m = PCM_END_RE.search(clean)
+        if m:
+            c, self.pcm_cur = self.pcm_cur, None
+            if not c or m[1] != c["id"]:
+                return True
+            data = b"".join(c["chunks"][i] for i in sorted(c["chunks"]))
+            missing = c["n"] * 2 - len(data)
+            os.makedirs(os.path.join(self.out, "pcm"), exist_ok=True)
+            name = os.path.join(self.out, "pcm", f"pcm_{int(c['id']):03d}_{c['kind']}_t{c['t_ms']}ms.wav")
+            with wave.open(name, "wb") as w:
+                w.setnchannels(c["ch"]); w.setsampwidth(2); w.setframerate(c["rate"])
+                w.writeframes(data)
+            note = f" ({missing // 2} samples missing)" if missing > 0 else ""
+            print(f"[capture] {'microphone' if c['kind'] == 'mic' else 'speaker'} audio -> {name}{note}")
+            return True
+        return False
+
     def line(self, text):
         clean = ANSI_RE.sub("", text)
+        if "PCM" in clean and self.pcm(clean):
+            return
         m = FRAME_RE.search(clean)
         if m:
             n, t_ms, w, h, b64 = int(m[1]), int(m[2]), int(m[3]), int(m[4]), m[5]
@@ -183,7 +223,13 @@ def serve(out, port):
     print(f"[capture] live screen: http://localhost:{port}")
 
 
+SILENCE_REOPEN_S = 15  # no log for this long: the USB link went stale
+
 _input_started = False
+# --netlog: the board's address (from its log packets), the socket to reach
+# it, and when the last line came over USB. Commands go over Wi-Fi when USB
+# has been quiet for a while (light sleep, or a stuck link).
+_net = {"addr": None, "sock": None, "usb_at": 0.0, "seq": 0}
 
 
 def start_input(ser, a):
@@ -195,6 +241,11 @@ def start_input(ser, a):
     _input_started = True
 
     def send(line):
+        if _net["addr"] and _net["sock"] and time.monotonic() - _net["usb_at"] > 5:
+            _net["seq"] += 1
+            _net["sock"].sendto(f"#{_net['seq']} {line}\n".encode(), _net["addr"])
+            print(f"\x1b[35m[capture] > {line} (Wi-Fi)\x1b[0m")
+            return
         try:
             _ser.write((line + "\n").encode())
             print(f"\x1b[35m[capture] > {line}\x1b[0m")
@@ -225,6 +276,13 @@ def start_input(ser, a):
         threading.Thread(target=keyboard, daemon=True).start()
     if a.say or a.send:
         threading.Thread(target=timed, daemon=True).start()
+    for item in a.at:
+        secs, line = item.split(":", 1)
+
+        def at(secs=float(secs), line=line):
+            time.sleep(secs)
+            send(line)
+        threading.Thread(target=at, daemon=True).start()
 
 
 def main():
@@ -240,15 +298,46 @@ def main():
                     help="dev console: start a conversation with TEXT (repeat for several, used in turn)")
     ap.add_argument("--send", action="append", default=[], metavar="LINE",
                     help="dev console command sent 2 s after connecting (e.g. \"prio udp_receive 5\")")
+    ap.add_argument("--at", action="append", default=[], metavar="SECONDS:LINE",
+                    help="dev console command sent SECONDS after connecting, e.g. 200:'wake off'")
+    ap.add_argument("--netlog", type=int, default=0, metavar="UDP_PORT",
+                    help="also receive the log over Wi-Fi on this UDP port (dev console netlog), "
+                         "used while USB is silent (light sleep)")
     ap.add_argument("--say-after", type=float, default=5, help="seconds before the first --say")
     ap.add_argument("--say-every", type=float, default=0, help="repeat --say every N seconds (0 = once)")
     a = ap.parse_args()
 
-    elf = os.path.join(ROOT, "firmware", "build", "xiaozhi.elf")
+    # Keep the Mac (and its display) awake while capturing: a sleeping Mac can
+    # suspend the USB port or slow this process down, and long tests (doze,
+    # light sleep) would lose the board. caffeinate -w ends with this process.
+    if sys.platform == "darwin" and shutil.which("caffeinate") and not a.log:
+        subprocess.Popen(["caffeinate", "-dis", "-w", str(os.getpid())])
+
+    elf =os.path.join(ROOT, "firmware", "build", "xiaozhi.elf")
     cap = Capture(a.out, a.scale, elf if os.path.exists(elf) else None)
     if a.http:
         serve(a.out, a.http)
     raw = open(a.save_log, "a") if a.save_log else None
+    lock = threading.Lock()
+    recent = {}  # line -> when seen: with --netlog most lines come twice
+
+    def feed(t, net=False):
+        with lock:
+            now = time.monotonic()
+            if not net:
+                _net["usb_at"] = now
+            # Wi-Fi lines are cut at 511 characters: compare on a prefix.
+            # Log lines carry the board's uptime, so a repeat is a duplicate.
+            key = t[:200]
+            if key.strip() and now - recent.get(key, -1e9) < 60:
+                return
+            recent[key] = now
+            if len(recent) > 2000:
+                for k in [k for k, v in recent.items() if now - v > 60]:
+                    del recent[k]
+            if raw:
+                raw.write(t + "\n"); raw.flush()
+            cap.line(t)
 
     if a.log:
         with open(a.log, errors="replace") as f:
@@ -257,6 +346,26 @@ def main():
         print(f"[capture] {cap.frames} frames in {a.out}/screens")
         return
 
+    netlog_cmd = None
+    if a.netlog:
+        import socket
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("0.0.0.0", a.netlog))
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("10.255.255.255", 1))  # no packet sent: finds the LAN address
+        netlog_cmd = f"netlog {probe.getsockname()[0]} {a.netlog}"
+        probe.close()
+
+        def receive():
+            while True:
+                data, addr = sock.recvfrom(4096)
+                _net["addr"], _net["sock"] = (addr[0], a.netlog), sock
+                for l in data.decode("utf-8", "replace").splitlines():
+                    if l.strip():
+                        feed(l.rstrip("\r"), net=True)
+        threading.Thread(target=receive, daemon=True).start()
+        print(f"[capture] listening for the Wi-Fi log on UDP {a.netlog}")
+
     import serial  # from the ESP-IDF Python environment
     if not a.port:
         sys.exit("no board found (/dev/cu.usbmodem*); pass --port")
@@ -264,6 +373,7 @@ def main():
         try:
             ser = serial.Serial()
             ser.port, ser.baudrate, ser.timeout = a.port, 115200, 0.2
+            ser.write_timeout = 1  # a sleeping board must not block a send
             # The ESP32-S3 USB Serial/JTAG resets the chip on DTR low + RTS high.
             # pyserial would lower DTR before RTS when opening (a reset), so open
             # with the lines untouched, then drop RTS first, then DTR.
@@ -275,18 +385,30 @@ def main():
                 a.reset = False
             print(f"[capture] connected to {a.port}")
             start_input(ser, a)
+            if netlog_cmd:
+                try:
+                    ser.write((netlog_cmd + "\n").encode())
+                except Exception:
+                    pass
             buf = b""
+            last_data = time.monotonic()
             while True:
                 chunk = ser.read(4096)
                 if not chunk:
+                    # After light sleep (wake word off) the USB link can come
+                    # back without the port ever erroring: reads just stay
+                    # empty. The board logs at least every 10 s, so reopen.
+                    if time.monotonic() - last_data > SILENCE_REOPEN_S:
+                        print(f"[capture] silent for {SILENCE_REOPEN_S} s, reopening the port")
+                        ser.close()
+                        time.sleep(1)
+                        break
                     continue
+                last_data = time.monotonic()
                 buf += chunk
                 *lines, buf = buf.split(b"\n")
                 for l in lines:
-                    t = l.decode("utf-8", "replace").rstrip("\r")
-                    if raw:
-                        raw.write(t + "\n"); raw.flush()
-                    cap.line(t)
+                    feed(l.decode("utf-8", "replace").rstrip("\r"))
         except KeyboardInterrupt:
             print(f"\n[capture] {cap.frames} frames in {a.out}/screens")
             return

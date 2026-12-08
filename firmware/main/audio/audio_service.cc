@@ -226,6 +226,9 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
         if (!codec_->InputData(data)) {
             return false;
         }
+#if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
+        caccagotchi_dev::PcmIn(data.data(), data.size(), codec_->input_sample_rate(), codec_->input_channels());
+#endif
         if (input_resampler_ != nullptr) {
             std::lock_guard<std::mutex> lock(input_resampler_mutex_);
             uint32_t in_sample_num = data.size() / codec_->input_channels();
@@ -370,6 +373,8 @@ void AudioService::AudioOutputTask() {
             codec_->EnableOutput(true);
         }
 
+        codec_->SetOutputIdle(false);  // CaccaGotchi (battery): amplifier back on
+
         if (task.playback_id != 0 && callbacks_.on_playback_progress) {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
         }
@@ -377,6 +382,10 @@ void AudioService::AudioOutputTask() {
 #if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
         caccagotchi_dev::AudioOutputStart(task.pcm.size(), codec_->output_sample_rate(), dev_decq,
                                           dev_playq);
+#endif
+#if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
+        caccagotchi_dev::PcmOut(task.pcm.data(), task.pcm.size(), codec_->output_sample_rate(),
+                                codec_->output_channels());
 #endif
         codec_->OutputData(task.pcm);
 #if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
@@ -914,6 +923,8 @@ void AudioService::CheckAndUpdateAudioPowerState() {
         // Keep TX clock when duplex RX is active; otherwise RX may stall on some boards.
         if (!(codec_->duplex() && codec_->input_enabled())) {
             codec_->EnableOutput(false);
+        } else {
+            codec_->SetOutputIdle(true);  // CaccaGotchi (battery): amplifier off at least
         }
     }
     if (!codec_->input_enabled() && !codec_->output_enabled()) {
