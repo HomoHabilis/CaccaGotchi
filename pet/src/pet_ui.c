@@ -564,10 +564,10 @@ static void show_listening(void)
                         "I always hear \"Ciao\nCaccaGotchi\", day\nand night, no dozing.\n\nThe battery runs out\nmuch sooner (hours)."));
     else if (has_doze)
         snprintf(buf, sizeof buf,
-                 PET_TR("Sento \"Ciao\nCaccaGotchi\". Dopo\n%d min senza tasti\nmi appisolo: niente\nascolto né Wi-Fi.\nUn tasto mi sveglia.\nCon l'USB ascolto\nsempre.%s",
-                        "I hear \"Ciao\nCaccaGotchi\". After\n%d min with no button\nI doze: no listening,\nno Wi-Fi. A button\nwakes me. On USB\npower I always\nlisten.%s"),
+                 PET_TR("Dopo %d min senza\ntasti mi addormento:\nniente wake word né\nWi-Fi. Premi un tasto\nper svegliarmi e\nriaverli.\n\nCon l'USB ascolto\nsempre.%s",
+                        "After %d min with no\nbutton I fall asleep:\nno wake word, no\nWi-Fi. Press a button\nto wake me and get\nthem back.\n\nOn USB power I always\nlisten.%s"),
                  ui.doze_min,
-                 ui.wake_mode == PET_WAKE_AUTO_NIGHT_OFF ? PET_TR("\nDi notte (22-7) no.", "\nNot at night (22-7).") : "");
+                 ui.wake_mode == PET_WAKE_AUTO_NIGHT_OFF ? PET_TR("\nDi notte (22-7) non\nascolto.", "\nAt night (22-7) I\ndon't listen.") : "");
     else
         snprintf(buf, sizeof buf, "%s",
                  ui.wake_mode == PET_WAKE_AUTO_NIGHT_OFF
