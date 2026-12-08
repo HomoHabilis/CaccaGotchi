@@ -84,7 +84,9 @@ int PlatformLoadWakeMode() {
         if (nvs_get_u8(h, "wake", &v) == ESP_OK && v < PET_WAKE_COUNT) mode = v;
         nvs_close(h);
     }
-    g_wake_mode = mode >= 0 ? mode : PET_WAKE_AUTO;  // never chosen: auto
+    // never chosen: auto; "off at night" (no longer offered) becomes auto,
+    // off at night
+    g_wake_mode = pet_wake_mode_normalize(mode);
     return mode;
 }
 
@@ -94,6 +96,31 @@ void PlatformSaveWakeMode(int mode) {
     if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
     if (nvs_set_u8(h, "wake", (uint8_t)mode) == ESP_OK) nvs_commit(h);
     nvs_close(h);
+    if (PetDisplay::on_wake_mode_changed) PetDisplay::on_wake_mode_changed();
+}
+
+// Doze time for the auto listening modes, in minutes (NVS "doze").
+std::atomic<int> g_doze_min{CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN};
+
+int PlatformLoadDozeMin() {
+    nvs_handle_t h;
+    int minutes = -1;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        uint8_t v = 0;
+        if (nvs_get_u8(h, "doze", &v) == ESP_OK && v > 0) minutes = v;
+        nvs_close(h);
+    }
+    g_doze_min = minutes > 0 ? minutes : CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN;
+    return g_doze_min;
+}
+
+void PlatformSaveDozeMin(int minutes) {
+    g_doze_min = minutes;
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_u8(h, "doze", (uint8_t)minutes) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+    // the board re-arms its doze timer with the new time
     if (PetDisplay::on_wake_mode_changed) PetDisplay::on_wake_mode_changed();
 }
 
@@ -259,6 +286,12 @@ std::atomic<bool> PetDisplay::voice_ready{true};
 std::atomic<bool> PetDisplay::hide_network_notices{false};
 
 int PetDisplay::WakeMode() { return g_wake_mode; }
+int PetDisplay::DozeMinutes() { return g_doze_min; }
+
+bool PetDisplay::AutoListening() {
+    int mode = WakeMode();
+    return mode == PET_WAKE_AUTO || mode == PET_WAKE_AUTO_NIGHT_OFF;
+}
 
 bool PetDisplay::VoiceAllowedNow() {
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
@@ -268,7 +301,9 @@ bool PetDisplay::VoiceAllowedNow() {
     switch (WakeMode()) {
         case PET_WAKE_OFF: return false;
         case PET_WAKE_AUTO: return voice_ready;  // false while dozing / Wi-Fi coming back
+        case PET_WAKE_AUTO_NIGHT_OFF:
         case PET_WAKE_NIGHT_OFF: {
+            if (WakeMode() == PET_WAKE_AUTO_NIGHT_OFF && !voice_ready) return false;
             // XiaoZhi sets the system clock to local time; before the first
             // sync the clock is unknown, so count it as day.
             time_t now = time(nullptr);
@@ -310,6 +345,8 @@ void PetDisplay::SetupUI() {
         .save_lang = PlatformSaveLang,
         .load_wake_mode = PlatformLoadWakeMode,
         .save_wake_mode = PlatformSaveWakeMode,
+        .load_doze_min = PlatformLoadDozeMin,
+        .save_doze_min = PlatformSaveDozeMin,
         .power = PlatformPower,
         .acted = PlatformActed,
         .reset_wifi = PlatformResetWifi,

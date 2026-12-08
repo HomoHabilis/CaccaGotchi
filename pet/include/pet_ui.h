@@ -32,11 +32,22 @@ LV_FONT_DECLARE(pet_font_16)
 
 typedef enum { PET_BTN_BOOT, PET_BTN_PWR } pet_button_t;
 typedef enum { PET_PRESS_CLICK, PET_PRESS_LONG } pet_press_t;
-/* Wake word setting (Stats screen). The firmware decides what "night" means. */
-/* Wake word ("listening") setting. Saved as its number: only append.
- * AUTO (the default): on, but after a while with no button press or
- * conversation the device dozes (wake word and Wi-Fi off); a button wakes it. */
-typedef enum { PET_WAKE_ON, PET_WAKE_NIGHT_OFF, PET_WAKE_OFF, PET_WAKE_AUTO, PET_WAKE_COUNT } pet_wake_mode_t;
+/* Wake word ("listening") setting, on the Stats screen's listening page.
+ * Saved as its number: only append. The firmware decides what "night" means.
+ * AUTO (the default): on, but after the doze time with no button press or
+ * conversation the device dozes (wake word and Wi-Fi off); a button wakes it.
+ * AUTO_NIGHT_OFF: the same, and the wake word stays off at night.
+ * ON: always listening, never dozes. OFF: never listening.
+ * NIGHT_OFF (never dozing) is no longer offered: a saved one loads as
+ * AUTO_NIGHT_OFF (pet_wake_mode_normalize). */
+typedef enum {
+    PET_WAKE_ON, PET_WAKE_NIGHT_OFF, PET_WAKE_OFF, PET_WAKE_AUTO, PET_WAKE_AUTO_NIGHT_OFF, PET_WAKE_COUNT
+} pet_wake_mode_t;
+/* A saved value as one of the offered modes (AUTO if unknown or none). */
+int pet_wake_mode_normalize(int mode);
+/* Doze time choices for the auto modes, in minutes. */
+#define PET_DOZE_CHOICES {3, 5, 10, 15}
+#define PET_DOZE_DEFAULT_MIN 5
 /* Battery and power, from the device (Stats screen, second page). */
 typedef struct {
     int percent;                         /* 0-100, -1 if unknown */
@@ -60,6 +71,8 @@ typedef struct {
     void (*save_lang)(int lang);    /* optional: kept apart from the pet, so a new egg keeps it */
     int (*load_wake_mode)(void);    /* optional: saved pet_wake_mode_t, -1 if none; NULL hides the setting */
     void (*save_wake_mode)(int mode);
+    int (*load_doze_min)(void);     /* optional: saved doze time in minutes, -1 if none; NULL hides the setting */
+    void (*save_doze_min)(int minutes);
     int (*power)(pet_power_t *out); /* optional: nonzero if filled; NULL hides the battery page */
     /* optional: the owner did an action from the menu (not pet_ui_do), called
      * once its animation is over. r->msg is what the pet said. */

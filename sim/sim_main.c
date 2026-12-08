@@ -138,6 +138,9 @@ static void plat_save_lang(int lang) { (void)lang; }
 static int sim_wake_mode = -1;
 static int plat_load_wake_mode(void) { return sim_wake_mode; }
 static void plat_save_wake_mode(int mode) { sim_wake_mode = mode; }
+static int sim_doze_min = -1;
+static int plat_load_doze_min(void) { return sim_doze_min; }
+static void plat_save_doze_min(int minutes) { sim_doze_min = minutes; }
 /* No Wi-Fi in the browser: show what the device does instead. */
 static void plat_reset_wifi(void)
 {
@@ -278,6 +281,8 @@ static void setup(void)
         .save_lang = plat_save_lang,
         .load_wake_mode = plat_load_wake_mode,
         .save_wake_mode = plat_save_wake_mode,
+        .load_doze_min = plat_load_doze_min,
+        .save_doze_min = plat_save_doze_min,
         .power = plat_power,
         .reset_wifi = plat_reset_wifi,
     };

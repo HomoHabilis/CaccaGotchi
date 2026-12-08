@@ -41,6 +41,11 @@ public:
     // Wake word setting from the Stats screen (pet_wake_mode_t); the board
     // sets the callback to apply a change right away.
     static int WakeMode();
+    // Auto listening (auto, or auto and off at night): dozes after
+    // DozeMinutes() idle (listening page setting, 3/5/10/15 min).
+    static bool AutoListening();
+    static int DozeMinutes();
+    // Called when the listening mode or the doze time changes.
     static void (*on_wake_mode_changed)();
     // True when the wake word setting allows listening now (always on, or
     // off at night and it is day). Menu actions get a voice reaction then too.
@@ -51,7 +56,7 @@ public:
     // networks and restart into the setup hotspot. Set by the board; nullptr
     // hides the option.
     static void (*reset_wifi)();
-    // Auto listening (PET_WAKE_AUTO), driven by the board's power policy:
+    // Auto listening (PET_WAKE_AUTO / AUTO_NIGHT_OFF), driven by the board's power policy:
     // a button press counts as activity; voice_ready is false while the
     // device dozes or Wi-Fi is coming back (no wake word, no spoken
     // reactions); hide_network_notices drops the reconnection bubbles.
