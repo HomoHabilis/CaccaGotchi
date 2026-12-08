@@ -469,7 +469,9 @@ static bool set_available(int item)
 {
     switch (item) {
     case SET_WAKE: return ui.pf.load_wake_mode != NULL;
-    case SET_DOZE: return ui.pf.load_wake_mode != NULL && ui.pf.load_doze_min != NULL && ui.wake_mode != PET_WAKE_OFF;
+    case SET_DOZE:
+        return ui.pf.load_wake_mode != NULL && ui.pf.load_doze_min != NULL &&
+               (ui.wake_mode == PET_WAKE_AUTO || ui.wake_mode == PET_WAKE_AUTO_NIGHT_OFF);
     case SET_POWER: return ui.pf.power != NULL;
     case SET_WIFI: return ui.pf.reset_wifi != NULL;
     default: return item >= 0 && item < SET_COUNT;
@@ -520,7 +522,8 @@ int pet_wake_mode_normalize(int mode)
     case PET_WAKE_NIGHT_OFF:
     case PET_WAKE_AUTO_NIGHT_OFF: return PET_WAKE_AUTO_NIGHT_OFF;
     case PET_WAKE_OFF: return PET_WAKE_OFF;
-    default: return PET_WAKE_AUTO; /* ON (no longer offered), AUTO, unknown */
+    case PET_WAKE_ON: return PET_WAKE_ON;
+    default: return PET_WAKE_AUTO; /* AUTO, unknown */
     }
 }
 
@@ -528,7 +531,8 @@ static int next_wake_mode(int mode)
 {
     switch (mode) {
     case PET_WAKE_AUTO: return PET_WAKE_AUTO_NIGHT_OFF;
-    case PET_WAKE_AUTO_NIGHT_OFF: return PET_WAKE_OFF;
+    case PET_WAKE_AUTO_NIGHT_OFF: return PET_WAKE_ON;
+    case PET_WAKE_ON: return PET_WAKE_OFF;
     default: return PET_WAKE_AUTO;
     }
 }
@@ -554,6 +558,10 @@ static void show_listening(void)
         snprintf(buf, sizeof buf, "%s",
                  PET_TR("Non sento \"Ciao\nCaccaGotchi\". Per\nparlarmi tieni BOOT.\n\nLa batteria dura di\npiù.",
                         "I don't hear \"Ciao\nCaccaGotchi\". To talk\nto me, hold BOOT.\n\nThe battery lasts\nlonger."));
+    else if (ui.wake_mode == PET_WAKE_ON)
+        snprintf(buf, sizeof buf, "%s",
+                 PET_TR("Sento \"Ciao\nCaccaGotchi\" sempre,\ngiorno e notte, senza\npisolini.\n\nLa batteria dura\nmolto meno (ore).",
+                        "I always hear \"Ciao\nCaccaGotchi\", day\nand night, no dozing.\n\nThe battery runs out\nmuch sooner (hours)."));
     else if (has_doze)
         snprintf(buf, sizeof buf,
                  PET_TR("Sento \"Ciao\nCaccaGotchi\". Dopo\n%d min senza tasti\nmi appisolo: niente\nascolto né Wi-Fi.\nUn tasto mi sveglia.\nCon l'USB ascolto\nsempre.%s",
@@ -567,11 +575,11 @@ static void show_listening(void)
                      : PET_TR("Sento \"Ciao\nCaccaGotchi\".", "I hear \"Ciao\nCaccaGotchi\"."));
     lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
     lv_obj_set_pos(l, 6, 28);
-    static const char *const MODE_LABELS[PET_LANG_COUNT][3] = {
-        {"Auto", "Auto, spento di notte", "Spento"},
-        {"Auto", "Auto, off at night", "Off"},
+    static const char *const MODE_LABELS[PET_LANG_COUNT][4] = {
+        {"Auto", "Auto, spento di notte", "Sempre acceso", "Spento"},
+        {"Auto", "Auto, off at night", "Always on", "Off"},
     };
-    int m = ui.wake_mode == PET_WAKE_AUTO ? 0 : ui.wake_mode == PET_WAKE_AUTO_NIGHT_OFF ? 1 : 2;
+    int m = ui.wake_mode == PET_WAKE_AUTO ? 0 : ui.wake_mode == PET_WAKE_AUTO_NIGHT_OFF ? 1 : ui.wake_mode == PET_WAKE_ON ? 2 : 3;
     bool doze_row = set_available(SET_DOZE);
     int y = doze_row ? 145 : 165;
     set_row(y, MODE_LABELS[pet_lang][m], ui.set_sel == SET_WAKE);

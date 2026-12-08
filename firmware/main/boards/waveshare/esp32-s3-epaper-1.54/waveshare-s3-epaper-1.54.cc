@@ -89,7 +89,7 @@ static int BatteryPercentFromMv(int voltage) {
 // - CPU: may slow down to CONFIG_CACCAGOTCHI_IDLE_CPU_MHZ while idle, full speed
 //   in every other state (starting, connecting, talking, updating...).
 // - Wake word: follows the listening setting (auto / auto, off at night /
-//   off; saved "always on" and "off at night" load as the auto ones). While it
+//   always on / off; a saved "off at night" loads as auto, off at night). While it
 //   is off and the device is idle, the chip may light-sleep between Wi-Fi
 //   beacons; buttons and hold BOOT to talk still work.
 // - Auto (the default) and auto off at night: after the doze time (listening
@@ -100,7 +100,7 @@ static int BatteryPercentFromMv(int voltage) {
 //   kResumeWaitUs anyway, while Wi-Fi keeps trying), so the pet never tries
 //   to talk without a network. The setup hotspot is never opened from here.
 // - On USB power (computer, phone, charger, power bank) the device never
-//   dozes: with "auto" the wake word stays on; "auto, off at night" still
+//   dozes: with "auto" or "always on" the wake word stays on; "auto, off at night" still
 //   turns it off at night and "off" stays off.
 // - Updates: besides the check at power on, the firmware manifest is checked
 //   again every CONFIG_CACCAGOTCHI_UPDATE_CHECK_HOURS (by day, while idle).
@@ -527,7 +527,7 @@ class PowerPolicy : public Led {
         static bool logged = false;
         if (!logged) {
             logged = true;
-            ESP_LOGI(TAG, "Listening setting %d (2 off, 3 auto, 4 auto night off), doze after %d min",
+            ESP_LOGI(TAG, "Listening setting %d (0 always on, 2 off, 3 auto, 4 auto night off), doze after %d min",
                      PetDisplay::WakeMode(), PetDisplay::DozeMinutes());
         }
         ApplyDoze();

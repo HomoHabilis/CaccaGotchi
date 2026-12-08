@@ -37,8 +37,9 @@ typedef enum { PET_PRESS_CLICK, PET_PRESS_LONG } pet_press_t;
  * AUTO (the default): on, but after the doze time with no button press or
  * conversation the device dozes (wake word and Wi-Fi off); a button wakes it.
  * AUTO_NIGHT_OFF: the same, and the wake word stays off at night.
- * ON and NIGHT_OFF (never dozing) are no longer offered: saved ones load as
- * AUTO and AUTO_NIGHT_OFF (pet_wake_mode_normalize). */
+ * ON: always listening, never dozes. OFF: never listening.
+ * NIGHT_OFF (never dozing) is no longer offered: a saved one loads as
+ * AUTO_NIGHT_OFF (pet_wake_mode_normalize). */
 typedef enum {
     PET_WAKE_ON, PET_WAKE_NIGHT_OFF, PET_WAKE_OFF, PET_WAKE_AUTO, PET_WAKE_AUTO_NIGHT_OFF, PET_WAKE_COUNT
 } pet_wake_mode_t;

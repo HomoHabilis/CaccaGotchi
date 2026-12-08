@@ -84,8 +84,8 @@ int PlatformLoadWakeMode() {
         if (nvs_get_u8(h, "wake", &v) == ESP_OK && v < PET_WAKE_COUNT) mode = v;
         nvs_close(h);
     }
-    // never chosen: auto; "always on" and "off at night" (no longer offered)
-    // become auto and auto off at night
+    // never chosen: auto; "off at night" (no longer offered) becomes auto,
+    // off at night
     g_wake_mode = pet_wake_mode_normalize(mode);
     return mode;
 }
