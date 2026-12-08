@@ -160,7 +160,7 @@ tools/dev/power_model.py out/capture/power.log
 
 ```bash
 tools/dev/epd_capture.py --netlog 5555 --save-log out/capture/doze.log \
-  --at "15:wake doze" --at "20:later 255 button pwr" --at "370:crash" --at "380:power"
+  --at "14:usbpower off" --at "15:wake doze" --at "20:later 255 button pwr" --at "370:crash" --at "380:power"
 ```
 
 - Release and plain `--dev` builds stay awake while a computer is connected
@@ -172,6 +172,10 @@ tools/dev/epd_capture.py --netlog 5555 --save-log out/capture/doze.log \
   has started the board can't sleep. OTA updates are not affected: the device
   is busy while upgrading, so it runs at full speed and no idle power
   setting applies.
+- On USB power the device never dozes, and the computer counts as USB power:
+  `usbpower off` makes it behave as on battery for this boot (`usbpower on`
+  as on a charger, `usbpower auto` detects again). The board logs
+  `USB power: yes|no (...)` whenever its estimate changes.
 - `wake doze` switches the listening setting to auto for this boot (RAM
   only, the saved setting is untouched). For a quick test build with a
   shorter idle time: `CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN=2`.
@@ -189,6 +193,14 @@ tools/dev/epd_capture.py --netlog 5555 --save-log out/capture/doze.log \
   the reset reason and that log. `DEV_BOOT reset_reason=…` is logged at boot.
   Decode backtraces with
   `xtensa-esp32s3-elf-addr2line -pfiaC -e firmware/build/xiaozhi.elf <addr>…`.
+
+## Update check while running
+
+Besides the check at power on, the firmware manifest is checked again every
+24 hours (`CONFIG_CACCAGOTCHI_UPDATE_CHECK_HOURS`; one hour after a failed
+check), by day (not 22-7), while idle, 2 minutes after the last button. A
+dozing device turns Wi-Fi on for it. `update` (dev console) runs it now; look
+for `Periodic update check` and `Update check done, next in … min`.
 
 ## Speaker audio: what the firmware actually played
 

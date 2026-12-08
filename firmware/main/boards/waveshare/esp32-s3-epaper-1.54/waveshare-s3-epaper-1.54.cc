@@ -22,12 +22,15 @@
 #include "mcp_server.h"
 #include "led/led.h"
 #include <esp_pm.h>
+#include <driver/usb_serial_jtag.h>
 #include <esp_timer.h>
 #include <ctime>
 #include <atomic>
 #include <mutex>
 
 #define TAG "waveshare_epaper_1_54"
+#define CACCAGOTCHI_PERIODIC_UPDATES \
+    (CONFIG_CACCAGOTCHI_PET && CONFIG_CACCAGOTCHI_OWN_UPDATES && CONFIG_CACCAGOTCHI_UPDATE_CHECK_HOURS > 0)
 
 
 // Battery voltage in mV (ADC1 channel 3 behind a 1:2 divider).
@@ -94,6 +97,11 @@ static int BatteryPercentFromMv(int voltage) {
 //   Wi-Fi again; the wake word comes back once it is connected (or after
 //   kResumeWaitUs anyway, while Wi-Fi keeps trying), so the pet never tries
 //   to talk without a network. The setup hotspot is never opened from here.
+// - On USB power (computer, phone, charger, power bank) the device never
+//   dozes: with "auto" or "always on" the wake word stays on; "off at night"
+//   still turns it off at night and "always off" stays off.
+// - Updates: besides the check at power on, the firmware manifest is checked
+//   again every CONFIG_CACCAGOTCHI_UPDATE_CHECK_HOURS (by day, while idle).
 class PowerPolicy : public Led {
   public:
     PowerPolicy() {
@@ -115,8 +123,16 @@ class PowerPolicy : public Led {
         poll.callback = [](void*) { ScheduleApply(); };
         poll.name = "doze_resume";
         esp_timer_create(&poll, &resume_poll_);
+#if CACCAGOTCHI_PERIODIC_UPDATES
+        poll.name = "update_wifi";
+        esp_timer_create(&poll, &update_poll_);
+#endif
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
         caccagotchi_dev::on_wake_override_changed = [] { ScheduleApply(); };
+        caccagotchi_dev::on_usb_power_override_changed = [] { ApplyExternalPower(); };
+#if CACCAGOTCHI_PERIODIC_UPDATES
+        caccagotchi_dev::on_update_now = [] { UpdateNow(); };
+#endif
 #endif
         PetDisplay::get_power = [](pet_power_t* out) { return GetPower(out); };
         esp_timer_create_args_t args = {};
@@ -130,6 +146,7 @@ class PowerPolicy : public Led {
         esp_timer_handle_t timer;
         if (esp_timer_create(&args, &timer) == ESP_OK) esp_timer_start_periodic(timer, 60 * 1000000LL);
 #endif
+        started_ = true;
     }
 
     void OnStateChanged() override {
@@ -180,11 +197,103 @@ class PowerPolicy : public Led {
 
     static void SampleBattery() {
         int mv = BatteryAverageMv();
-        std::lock_guard<std::mutex> lock(stats_mutex_);
-        mv_[next_sample_] = (int16_t)mv;
-        next_sample_ = (next_sample_ + 1) % kSamples;
-        if (n_samples_ < kSamples) n_samples_++;
+        {
+            std::lock_guard<std::mutex> lock(stats_mutex_);
+            mv_[next_sample_] = (int16_t)mv;
+            next_sample_ = (next_sample_ + 1) % kSamples;
+            if (n_samples_ < kSamples) n_samples_++;
+        }
+        UpdateExternalPower(mv);
     }
+
+    // ---- USB power ----
+    // The board has no pin that tells whether USB power is present, so:
+    // - a computer or a phone is a USB host: IDF sees its frames (needs the
+    //   chip awake: UsbProbe below, then CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION);
+    // - no cell reading (below 3 V): the board can only be running from USB;
+    // - a charger or power bank sends no frames, so the battery voltage tells:
+    //   it jumps up when charging starts and down when it stops (two samples
+    //   in a row, 1 min apart, at least kJumpMv from the previous average),
+    //   keeps rising while charging (also seen after 30 min when the board
+    //   starts already plugged in), and sits at the charger's 4.2 V once full.
+    //   Below kFullMv and no longer rising, it is on battery. A full cell just
+    //   unplugged reads above kFullMv for a while, so the wake word may stay
+    //   on up to ~30-60 min longer than needed.
+    static constexpr int kJumpMv = 25;            // ADC average noise is ~±10 mV
+    static constexpr int kFullMv = 4170;          // charger holding the cell full
+    // Slopes over the last kSlopeSamples minutes. ADC noise makes a single
+    // estimate uncertain by ~0.2 mV/min; charging at 200 mA raises a cell by
+    // ~1 mV/min. Wrongly counting as USB drains the battery (wake word on),
+    // wrongly counting as battery only dozes: the rules lean towards battery.
+    static constexpr int kSlopeSamples = 30;
+    static constexpr double kRiseMvPerMin = 0.6;          // starts counting as charging
+    static constexpr double kStillRisingMvPerMin = 0.1;   // below that (and not full): not
+    static inline std::atomic<bool> external_power_{false};
+    static inline bool charger_ = false;          // charger / power bank (voltage based)
+    static inline int jump_ = 0;                  // +1 / -1: first sample of a jump seen
+    static inline std::atomic<int> last_mv_{0};
+    static inline bool started_ = false;          // constructor done: Apply may run
+
+    static bool UsbHostConnected() { return usb_serial_jtag_is_connected(); }
+
+    // Least-squares slope of the last n samples, in mV per minute.
+    static double SlopeMvPerMin(int n) {
+        double sx = 0, sy = 0, sxx = 0, sxy = 0;
+        for (int i = 0; i < n; i++) {
+            double y = mv_[(next_sample_ - n + i + kSamples) % kSamples];
+            sx += i; sy += y; sxx += (double)i * i; sxy += i * y;
+        }
+        return (n * sxy - sx * sy) / (n * sxx - sx * sx);
+    }
+
+    // Timer task, after each sample.
+    static void UpdateExternalPower(int mv) {
+        if (mv >= 3000) {
+            std::lock_guard<std::mutex> lock(stats_mutex_);
+            // this sample against the 3 before it
+            int base = 0, nb = 0;
+            for (int i = 2; i <= 4 && i <= n_samples_; i++, nb++)
+                base += mv_[(next_sample_ - i + kSamples) % kSamples];
+            int step = nb == 3 ? mv - base / 3 : 0;
+            int dir = step >= kJumpMv ? 1 : step <= -kJumpMv ? -1 : 0;
+            if (dir != 0 && dir == jump_) {
+                charger_ = dir > 0;  // second sample in a row past the same jump
+                jump_ = 0;
+            } else {
+                jump_ = dir;
+            }
+            if (n_samples_ >= kSlopeSamples) {
+                double slope = SlopeMvPerMin(kSlopeSamples);
+                if (slope >= kRiseMvPerMin) charger_ = true;  // charging
+                else if (slope < kStillRisingMvPerMin && mv < kFullMv) charger_ = false;  // not charging
+            }
+            if (mv >= kFullMv) charger_ = true;  // held full by the charger
+        }
+        last_mv_ = mv;
+        ApplyExternalPower();
+    }
+
+    static void ApplyExternalPower() {
+        int mv = last_mv_.load();
+        int override = -1;
+#if CONFIG_CACCAGOTCHI_PET && CONFIG_CACCAGOTCHI_DEV_CONSOLE
+        override = caccagotchi_dev::UsbPowerOverride();
+#endif
+        bool host = UsbHostConnected();
+        bool ext = override >= 0 ? override == 1 : (host || mv < 3000 || charger_);
+        if (ext != external_power_.exchange(ext)) {
+            ESP_LOGI(TAG, "USB power: %s (computer/phone %d, no cell %d, charger %d, %d mV%s)",
+                     ext ? "yes" : "no", host, mv < 3000, (int)charger_, mv,
+                     override >= 0 ? ", dev override" : "");
+            if (started_) ScheduleApply();
+        }
+    }
+
+  public:
+    // Battery is charging or the board runs from USB (GetBatteryLevel).
+    static bool OnExternalPower() { return external_power_.load(); }
+
+  private:
 
 #if CONFIG_CACCAGOTCHI_PET
     static int GetPower(pet_power_t* out) {
@@ -195,7 +304,7 @@ class PowerPolicy : public Led {
         out->percent = mv > 0 ? BatteryPercentFromMv(mv) : -1;
         // Time left: least-squares slope of the battery % over the last hour.
         out->minutes_left = -1;
-        if (mv >= 4150) out->minutes_left = -2;  // full, on USB or no battery
+        if (mv >= 4150 || external_power_.load()) out->minutes_left = -2;  // charging, full, on USB or no battery
         if (n_samples_ >= 15 && out->minutes_left == -1) {
             double sx = 0, sy = 0, sxx = 0, sxy = 0;
             int first = n_samples_ < kSamples ? 0 : next_sample_;
@@ -269,7 +378,8 @@ class PowerPolicy : public Led {
     // Main task, device idle. Stops or restarts Wi-Fi for auto listening.
     static void ApplyDoze() {
         int64_t now = esp_timer_get_time();
-        bool doze = AutoMode() && now - last_activity_us_.load() >= kDozeAfterUs;
+        bool doze = AutoMode() && !external_power_.load() && !UpdateWantsWifi() &&
+                    now - last_activity_us_.load() >= kDozeAfterUs;
         auto& wifi = WifiManager::GetInstance();
         if (doze && !wifi_off_ && !resuming_) {
             ESP_LOGI(TAG, "Auto listening: idle %d min, dozing (wake word and Wi-Fi off)",
@@ -311,7 +421,7 @@ class PowerPolicy : public Led {
             }
         }
         if (!AutoMode() && !resuming_) PetDisplay::voice_ready = true;
-        if (AutoMode() && !doze && !wifi_off_ && !resuming_) {
+        if (AutoMode() && !doze && !wifi_off_ && !resuming_ && !external_power_.load()) {
             // check again right when the idle time runs out (the policy
             // timer only runs once a minute)
             int64_t left = kDozeAfterUs - (now - last_activity_us_.load());
@@ -319,6 +429,92 @@ class PowerPolicy : public Led {
             esp_timer_start_once(resume_poll_, (left > 0 ? left : 0) + 100 * 1000);
         }
     }
+#endif
+
+#if CACCAGOTCHI_PERIODIC_UPDATES
+    // ---- update check every CONFIG_CACCAGOTCHI_UPDATE_CHECK_HOURS ----
+    // The check at power on is the first. Due checks wait for the day (not
+    // during the night hours, an update shows a notice and plays a sound), an
+    // idle device and 2 minutes without a button. A dozing device turns Wi-Fi
+    // (and briefly the wake word) back on for it, then dozes again.
+    static constexpr int64_t kUpdateEveryUs = CONFIG_CACCAGOTCHI_UPDATE_CHECK_HOURS * 3600LL * 1000000LL;
+    static constexpr int64_t kUpdateRetryUs = 3600LL * 1000000LL;  // after a failed check
+    static constexpr int64_t kUpdateWifiWaitUs = 60 * 1000000LL;
+    static inline int64_t next_update_us_ = kUpdateEveryUs;  // since boot
+    static inline bool update_running_ = false;
+    static inline int64_t update_wifi_since_us_ = 0;  // waiting for Wi-Fi for the check
+
+    static bool IsNightNow() {
+        time_t t = time(nullptr);
+        struct tm tm_now;
+        localtime_r(&t, &tm_now);
+        return tm_now.tm_year + 1900 >= 2020 && (tm_now.tm_hour >= 22 || tm_now.tm_hour < 7);
+    }
+
+    static bool UpdateDue() {
+        int64_t now = esp_timer_get_time();
+        return !update_running_ && now >= next_update_us_ && !IsNightNow() &&
+               now - last_activity_us_.load() >= 2 * 60 * 1000000LL;
+    }
+
+    // Waiting for Wi-Fi for the check, or checking / downloading: no doze.
+    static bool UpdateWantsWifi() { return update_wifi_since_us_ != 0 || update_running_; }
+
+    // Main task, device idle, after ApplyDoze.
+    static void ApplyUpdateCheck() {
+        int64_t now = esp_timer_get_time();
+        if (!UpdateDue()) {
+            update_wifi_since_us_ = 0;
+            return;
+        }
+        auto& wifi = WifiManager::GetInstance();
+        if (!wifi.IsConnected()) {
+            if (update_wifi_since_us_ == 0) {
+                update_wifi_since_us_ = now;
+                if (wifi_off_) {
+                    ESP_LOGI(TAG, "Update check due: Wi-Fi on for it");
+                    ApplyDoze();  // UpdateWantsWifi() now keeps it from dozing
+                }
+            } else if (now - update_wifi_since_us_ >= kUpdateWifiWaitUs) {
+                ESP_LOGW(TAG, "Update check: no Wi-Fi, trying again in an hour");
+                next_update_us_ = now + kUpdateRetryUs;
+                update_wifi_since_us_ = 0;
+                return;
+            }
+            esp_timer_stop(update_poll_);
+            esp_timer_start_once(update_poll_, 1000 * 1000);  // check again
+            return;
+        }
+        update_wifi_since_us_ = 0;
+        update_running_ = true;
+        bool started = Application::GetInstance().StartUpdateCheck([](bool ok) {
+            Application::GetInstance().Schedule([ok] {
+                update_running_ = false;
+                next_update_us_ = esp_timer_get_time() + (ok ? kUpdateEveryUs : kUpdateRetryUs);
+                ESP_LOGI(TAG, "Update check %s, next in %lld min", ok ? "done" : "failed",
+                         (next_update_us_ - esp_timer_get_time()) / 60000000LL);
+                Apply();  // doze again if that is due
+            });
+        });
+        if (!started) {
+            update_running_ = false;
+            next_update_us_ = now + kUpdateRetryUs;
+        }
+    }
+
+  public:
+    // Dev console "update": check now.
+    static void UpdateNow() {
+        next_update_us_ = 0;
+        last_activity_us_ = esp_timer_get_time() - 2 * 60 * 1000000LL;
+        ScheduleApply();
+    }
+
+  private:
+    static inline esp_timer_handle_t update_poll_ = nullptr;
+#else
+    static bool UpdateWantsWifi() { return false; }
+    static void ApplyUpdateCheck() {}
 #endif
 
     // In the main task.
@@ -333,6 +529,7 @@ class PowerPolicy : public Led {
                      CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN);
         }
         ApplyDoze();
+        ApplyUpdateCheck();
         bool want = PetDisplay::VoiceAllowedNow();
         auto& audio = app.GetAudioService();
         if (audio.IsWakeWordRunning() != want) {
@@ -538,7 +735,9 @@ class CustomBoard : public WifiBoard {
     }
 
     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
-        charging = false;
+        // CaccaGotchi: "charging" = on USB power (PowerPolicy's estimate), which also lets
+        // updates through on a low battery (Ota::BatteryTooLowToUpdate).
+        charging = PowerPolicy::OnExternalPower();
         discharging = !charging;
         int mv = BatteryAverageMv();
         // CaccaGotchi: no usable reading (ADC failed, or no cell on the connector). A Li-ion

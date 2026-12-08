@@ -17,6 +17,7 @@
 #include <arpa/inet.h>
 #include <cJSON.h>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <limits>
 
@@ -1359,6 +1360,59 @@ void Application::Reboot() {
     vTaskDelay(pdMS_TO_TICKS(1000));
     esp_restart();
 }
+
+#if CONFIG_CACCAGOTCHI_OWN_UPDATES
+bool Application::StartUpdateCheck(std::function<void(bool ok)> done) {
+    static std::atomic<bool> running{false};
+    if (running.exchange(true)) {
+        return false;
+    }
+    auto* arg = new std::function<void(bool)>(std::move(done));
+    auto task = [](void* p) {
+        std::unique_ptr<std::function<void(bool)>> done(static_cast<std::function<void(bool)>*>(p));
+        auto& app = Application::GetInstance();
+        ESP_LOGI(TAG, "Periodic update check");
+        bool ok = false;
+        {
+            Ota ota;
+            ok = ota.CheckOwnUpdates();
+            // Only from idle: a conversation started meanwhile wins, the next check retries.
+            bool idle = app.GetDeviceState() == kDeviceStateIdle;
+            if (ok && idle && ota.HasNewVersion()) {
+                // Reboots on success; on failure the device carries on as before.
+                app.UpgradeFirmware(ota.GetFirmwareUrl(), ota.GetFirmwareVersion());
+            } else if (ok && !idle && ota.HasNewVersion()) {
+                ESP_LOGI(TAG, "New firmware found but the device is busy, trying again later");
+                ok = false;
+            } else if (ok && !ota.HasNewVersion()) {
+                // New assets are queued for the next boot, where they are written before
+                // anything uses the assets partition. Also one queued by an earlier check
+                // that found the device busy (each image is offered only once).
+                Settings assets("assets", false);
+                if (!assets.GetString("download_url").empty() && !Ota::BatteryTooLowToUpdate()) {
+                    if (idle) {
+                        ESP_LOGI(TAG, "Rebooting to install new assets");
+                        vTaskDelay(pdMS_TO_TICKS(1000));
+                        app.Reboot();
+                    } else {
+                        ESP_LOGI(TAG, "New assets queued but the device is busy, trying again later");
+                        ok = false;
+                    }
+                }
+            }
+        }
+        running = false;
+        (*done)(ok);
+        vTaskDelete(NULL);
+    };
+    if (xTaskCreate(task, "update_check", 4096 * 2, arg, 2, nullptr) != pdPASS) {
+        delete arg;
+        running = false;
+        return false;
+    }
+    return true;
+}
+#endif
 
 bool Application::UpgradeFirmware(const std::string& url, const std::string& version) {
     auto& board = Board::GetInstance();

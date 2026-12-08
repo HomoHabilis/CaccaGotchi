@@ -332,22 +332,22 @@ NetworkResult<> Ota::CheckVersion() {
 // "assets" is the assets partition image (speech models such as the wake word, sounds,
 // fonts). App updates never rewrite that partition, so it is compared on its own.
 // A failure here never blocks the AI connection; we just skip the update.
-void Ota::CheckOwnFirmwareManifest() {
+bool Ota::CheckOwnFirmwareManifest() {
     const char* url = CONFIG_CACCAGOTCHI_FIRMWARE_MANIFEST_URL;
     if (!IsValidUrl(url)) {
         ESP_LOGW(TAG, "No valid firmware manifest URL, skipping update check");
-        return;
+        return false;
     }
     auto http = SetupHttp();
     if (auto opened = http->Open("GET", url); !opened) {
         ESP_LOGW(TAG, "Firmware manifest unreachable: %s", opened.error().ToString().c_str());
-        return;
+        return false;
     }
     auto status_code = http->GetStatusCode();
     if (!status_code || *status_code != 200) {
         ESP_LOGW(TAG, "Firmware manifest request failed");
         http->Close();
-        return;
+        return false;
     }
     std::string body = http->ReadAll();
     http->Close();
@@ -359,7 +359,7 @@ void Ota::CheckOwnFirmwareManifest() {
     cJSON* fw_url = build ? cJSON_GetObjectItem(build, "url") : nullptr;
     if (!cJSON_IsString(version) || !cJSON_IsString(fw_url) || !IsValidUrl(fw_url->valuestring)) {
         ESP_LOGW(TAG, "Firmware manifest has no valid entry for %s", BOARD_NAME);
-        return;
+        return false;
     }
     firmware_version_ = version->valuestring;
     firmware_url_ = fw_url->valuestring;
@@ -371,12 +371,20 @@ void Ota::CheckOwnFirmwareManifest() {
     // have to be downloaded again, and the device is without its wake word meanwhile.)
     if (BatteryTooLowToUpdate()) {
         has_new_version_ = false;
-        return;
+        return true;
     }
     // A newer app first: it brings its own idea of which assets it needs.
     if (!has_new_version_) {
         CheckOwnAssets(cJSON_GetObjectItem(build, "assets"));
     }
+    return true;
+}
+
+bool Ota::CheckOwnUpdates() {
+    current_version_ = esp_app_get_description()->version;
+    has_new_version_ = false;
+    has_assets_update_ = false;
+    return CheckOwnFirmwareManifest();
 }
 
 // Compare the assets image in the manifest with the 12-byte header of the assets partition

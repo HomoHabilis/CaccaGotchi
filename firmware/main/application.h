@@ -117,6 +117,14 @@ public:
     // conversation (listening or speaking) is closed first.
     void TextInvoke(const std::string& text);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
+#if CONFIG_CACCAGOTCHI_OWN_UPDATES
+    // CaccaGotchi: check our firmware manifest again while running (the board's power
+    // policy does it about once a day). In its own task; false if one is still running.
+    // A newer firmware is installed at once (with its notice, then a reboot), new assets
+    // after a reboot. done(ok) runs in that task when nothing was installed; ok = the
+    // manifest could be read.
+    bool StartUpdateCheck(std::function<void(bool ok)> done);
+#endif
     bool CanEnterSleepMode();
     void SendMcpMessage(const std::string& payload);
     void RegisterMcpBroadcastCallback(std::function<void(const std::string&)> callback);
