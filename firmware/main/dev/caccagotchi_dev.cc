@@ -15,10 +15,17 @@
 #include <esp_log.h>
 #include <esp_private/esp_clk.h>
 #include <esp_timer.h>
+#include <esp_system.h>
+#include <esp_attr.h>
+#include <esp_debug_helpers.h>
+#include <esp_cpu_utils.h>
+#include <esp_private/panic_internal.h>
+#include <xtensa_context.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
+#include <freertos/message_buffer.h>
 #include <lwip/inet.h>
 #include <lwip/sockets.h>
 #include <mbedtls/base64.h>
@@ -98,6 +105,7 @@ void EpdBusy(bool busy) {
 static std::atomic<int> wake_override_{-1};
 static std::atomic<int64_t> wake_override_until_us_{0};
 void (*on_wake_override_changed)() = nullptr;
+void (*on_button)(int which) = nullptr;
 int WakeOverride() { return wake_override_.load(); }
 
 static char prio_task_[configMAX_TASK_NAME_LEN] = "";
@@ -116,32 +124,236 @@ static void ApplyPriorityOverride() {
 // "netlog <ip> <port>": also send every log line by UDP to that address
 // (RAM only). With the wake word off the chip light-sleeps and USB goes
 // silent, but Wi-Fi keeps working, so tools/dev/epd_capture.py --netlog still
-// sees the log. Each line costs a Wi-Fi packet: power figures read a little
-// high while it is on.
+// sees the log (until Wi-Fi itself is off). Each line costs a Wi-Fi packet:
+// power figures read a little high while it is on.
 static int netlog_sock_ = -1;
 static sockaddr_in netlog_dest_ = {};
-static vprintf_like_t netlog_prev_ = nullptr;
 static SemaphoreHandle_t netlog_mutex_ = nullptr;
+static MessageBufferHandle_t netlog_queue_ = nullptr;
+static TaskHandle_t netlog_task_ = nullptr;
 static char netlog_buf_[512];
 
-static int NetlogVprintf(const char* fmt, va_list ap) {
+// Logging tasks only copy the line into a buffer (never wait: a full buffer
+// or a busy formatter drops the line); this task does the sending, so a
+// stalled network (Wi-Fi restarting) cannot block whoever logged.
+static void NetlogTask(void*) {
+    static char line[512];
+    for (;;) {
+        size_t n = xMessageBufferReceive(netlog_queue_, line, sizeof(line), portMAX_DELAY);
+        int s = netlog_sock_;
+        if (n > 0 && s >= 0) {
+            sendto(s, line, n, MSG_DONTWAIT, (sockaddr*)&netlog_dest_, sizeof(netlog_dest_));
+        }
+    }
+}
+
+// Black box: the last log lines, kept in RTC memory, which survives a crash
+// reboot (not a power cut). Printed at the next boot after a crash or a
+// watchdog reset: the only record of what happened while USB and Wi-Fi were
+// off (doze, light sleep).
+static constexpr uint32_t kBlackboxMagic = 0xCA55B0C5;
+struct Blackbox {
+    uint32_t magic;
+    uint32_t head;  // total bytes written; data wraps
+    char data[3072];
+};
+RTC_NOINIT_ATTR static Blackbox blackbox_;
+
+static void BlackboxWrite(const char* p, size_t n) {
+    for (size_t i = 0; i < n; i++) blackbox_.data[(blackbox_.head + i) % sizeof(blackbox_.data)] = p[i];
+    blackbox_.head += n;
+}
+
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+// Panic hooks (linker --wrap, main/CMakeLists.txt): the panic text goes only
+// to USB, so the reason and a backtrace are also written here. Only plain
+// stores: this runs inside the panic handler.
+static void BlackboxStr(const char* s) {
+    if (s) BlackboxWrite(s, strlen(s));
+}
+static void BlackboxHex(uint32_t v) {
+    char b[11] = "0x";
+    for (int i = 0; i < 8; i++) b[2 + i] = "0123456789abcdef"[(v >> (28 - 4 * i)) & 0xf];
+    b[10] = 0;
+    BlackboxStr(b);
+}
+static void BlackboxDec(int v) {
+    char b[12];
+    int n = 0;
+    unsigned u = v < 0 ? -v : v;
+    do { b[n++] = '0' + u % 10; u /= 10; } while (u && n < 11);
+    if (v < 0) BlackboxStr("-");
+    while (n) BlackboxWrite(&b[--n], 1);
+}
+static void BlackboxBacktrace(esp_backtrace_frame_t frame) {
+    BlackboxStr("PANIC Backtrace:");
+    for (int i = 0; i < 24; i++) {
+        BlackboxStr(" ");
+        BlackboxHex(esp_cpu_process_stack_pc(frame.pc));
+        BlackboxStr(":");
+        BlackboxHex(frame.sp);
+        if (frame.next_pc == 0 || !esp_backtrace_get_next_frame(&frame)) break;
+    }
+    BlackboxStr("\n");
+}
+extern "C" {
+void __real_esp_system_abort(const char* details) __attribute__((noreturn));
+void __wrap_esp_system_abort(const char* details) {
+    BlackboxStr("PANIC abort: ");
+    BlackboxStr(details);
+    BlackboxStr("\n");
+    esp_backtrace_frame_t frame = {};
+    esp_backtrace_get_start(&frame.pc, &frame.sp, &frame.next_pc);
+    BlackboxBacktrace(frame);
+    __real_esp_system_abort(details);
+}
+void __real__esp_error_check_failed(esp_err_t rc, const char* file, int line, const char* function,
+                                    const char* expression);
+void __wrap__esp_error_check_failed(esp_err_t rc, const char* file, int line, const char* function,
+                                    const char* expression) {
+    BlackboxStr("PANIC ESP_ERROR_CHECK failed: ");
+    BlackboxStr(esp_err_to_name(rc));
+    BlackboxStr(" (");
+    BlackboxHex((uint32_t)rc);
+    BlackboxStr(") at ");
+    BlackboxStr(file);
+    BlackboxStr(":");
+    BlackboxDec(line);
+    BlackboxStr(" in ");
+    BlackboxStr(function);
+    BlackboxStr(": ");
+    BlackboxStr(expression);
+    BlackboxStr("\n");
+    __real__esp_error_check_failed(rc, file, line, function, expression);
+}
+void __real_esp_panic_handler(panic_info_t* info);
+void __wrap_esp_panic_handler(panic_info_t* info) {
+    if (info && info->frame && info->exception != PANIC_EXCEPTION_ABORT) {  // abort: done above
+        BlackboxStr("PANIC exception: ");
+        BlackboxStr(info->reason);
+        BlackboxStr(" at ");
+        BlackboxHex((uint32_t)info->addr);
+        BlackboxStr(" core ");
+        BlackboxDec(info->core);
+        BlackboxStr("\n");
+        const XtExcFrame* f = (const XtExcFrame*)info->frame;
+        esp_backtrace_frame_t frame = {.pc = (uint32_t)f->pc, .sp = (uint32_t)f->a1, .next_pc = (uint32_t)f->a0, .exc_frame = f};
+        BlackboxBacktrace(frame);
+    }
+    __real_esp_panic_handler(info);
+}
+}
+#endif
+
+// At boot, a crash's black box is copied to PSRAM ("crash" prints it any
+// time later: at boot USB is often not reconnected yet).
+static char* crash_copy_ = nullptr;
+static size_t crash_len_ = 0;
+static int crash_reason_ = 0;
+
+static void BlackboxKeep(esp_reset_reason_t reason) {
+    crash_reason_ = (int)reason;
+    bool crash = reason == ESP_RST_PANIC || reason == ESP_RST_INT_WDT || reason == ESP_RST_TASK_WDT ||
+                 reason == ESP_RST_WDT || reason == ESP_RST_BROWNOUT;
+    if (crash && blackbox_.magic == kBlackboxMagic) {
+        size_t size = sizeof(blackbox_.data);
+        size_t n = blackbox_.head < size ? blackbox_.head : size;
+        uint32_t start = blackbox_.head - n;
+        crash_copy_ = (char*)heap_caps_malloc(n + 1, MALLOC_CAP_SPIRAM);
+        if (crash_copy_) {
+            for (size_t i = 0; i < n; i++) crash_copy_[i] = blackbox_.data[(start + i) % size];
+            crash_copy_[n] = 0;
+            crash_len_ = n;
+        }
+    }
+    blackbox_.magic = kBlackboxMagic;
+    blackbox_.head = 0;
+}
+
+static void CrashDump() {
+    ESP_LOGW(TAG, "CRASH reset_reason=%d (4 panic, 5 int wdt, 6 task wdt, 7 other wdt, 9 brownout)%s",
+             crash_reason_, crash_copy_ ? "" : ": no black box (not a crash, or power cut)");
+    if (!crash_copy_) return;
+    ESP_LOGW(TAG, "BLACKBOX_BEGIN the last %u bytes logged before the reset", (unsigned)crash_len_);
+    std::string line;
+    for (size_t i = 0; i < crash_len_; i++) {
+        char c = crash_copy_[i];
+        if (c == '\n') {
+            ESP_LOGW(TAG, "BLACKBOX %s", line.c_str());
+            line.clear();
+            vTaskDelay(pdMS_TO_TICKS(5));
+        } else if (c != '\r' && line.size() < 300) {
+            line += c;
+        }
+    }
+    ESP_LOGW(TAG, "BLACKBOX_END");
+}
+
+static vprintf_like_t log_prev_ = nullptr;
+
+// Installed at start (dev console builds): every log line also goes to the
+// black box and, with "netlog", to the Wi-Fi log queue.
+static int DevVprintf(const char* fmt, va_list ap) {
     va_list copy;
     va_copy(copy, ap);
-    int r = netlog_prev_ ? netlog_prev_(fmt, ap) : vprintf(fmt, ap);
-    // Not from an interrupt, nor from the Wi-Fi / network tasks themselves
-    // (sending from there could deadlock); skip a line rather than wait.
-    const char* task = pcTaskGetName(nullptr);
-    if (netlog_sock_ >= 0 && !xPortInIsrContext() && strcmp(task, "wifi") != 0 && strcmp(task, "tiT") != 0 &&
+    int r = log_prev_ ? log_prev_(fmt, ap) : vprintf(fmt, ap);
+    if (!xPortInIsrContext() && netlog_mutex_ && xTaskGetCurrentTaskHandle() != netlog_task_ &&
         xSemaphoreTake(netlog_mutex_, 0) == pdTRUE) {
         int n = vsnprintf(netlog_buf_, sizeof(netlog_buf_), fmt, copy);
         if (n > 0) {
             if (n >= (int)sizeof(netlog_buf_)) n = sizeof(netlog_buf_) - 1;
-            sendto(netlog_sock_, netlog_buf_, n, MSG_DONTWAIT, (sockaddr*)&netlog_dest_, sizeof(netlog_dest_));
+            BlackboxWrite(netlog_buf_, n);
+            if (netlog_sock_ >= 0 && netlog_queue_) xMessageBufferSend(netlog_queue_, netlog_buf_, n, 0);
         }
         xSemaphoreGive(netlog_mutex_);
     }
     va_end(copy);
     return r;
+}
+
+static void LogHooksStart() {
+    esp_reset_reason_t reason = esp_reset_reason();
+    netlog_mutex_ = xSemaphoreCreateMutex();
+    ESP_LOGI(TAG, "DEV_BOOT reset_reason=%d", (int)reason);
+    BlackboxKeep(reason);
+    log_prev_ = esp_log_set_vprintf(DevVprintf);
+}
+
+// Console commands also arrive by UDP on the netlog port (from
+// tools/dev/epd_capture.py --netlog), so a stuck or sleeping USB link does
+// not cut the console off. Prefix "#<n> " (a sequence number) is ignored.
+static void Handle(const std::string& line);
+static void NetcmdTask(void* arg) {
+    int port = (int)(intptr_t)arg;
+    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    sockaddr_in me = {};
+    me.sin_family = AF_INET;
+    me.sin_port = htons(port);
+    me.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (s < 0 || bind(s, (sockaddr*)&me, sizeof(me)) != 0) {
+        ESP_LOGW(TAG, "netlog: no command socket on UDP %d", port);
+        if (s >= 0) close(s);
+        vTaskDelete(nullptr);
+    }
+    static char buf[256];
+    for (;;) {
+        int n = recv(s, buf, sizeof(buf) - 1, 0);
+        if (n <= 0) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
+        buf[n] = 0;
+        std::string line(buf);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+        if (!line.empty() && line[0] == '#') {
+            size_t sp = line.find(' ');
+            line = sp == std::string::npos ? "" : line.substr(sp + 1);
+        }
+        if (!line.empty()) {
+            ESP_LOGI(TAG, "DEV_NETCMD %s", line.c_str());
+            Handle(line);
+        }
+    }
 }
 
 static void NetlogCommand(const std::string& args) {
@@ -151,7 +363,6 @@ static void NetlogCommand(const std::string& args) {
         if (netlog_sock_ >= 0) {
             int s = netlog_sock_;
             netlog_sock_ = -1;
-            esp_log_set_vprintf(netlog_prev_);
             close(s);
         }
         ESP_LOGI(TAG, "DEV_NETLOG off");
@@ -161,7 +372,8 @@ static void NetlogCommand(const std::string& args) {
         ESP_LOGW(TAG, "usage: netlog <ip> <port> | netlog off");
         return;
     }
-    if (!netlog_mutex_) netlog_mutex_ = xSemaphoreCreateMutex();
+    if (!netlog_queue_) netlog_queue_ = xMessageBufferCreate(8192);
+    if (!netlog_task_) xTaskCreate(NetlogTask, "dev_netlog", 3072, nullptr, 1, &netlog_task_);
     netlog_dest_.sin_family = AF_INET;
     netlog_dest_.sin_port = htons(port);
     if (inet_pton(AF_INET, ip, &netlog_dest_.sin_addr) != 1) {
@@ -175,9 +387,13 @@ static void NetlogCommand(const std::string& args) {
             return;
         }
         netlog_sock_ = s;
-        netlog_prev_ = esp_log_set_vprintf(NetlogVprintf);
     }
-    ESP_LOGI(TAG, "DEV_NETLOG to %s:%d", ip, port);
+    static bool netcmd_started = false;
+    if (!netcmd_started) {
+        netcmd_started = true;
+        xTaskCreate(NetcmdTask, "dev_netcmd", 4096, (void*)(intptr_t)port, 1, nullptr);
+    }
+    ESP_LOGI(TAG, "DEV_NETLOG to %s:%d (commands accepted on UDP %d)", ip, port, port);
 }
 
 // Sleeps until a console command needs it, so it does not wake the chip
@@ -187,9 +403,21 @@ static void PokeExperimentTask() {
     if (experiment_task_) xTaskNotifyGive(experiment_task_);
 }
 
+// "later <seconds> <command>": runs a console command on the board after a
+// delay, e.g. a button press while USB and Wi-Fi are off (doze, light sleep).
+static void Handle(const std::string& line);
+static std::string later_cmd_;
+static std::atomic<int64_t> later_at_us_{0};
+
 static void ExperimentTask(void*) {
     for (;;) {
         ApplyPriorityOverride();
+        int64_t at = later_at_us_.load();
+        if (at && esp_timer_get_time() >= at) {
+            later_at_us_ = 0;
+            ESP_LOGI(TAG, "DEV_LATER running: %s", later_cmd_.c_str());
+            Handle(later_cmd_);
+        }
         int64_t until = wake_override_until_us_.load();
         if (until && esp_timer_get_time() >= until) {
             wake_override_until_us_ = 0;
@@ -197,7 +425,7 @@ static void ExperimentTask(void*) {
             ESP_LOGI(TAG, "DEV_WAKE override ended, back to the setting");
             if (on_wake_override_changed) on_wake_override_changed();
         }
-        bool busy = prio_value_ >= 0 || wake_override_until_us_.load();
+        bool busy = prio_value_ >= 0 || wake_override_until_us_.load() || later_at_us_.load();
         ulTaskNotifyTake(pdTRUE, busy ? pdMS_TO_TICKS(500) : portMAX_DELAY);
     }
 }
@@ -474,7 +702,8 @@ static void ReportTask(void*) {
 //   state        print the device state, Wi-Fi signal and free memory
 //   prio <task> <n>   keep task <task> at priority <n> (experiment; "prio off")
 //   tasks        list tasks with their priority
-//   wake on|off|auto [s]  override the wake word setting in RAM (auto = setting),
+//   wake on|off|doze|auto [s]  override the wake word setting in RAM (doze = as
+//                         the "auto" setting, auto = follow the setting),
 //                for s seconds if given
 //   power        print the POWER lines kept in RAM (USB drops in light sleep)
 static void Handle(const std::string& line) {
@@ -499,7 +728,8 @@ static void Handle(const std::string& line) {
         char mode[8] = {};
         int secs = 0;
         sscanf(line.c_str() + 5, "%7s %d", mode, &secs);
-        int v = strcmp(mode, "on") == 0 ? 1 : strcmp(mode, "off") == 0 ? 0 : -1;
+        // "doze": behave as the "auto" listening setting (doze when idle)
+        int v = strcmp(mode, "on") == 0 ? 1 : strcmp(mode, "off") == 0 ? 0 : strcmp(mode, "doze") == 0 ? 2 : -1;
         wake_override_ = v;
         wake_override_until_us_ = secs > 0 ? esp_timer_get_time() + secs * 1000000LL : 0;
         ESP_LOGI(TAG, "DEV_WAKE override=%d for %d s (RAM only, not saved)", v, secs);
@@ -547,6 +777,35 @@ static void Handle(const std::string& line) {
             audio.PlaySound(Lang::Sounds::OGG_SUCCESS);
         }
 #endif
+    } else if (line == "crash") {
+        CrashDump();
+    } else if (line.rfind("later ", 0) == 0) {
+        int secs = 0, used = 0;
+        if (sscanf(line.c_str() + 6, "%d %n", &secs, &used) == 1 && secs > 0 && used > 0) {
+            later_cmd_ = line.substr(6 + used);
+            later_at_us_ = esp_timer_get_time() + secs * 1000000LL;
+            ESP_LOGI(TAG, "DEV_LATER in %d s: %s", secs, later_cmd_.c_str());
+            PokeExperimentTask();
+        } else {
+            ESP_LOGW(TAG, "usage: later <seconds> <command>");
+        }
+    } else if (line == "button boot" || line == "button pwr") {
+        ESP_LOGI(TAG, "DEV_BUTTON %s click", line.c_str() + 7);
+        // Run it from the esp_timer task, like the real buttons' callbacks,
+        // not from the console task that got the command (small stacks).
+        static esp_timer_handle_t press = nullptr;
+        static int which = 1;
+        which = line == "button boot" ? 0 : 1;
+        if (!press) {
+            esp_timer_create_args_t args = {};
+            args.callback = [](void*) {
+                if (on_button) on_button(which);
+            };
+            args.name = "dev_button";
+            esp_timer_create(&args, &press);
+        }
+        esp_timer_stop(press);
+        esp_timer_start_once(press, 1000);
     } else if (line.rfind("netlog", 0) == 0) {
         NetlogCommand(line.size() > 7 ? line.substr(7) : "");
     } else if (line == "timers") {
@@ -887,8 +1146,9 @@ void Start() {
     xTaskCreate(ReportTask, "dev_audio", 4096, nullptr, 1, nullptr);
 #endif
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+    LogHooksStart();
     xTaskCreate(ConsoleTask, "dev_console", 4096, nullptr, 1, nullptr);
-    xTaskCreate(ExperimentTask, "dev_exp", 2048, nullptr, 1, &experiment_task_);
+    xTaskCreate(ExperimentTask, "dev_exp", 4096, nullptr, 1, &experiment_task_);
 #endif
 }
 

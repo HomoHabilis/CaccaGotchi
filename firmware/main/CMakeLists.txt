@@ -1653,3 +1653,13 @@ if ("${size}" AND "${offset}")
 else()
     message(STATUS "Assets partition not found, using v1 partition table")
 endif()
+
+# Dev console builds: aborts, failed ESP_ERROR_CHECKs and CPU exceptions also
+# write their message and backtrace into the black box (dev/caccagotchi_dev.cc),
+# because the panic output goes only to USB, which is down in light sleep.
+if(CONFIG_CACCAGOTCHI_DEV_CONSOLE)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=esp_system_abort"
+        "-Wl,--wrap=_esp_error_check_failed"
+        "-Wl,--wrap=esp_panic_handler")
+endif()

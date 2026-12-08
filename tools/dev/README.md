@@ -156,6 +156,40 @@ tools/dev/power_model.py out/capture/power.log
   a Wi-Fi packet, so the figures read a little high while it is on. Allow
   incoming UDP for Python if the macOS firewall asks.
 
+## Auto listening: doze and resume
+
+```bash
+tools/dev/epd_capture.py --netlog 5555 --save-log out/capture/doze.log \
+  --at "15:wake doze" --at "20:later 255 button pwr" --at "370:crash" --at "380:power"
+```
+
+- Release and plain `--dev` builds stay awake while a computer is connected
+  (a board found asleep is reached within a minute), so flashing just works.
+  `--power` builds keep light sleep over USB so the figures match a battery:
+  then the USB port is gone while the board sleeps, and `flash_app.py` waits
+  for it (up to 90 s). If it never shows up, unplug and plug it back in, or
+  hold BOOT while plugging in (ROM download mode, never sleeps). Once a flash
+  has started the board can't sleep. OTA updates are not affected: the device
+  is busy while upgrading, so it runs at full speed and no idle power
+  setting applies.
+- `wake doze` switches the listening setting to auto for this boot (RAM
+  only, the saved setting is untouched). For a quick test build with a
+  shorter idle time: `CONFIG_CACCAGOTCHI_AUTO_DOZE_MIN=2`.
+- While dozing, Wi-Fi is off, so neither USB (light sleep) nor the Wi-Fi log
+  reach the Mac. `later <s> <command>` runs a command on the board after a
+  delay, e.g. `button boot|pwr` (a click, sent through the same code as the
+  real buttons).
+- `epd_capture.py` keeps the Mac and its display awake while it runs
+  (`caffeinate`), so a sleeping Mac doesn't cut long tests short.
+- Commands also go over Wi-Fi: once `--netlog` is set up, `epd_capture.py`
+  sends them by UDP when USB has been quiet for 5 s.
+- Black box: every log line is also kept in RTC memory (last 3 KB), along
+  with the reason and backtrace of an abort, a failed `ESP_ERROR_CHECK` or a
+  CPU exception. It survives a crash reboot (not a power cut); `crash` prints
+  the reset reason and that log. `DEV_BOOT reset_reason=…` is logged at boot.
+  Decode backtraces with
+  `xtensa-esp32s3-elf-addr2line -pfiaC -e firmware/build/xiaozhi.elf <addr>…`.
+
 ## Speaker audio: what the firmware actually played
 
 ```bash

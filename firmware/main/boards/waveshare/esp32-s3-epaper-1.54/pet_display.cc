@@ -74,7 +74,7 @@ void PlatformSaveLang(int lang) {
 }
 
 // Wake word setting (pet_wake_mode_t), read by the board's power policy.
-std::atomic<int> g_wake_mode{PET_WAKE_ON};
+std::atomic<int> g_wake_mode{PET_WAKE_AUTO};
 
 int PlatformLoadWakeMode() {
     nvs_handle_t h;
@@ -84,7 +84,7 @@ int PlatformLoadWakeMode() {
         if (nvs_get_u8(h, "wake", &v) == ESP_OK && v < PET_WAKE_COUNT) mode = v;
         nvs_close(h);
     }
-    g_wake_mode = mode >= 0 ? mode : PET_WAKE_ON;
+    g_wake_mode = mode >= 0 ? mode : PET_WAKE_AUTO;  // never chosen: auto
     return mode;
 }
 
@@ -254,15 +254,20 @@ bool ShowsNotice(DeviceState s) {
 void (*PetDisplay::on_wake_mode_changed)() = nullptr;
 int (*PetDisplay::get_power)(pet_power_t* out) = nullptr;
 void (*PetDisplay::reset_wifi)() = nullptr;
+void (*PetDisplay::on_user_activity)() = nullptr;
+std::atomic<bool> PetDisplay::voice_ready{true};
+std::atomic<bool> PetDisplay::hide_network_notices{false};
 
 int PetDisplay::WakeMode() { return g_wake_mode; }
 
 bool PetDisplay::VoiceAllowedNow() {
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+    if (caccagotchi_dev::WakeOverride() == 2) return voice_ready;
     if (caccagotchi_dev::WakeOverride() >= 0) return caccagotchi_dev::WakeOverride() == 1;
 #endif
     switch (WakeMode()) {
         case PET_WAKE_OFF: return false;
+        case PET_WAKE_AUTO: return voice_ready;  // false while dozing / Wi-Fi coming back
         case PET_WAKE_NIGHT_OFF: {
             // XiaoZhi sets the system clock to local time; before the first
             // sync the clock is unknown, so count it as day.
@@ -336,6 +341,7 @@ void PetDisplay::TickFast() {
 }
 
 void PetDisplay::Button(pet_button_t button, pet_press_t press) {
+    if (on_user_activity) on_user_activity();  // wakes the device from a doze
     DisplayLockGuard lock(this);
     TickFast();
     pet_ui_button(button, press);
@@ -373,6 +379,12 @@ void PetDisplay::SetStatus(const char* status) {
 
 void PetDisplay::ShowNotification(const char* notification, int duration_ms) {
     if (notification == nullptr || *notification == '\0') return;
+    // Waking from a doze reconnects Wi-Fi: not worth a speech bubble.
+    if (hide_network_notices) {
+        for (const char* prefix : {Lang::Strings::SCANNING_WIFI, Lang::Strings::CONNECT_TO, Lang::Strings::CONNECTED_TO}) {
+            if (strncmp(notification, prefix, strlen(prefix)) == 0) return;
+        }
+    }
     DisplayLockGuard lock(this);
     TickFast();
     pet_ui_say(Localize(notification).c_str(), (uint32_t)duration_ms);

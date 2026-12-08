@@ -226,6 +226,10 @@ def serve(out, port):
 SILENCE_REOPEN_S = 15  # no log for this long: the USB link went stale
 
 _input_started = False
+# --netlog: the board's address (from its log packets), the socket to reach
+# it, and when the last line came over USB. Commands go over Wi-Fi when USB
+# has been quiet for a while (light sleep, or a stuck link).
+_net = {"addr": None, "sock": None, "usb_at": 0.0, "seq": 0}
 
 
 def start_input(ser, a):
@@ -237,6 +241,11 @@ def start_input(ser, a):
     _input_started = True
 
     def send(line):
+        if _net["addr"] and _net["sock"] and time.monotonic() - _net["usb_at"] > 5:
+            _net["seq"] += 1
+            _net["sock"].sendto(f"#{_net['seq']} {line}\n".encode(), _net["addr"])
+            print(f"\x1b[35m[capture] > {line} (Wi-Fi)\x1b[0m")
+            return
         try:
             _ser.write((line + "\n").encode())
             print(f"\x1b[35m[capture] > {line}\x1b[0m")
@@ -298,7 +307,13 @@ def main():
     ap.add_argument("--say-every", type=float, default=0, help="repeat --say every N seconds (0 = once)")
     a = ap.parse_args()
 
-    elf = os.path.join(ROOT, "firmware", "build", "xiaozhi.elf")
+    # Keep the Mac (and its display) awake while capturing: a sleeping Mac can
+    # suspend the USB port or slow this process down, and long tests (doze,
+    # light sleep) would lose the board. caffeinate -w ends with this process.
+    if sys.platform == "darwin" and shutil.which("caffeinate") and not a.log:
+        subprocess.Popen(["caffeinate", "-dis", "-w", str(os.getpid())])
+
+    elf =os.path.join(ROOT, "firmware", "build", "xiaozhi.elf")
     cap = Capture(a.out, a.scale, elf if os.path.exists(elf) else None)
     if a.http:
         serve(a.out, a.http)
@@ -309,6 +324,8 @@ def main():
     def feed(t, net=False):
         with lock:
             now = time.monotonic()
+            if not net:
+                _net["usb_at"] = now
             # Wi-Fi lines are cut at 511 characters: compare on a prefix.
             # Log lines carry the board's uptime, so a repeat is a duplicate.
             key = t[:200]
@@ -341,7 +358,8 @@ def main():
 
         def receive():
             while True:
-                data, _ = sock.recvfrom(4096)
+                data, addr = sock.recvfrom(4096)
+                _net["addr"], _net["sock"] = (addr[0], a.netlog), sock
                 for l in data.decode("utf-8", "replace").splitlines():
                     if l.strip():
                         feed(l.rstrip("\r"), net=True)

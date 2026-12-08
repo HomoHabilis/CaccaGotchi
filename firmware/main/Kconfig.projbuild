@@ -782,6 +782,17 @@ config CACCAGOTCHI_AUDIO_XTAL_CLOCK
         fractionally (24 kHz does not divide 40 MHz evenly), with a little
         more jitter. ES8311 boards only.
 
+config CACCAGOTCHI_AUTO_DOZE_MIN
+    int "CaccaGotchi: minutes idle before \"auto\" listening dozes"
+    depends on CACCAGOTCHI_PET
+    range 1 240
+    default 10
+    help
+        With the listening setting on "auto" (the default), the wake word
+        and Wi-Fi turn off after this long with no button press and no
+        conversation; the chip then light-sleeps. Any button brings them
+        back (Wi-Fi first, then the wake word).
+
 config CACCAGOTCHI_IDLE_CPU_MHZ
     int "CaccaGotchi: slowest CPU speed (MHz) while listening for the wake word"
     depends on PM_ENABLE

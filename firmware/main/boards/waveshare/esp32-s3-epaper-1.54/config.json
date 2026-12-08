@@ -12,7 +12,8 @@
                 "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y",
                 "CONFIG_LV_USE_SNAPSHOT=n",
                 "CONFIG_PM_ENABLE=y",
-                "CONFIG_FREERTOS_USE_TICKLESS_IDLE=y"
+                "CONFIG_FREERTOS_USE_TICKLESS_IDLE=y",
+                "CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y"
             ]
         },
         {
@@ -25,7 +26,8 @@
                 "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y",
                 "CONFIG_LV_USE_SNAPSHOT=n",
                 "CONFIG_PM_ENABLE=y",
-                "CONFIG_FREERTOS_USE_TICKLESS_IDLE=y"
+                "CONFIG_FREERTOS_USE_TICKLESS_IDLE=y",
+                "CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y"
             ]
         }
     ]

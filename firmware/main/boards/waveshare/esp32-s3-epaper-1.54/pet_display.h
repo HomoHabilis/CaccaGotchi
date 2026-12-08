@@ -11,6 +11,8 @@
 #include "custom_lcd_display.h"
 #include "pet_ui.h"
 
+#include <atomic>
+
 class PetDisplay : public CustomLcdDisplay {
 public:
     using CustomLcdDisplay::CustomLcdDisplay;
@@ -49,6 +51,13 @@ public:
     // networks and restart into the setup hotspot. Set by the board; nullptr
     // hides the option.
     static void (*reset_wifi)();
+    // Auto listening (PET_WAKE_AUTO), driven by the board's power policy:
+    // a button press counts as activity; voice_ready is false while the
+    // device dozes or Wi-Fi is coming back (no wake word, no spoken
+    // reactions); hide_network_notices drops the reconnection bubbles.
+    static void (*on_user_activity)();
+    static std::atomic<bool> voice_ready;
+    static std::atomic<bool> hide_network_notices;
 
 private:
     lv_timer_t* tick_timer_ = nullptr;

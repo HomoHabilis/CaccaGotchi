@@ -11,6 +11,10 @@ CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP=n
 CONFIG_CACCAGOTCHI_DEV_EPD_TIMING=n
 CONFIG_CACCAGOTCHI_DEV_TASK_STATS=n
 CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE=n
+# Light sleep even while USB is connected to the Mac (release keeps the chip
+# awake then, so flashing always works), so the figures match a battery.
+# flash_app.py waits for the board when it is asleep.
+CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=n
 # Watchdogs as in release
 CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_ESP_INT_WDT=y

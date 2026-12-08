@@ -535,8 +535,8 @@ static void show_stats(void)
     /* settings: screen language and, on the device, the wake word */
     bool has_wake = set_available(SET_WAKE);
     static const char *const WAKE_LABELS[PET_LANG_COUNT][PET_WAKE_COUNT] = {
-        {"Ascolto: sempre", "Ascolto: non di notte", "Ascolto: spento"},
-        {"Listening: always on", "Listening: night off", "Listening: off"},
+        {"Ascolto: sempre", "Ascolto: non di notte", "Ascolto: spento", "Ascolto: auto 10 min"},
+        {"Listening: always on", "Listening: night off", "Listening: off", "Listening: auto 10 min"},
     };
     int nrows = has_wake ? 2 : 1;
     y = 145 + 20 * (2 - nrows);
@@ -1189,7 +1189,7 @@ void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform)
     ui.pf = *platform;
     ui.floor_override = -1;
     int wake = ui.pf.load_wake_mode ? ui.pf.load_wake_mode() : -1;
-    ui.wake_mode = wake >= 0 && wake < PET_WAKE_COUNT ? wake : PET_WAKE_ON;
+    ui.wake_mode = wake >= 0 && wake < PET_WAKE_COUNT ? wake : PET_WAKE_AUTO;
     int lang = ui.pf.load_lang ? ui.pf.load_lang() : -1;
     pet_lang = lang >= 0 && lang < PET_LANG_COUNT ? (pet_lang_t)lang : PET_LANG_IT;
 

@@ -14,10 +14,13 @@ void Start();
 
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
 // "wake on|off|auto": overrides the wake word setting in RAM only (never
-// saved). -1 = follow the setting, 0 = off, 1 = on. The board sets
+// saved). -1 = follow the setting, 0 = off, 1 = on, 2 = as "auto" (doze when
+// idle). The board sets
 // on_wake_override_changed to re-apply its power policy.
 int WakeOverride();
 extern void (*on_wake_override_changed)();
+// "button boot|pwr": a click as if the button were pressed (set by the board).
+extern void (*on_button)(int which);  // 0 = BOOT, 1 = PWR
 #endif
 
 #if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE
