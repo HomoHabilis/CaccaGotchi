@@ -8,10 +8,17 @@
 
 Es8311AudioCodec::Es8311AudioCodec(void* i2c_master_handle, i2c_port_t i2c_port, int input_sample_rate, int output_sample_rate,
     gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
-    gpio_num_t pa_pin, uint8_t es8311_addr, bool use_mclk, bool pa_inverted) {
+    gpio_num_t pa_pin, uint8_t es8311_addr, bool use_mclk, bool pa_inverted, bool input_reference) {
     duplex_ = true; // 是否双工
-    input_reference_ = false; // 是否使用参考输入，实现回声消除
-    input_channels_ = 1; // 输入通道数
+    // CaccaGotchi (AEC): with es8311_codec_cfg_t::no_dac_ref left false (as
+    // below), esp_codec_dev sets REG44 = 0x58: the ES8311 sends the
+    // microphone on the left slot and the data it is playing (DAC right) on
+    // the right slot. Reading both slots gives the AFE [mic, reference]
+    // from the same I2S frame. The codec device is then opened with 2
+    // channels in both directions (TX and RX share the port), so Write()
+    // puts each output sample in both slots.
+    input_reference_ = input_reference; // 是否使用参考输入，实现回声消除
+    input_channels_ = input_reference ? 2 : 1; // 输入通道数
     input_sample_rate_ = input_sample_rate;
     output_sample_rate_ = output_sample_rate;
     pa_pin_ = pa_pin;
@@ -98,7 +105,7 @@ void Es8311AudioCodec::UpdateDeviceState() {
 
         esp_codec_dev_sample_info_t fs = {
             .bits_per_sample = 16,
-            .channel = 1,
+            .channel = (uint8_t)(input_reference_ ? 2 : 1),
             .channel_mask = 0,
             .sample_rate = (uint32_t)input_sample_rate_,
             .mclk_multiple = 0,
@@ -236,7 +243,17 @@ int Es8311AudioCodec::Read(int16_t* dest, int samples) {
 
 int Es8311AudioCodec::Write(const int16_t* data, int samples) {
     if (output_enabled_) {
-        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(dev_, (void*)data, samples * sizeof(int16_t)));
+        if (input_reference_) {
+            stereo_out_.resize(samples * 2);
+            for (int i = 0; i < samples; i++) {
+                stereo_out_[2 * i] = data[i];
+                stereo_out_[2 * i + 1] = data[i];
+            }
+            ESP_ERROR_CHECK_WITHOUT_ABORT(
+                esp_codec_dev_write(dev_, (void*)stereo_out_.data(), stereo_out_.size() * sizeof(int16_t)));
+        } else {
+            ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(dev_, (void*)data, samples * sizeof(int16_t)));
+        }
     }
     return samples;
 }

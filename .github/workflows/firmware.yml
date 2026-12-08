@@ -111,8 +111,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The gift board is V2, the only variant built (releases too).
-        variant: [v2]
+        # The gift board is V2, the only variant released. v2-aec: the same
+        # with CONFIG_CACCAGOTCHI_AEC (experimental, tools/aec_sim/README.md).
+        variant: [v2, v2-aec]
     steps:
       - uses: actions/checkout@v4
       - name: Restore compiler and component cache

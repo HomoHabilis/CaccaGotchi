@@ -5,13 +5,14 @@
 #   tools/dev/build.sh --dev --audio  + tools/dev/sdkconfig.audio (voice-cut tracing, no screen dump)
 #   tools/dev/build.sh --dev --power  + tools/dev/sdkconfig.power (battery: power trace, release power settings)
 #   tools/dev/build.sh --dev --pcm    + tools/dev/sdkconfig.pcm (record what the speaker is sent; combines)
+#   tools/dev/build.sh --dev --aec    + tools/dev/sdkconfig.aec (experimental echo cancellation; combines)
 #   tools/dev/build.sh --dev --fast   rebuild only, keep the current configuration
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/env.sh"
 cd "$CACCAGOTCHI_ROOT/firmware"
 
-dev=0; fast=0; audio=0; power=0; pcm=0
+dev=0; fast=0; audio=0; power=0; pcm=0; aec=0
 for a in "$@"; do
     case "$a" in
         --dev) dev=1 ;;
@@ -19,6 +20,7 @@ for a in "$@"; do
         --audio) audio=1; dev=1 ;;
         --power) power=1; dev=1 ;;
         --pcm) pcm=1; dev=1 ;;
+        --aec) aec=1; dev=1 ;;
         *) echo "unknown option $a" >&2; exit 2 ;;
     esac
 done
@@ -39,6 +41,7 @@ if [ "$fast" = 0 ]; then
         [ "$audio" = 1 ] && overlays+=("$HERE/sdkconfig.audio")
         [ "$power" = 1 ] && overlays+=("$HERE/sdkconfig.power")
         [ "$pcm" = 1 ] && overlays+=("$HERE/sdkconfig.pcm")
+        [ "$aec" = 1 ] && overlays+=("$HERE/sdkconfig.aec")
         for o in "${overlays[@]}"; do python3 "$HERE/apply_overlay.py" apply "$o"; done
         idf.py reconfigure >/dev/null
         python3 "$HERE/apply_overlay.py" check "${overlays[@]}" || true

@@ -1,0 +1,6 @@
+# Experimental echo cancellation (talk over the pet), applied on top of the
+# other overlays by
+#   tools/dev/build.sh --dev --pcm --aec
+# With --pcm, "rec 8 test" records [microphone, playback reference] as a
+# 2-channel WAV: the input of tools/aec_sim/run_bench.py and score.py.
+CONFIG_CACCAGOTCHI_AEC=y

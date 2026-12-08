@@ -1,0 +1,117 @@
+# Echo cancellation: simulate, then check on the board
+
+Goal: let the user talk over the pet (XiaoZhi's "realtime" listening mode),
+which needs acoustic echo cancellation (AEC) of what the speaker plays.
+
+## Why this board can do it
+
+The ES8311 copies the data it plays into the right channel of what it
+records: `esp_codec_dev` sets its REG44 to `0x58` ("ADCL + DACR") unless
+`es8311_codec_cfg_t::no_dac_ref` is set, and XiaoZhi leaves it unset. XiaoZhi
+reads the codec in mono, so that channel was thrown away. Reading it in stereo
+gives the AFE `[microphone, playback]` from the same I2S frame: the reference
+is aligned by hardware, with no software timing to get right.
+`CONFIG_CACCAGOTCHI_AEC` does that (see `firmware/main/Kconfig.projbuild`).
+
+## What runs where
+
+| Piece | What it is |
+| --- | --- |
+| `emulator/aec_bench/` | ESP-IDF app: Espressif's AEC (esp-sr 2.4.7, the firmware's version), set up like `AfeAudioEngine`, run on audio stored in flash. Same binary in QEMU and on the board. |
+| `make_scene.py` | Simulated scenes: the pet's voice (the firmware's own Italian prompts + espeak-ng) through a small-speaker model (no bass, sweepable soft clipping), case + room echo, codec delay, mic noise and clipping; the user saying "Ciao Caccagòcci" over it from ~1 m, and again in a quiet moment. |
+| `run_bench.py` | Puts a 2-channel WAV (mic, reference) into the bench's flash, runs QEMU, reads the result back. |
+| `score.py` | Echo left, echo reduction, the user's voice kept, the wake word (the project's microWakeWord model, firmware cutoff) before and after. `--recording` scores a board recording. |
+| `sweep.py` | Runs the scenes in parallel and prints the table below. |
+
+### QEMU caveats (what "simulated" means here)
+
+- Needs Espressif QEMU **esp_develop 9.2.2 20261109** or newer: 20260417
+  crashes (host segfault in `EE.FFT.CMUL.S16.ST.INCP`).
+- QEMU lacks the FPU's `RECIP0.S` / `RSQRT0.S`: `main/qemu_fp_emu.c` traps
+  them and computes the value (never runs on the chip).
+- `main/selftest.c` checks the S3 vector FFT against plain C inside QEMU
+  (agrees within 4 LSB) and the FPU seeds.
+- **The AEC's `FD_LOW_COST` variant (XiaoZhi's default) does not run
+  correctly in QEMU** (noise out, even with a silent reference: some int16
+  vector instruction is emulated wrong). `FD_HIGH_PERF` does, so the bench and
+  `CONFIG_CACCAGOTCHI_AEC_HIGH_PERF` (default y) use it.
+- Cycle counts in QEMU are instruction counts (`-icount 0`), a lower bound
+  on the chip's cycles.
+
+## Results (simulated, FD_HIGH_PERF, 2026-12-08)
+
+Pet at -6 dBFS RMS; echo at the mic -14 dBFS unless stated; user 12 dB
+quieter than the echo unless stated. Before the AEC, 75% of the echo frames
+and ~98% of the user's are above -40 dBFS. "Frames above -40 dBFS" is a rough proxy
+for what the server's voice detector would take for the user talking.
+
+| case | NLP | echo at mic | echo after | reduction | voice kept | echo frames > -40 dBFS after | user frames > -40 dBFS after | wake word over pet (after) | wake word quiet (after) |
+|---|---|---|---|---|---|---|---|---|---|
+| base (mild speaker distortion) | very aggr. (firmware) | -15.0 | -46.6 | 31.6 dB | -10 dB | 4% | 41% | no | yes |
+| base | aggr. | -15.0 | -45.8 | 30.8 dB | -12 dB | 5% | 39% | no | yes |
+| base | normal | -15.0 | -37.1 | 22.1 dB | -14 dB | 13% | 48% | no | yes |
+| linear speaker | very aggr. | -15.3 | -47.9 | 32.6 dB | -10 dB | 3% | 41% | no | yes |
+| strongly distorting speaker | very aggr. | -14.8 | -37.5 | 22.6 dB | -10 dB | 38% | 68% | no | yes |
+| user 6 dB louder | very aggr. | -15.0 | -46.6 | 31.6 dB | -8 dB | 4% | 70% | no | yes |
+| pet quieter (echo -23, user as loud) | very aggr. | -23.0 | -47.6 | 24.7 dB | -7 dB | 3% | 73% | no | yes |
+| 4 ms codec delay | very aggr. | -15.0 | -46.5 | 31.5 dB | -10 dB | 4% | 45% | no | yes |
+| loud, near clipping | very aggr. | -7.1 | -31.1 | 24.0 dB | -9 dB | 50% | 84% | no | yes |
+
+Reading it:
+- The echo drops by 22-33 dB. With a clean speaker, what is left is quiet
+  enough that the user's voice clearly stands out: barge-in through the
+  server should work.
+- If the real speaker distorts a lot, or the mic is driven near clipping,
+  a lot of echo is left (38-50% of frames above -40 dBFS): the server could
+  hear the pet as "the user" and cut it off. **The board recording decides
+  this** (next section).
+- The wake word does not survive the AEC while the pet talks (the
+  non-linear stage cuts 7-14 dB of the voice and chops it); it works as
+  before when the pet is quiet. So the AEC does not help "wake word while
+  speaking"; barge-in comes from the server's voice detection in realtime
+  mode.
+
+## Cost
+
+- CPU: Espressif's S3 figures for the AEC alone: `FD_HIGH_PERF` 8.1 ms per
+  32 ms frame (25% of one core at 240 MHz), `FD_LOW_COST` 6.3 ms (20%).
+  QEMU counts ~1.57 M instructions per frame for `FD_HIGH_PERF` (~6.5 ms at
+  240 MHz, lower bound). The firmware runs it only during a conversation,
+  when the CPU is already held at 240 MHz; never while idle listening for the
+  wake word (40-80 MHz there).
+- Memory (Espressif): `FD_HIGH_PERF` 20 KB internal RAM + 126 KB PSRAM
+  (`FD_LOW_COST`: 31 KB + 90 KB).
+- Battery: nothing extra while idle. During a conversation, ~25% more of one
+  core plus Opus encoding of the mic while the pet speaks (realtime mode
+  streams it): a rough estimate of 5-10% more current while talking, not
+  measured. Conversations may also last longer in realtime mode.
+
+## Checking on the board
+
+1. Dev build with the AEC and the PCM recorder:
+   `tools/dev/build.sh --dev --pcm --aec`, then `tools/dev/flash_app.py`.
+   (CI also builds `caccagotchi-v2-aec-*.bin`.)
+2. `tools/dev/epd_capture.py`, and at the board's console: `rec 8 test`
+   (plays the prompts and records). The recording lands in
+   `out/capture/pcm/` as a 2-channel 24 kHz WAV: left = mic, right = the
+   reference. If the right channel is silent, the loopback is not working.
+3. Run the real recording through the same AEC and score it:
+
+   ```bash
+   python3 tools/aec_sim/run_bench.py --build <aec_bench build dir> rec.wav out/rec
+   python3 tools/aec_sim/score.py --recording out/rec_in16k.wav out/rec_raw.wav
+   ```
+4. Talk to it: with `CONFIG_CACCAGOTCHI_AEC` the listening mode is
+   "realtime"; interrupt the pet by talking. Check the task stats
+   (`--dev`) for the AFE task's CPU share.
+
+Build the bench (needs ESP-IDF 6.1, the component manager fetches esp-sr):
+
+```bash
+cd emulator/aec_bench && idf.py set-target esp32s3 && idf.py build
+QEMU=/path/to/qemu-system-xtensa python3 ../../tools/aec_sim/run_bench.py --build build scene.wav out/scene
+```
+
+Python needs `numpy scipy`, and for `score.py` also `ai-edge-litert
+pymicro-features webrtcvad-wheels`; `make_scene.py` needs `ffmpeg` and
+`espeak-ng`.

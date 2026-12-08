@@ -147,7 +147,11 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
     }
 
     afe_config->aec_init = codec_->input_reference();
+#if CONFIG_CACCAGOTCHI_AEC_HIGH_PERF
+    afe_config->aec_mode = AEC_MODE_FD_HIGH_PERF;  // CaccaGotchi: see Kconfig
+#else
     afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
+#endif
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
     afe_config->ns_init = false;
     afe_config->vad_init = kUseAfeForVoiceProcessing;
@@ -413,8 +417,15 @@ void AfeAudioEngine::ApplyAfeControls() {
         }
     }
     if (codec_->input_reference()) {
+#if CONFIG_CACCAGOTCHI_AEC
+        // CaccaGotchi: only during a conversation. While idle the wake word
+        // runs with the CPU at 40-80 MHz, too slow for the AEC (~25% of a
+        // core at 240 MHz), and nothing but short sounds plays then.
+        const bool enable_aec = device_aec_enabled_.load() && (bits & kVoiceProcessingEnabled);
+#else
         const bool enable_aec = (bits & kWakeWordEnabled) ||
                                 (device_aec_enabled_.load() && (bits & kVoiceProcessingEnabled));
+#endif
         if (enable_aec) {
             afe_iface_->enable_aec(afe_data_);
         } else {
