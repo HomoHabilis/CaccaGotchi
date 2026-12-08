@@ -107,6 +107,10 @@ static std::atomic<int64_t> wake_override_until_us_{0};
 void (*on_wake_override_changed)() = nullptr;
 void (*on_button)(int which) = nullptr;
 int WakeOverride() { return wake_override_.load(); }
+static std::atomic<int> usb_power_override_{-1};
+void (*on_usb_power_override_changed)() = nullptr;
+void (*on_update_now)() = nullptr;
+int UsbPowerOverride() { return usb_power_override_.load(); }
 
 static char prio_task_[configMAX_TASK_NAME_LEN] = "";
 static int prio_value_ = -1;
@@ -706,6 +710,9 @@ static void ReportTask(void*) {
 //                         the "auto" setting, auto = follow the setting),
 //                for s seconds if given
 //   power        print the POWER lines kept in RAM (USB drops in light sleep)
+//   usbpower on|off|auto  count the board as on USB power or on battery (RAM
+//                only; auto = detect). The computer itself counts as USB power.
+//   update       run the periodic update check now
 static void Handle(const std::string& line) {
     auto& app = Application::GetInstance();
     if (line.rfind("say ", 0) == 0 && line.size() > 4) {
@@ -735,6 +742,15 @@ static void Handle(const std::string& line) {
         ESP_LOGI(TAG, "DEV_WAKE override=%d for %d s (RAM only, not saved)", v, secs);
         if (on_wake_override_changed) on_wake_override_changed();
         PokeExperimentTask();
+    } else if (line.rfind("usbpower ", 0) == 0) {
+        const char* mode = line.c_str() + 9;
+        int v = strcmp(mode, "on") == 0 ? 1 : strcmp(mode, "off") == 0 ? 0 : -1;
+        usb_power_override_ = v;
+        ESP_LOGI(TAG, "DEV_USBPOWER override=%d (RAM only, not saved)", v);
+        if (on_usb_power_override_changed) on_usb_power_override_changed();
+    } else if (line == "update") {
+        ESP_LOGI(TAG, "DEV_UPDATE %s", on_update_now ? "checking now" : "no periodic check in this build");
+        if (on_update_now) on_update_now();
     } else if (line == "pmlocks") {
 #if CONFIG_CACCAGOTCHI_DEV_POWER_TRACE
         // Which power locks keep the CPU fast / awake, with their held time

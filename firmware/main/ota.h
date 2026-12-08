@@ -36,6 +36,10 @@ public:
     // True when the battery is too low to start an update safely (below
     // CONFIG_CACCAGOTCHI_UPDATE_MIN_BATTERY and not charging). Logs why.
     static bool BatteryTooLowToUpdate();
+    // Later checks while running (the AI server is not asked again): reads only our
+    // manifest, then HasNewVersion() / HasAssetsUpdate() as after CheckVersion().
+    // False when the manifest could not be read.
+    bool CheckOwnUpdates();
 #endif
     bool HasMqttConfig() { return has_mqtt_config_; }
     bool HasWebsocketConfig() { return has_websocket_config_; }
@@ -76,7 +80,7 @@ private:
     std::expected<std::vector<int>, std::string> ParseVersion(const std::string& version);
     bool IsNewVersionAvailable(const std::string& currentVersion, const std::string& newVersion);
 #if CONFIG_CACCAGOTCHI_OWN_UPDATES
-    void CheckOwnFirmwareManifest();
+    bool CheckOwnFirmwareManifest();
     void CheckOwnAssets(cJSON* assets);
 #endif
     std::string GetActivationPayload();

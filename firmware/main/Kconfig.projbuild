@@ -830,6 +830,17 @@ config CACCAGOTCHI_UPDATE_MIN_BATTERY
         battery does not run out halfway through. Boards that cannot read
         their battery are never held back. 0 turns the check off.
 
+config CACCAGOTCHI_UPDATE_CHECK_HOURS
+    int "CaccaGotchi: hours between update checks while running"
+    depends on CACCAGOTCHI_OWN_UPDATES
+    range 0 720
+    default 24
+    help
+        Besides the check at power on, the firmware manifest is checked again
+        after this many hours of running (one hour after a failed check),
+        while the device is idle and outside the night hours (22-7). A
+        dozing device turns Wi-Fi on just for the check. 0 = only at power on.
+
 config CACCAGOTCHI_QEMU_CRASH_VERSION
     string "Emulator OTA test: version that crashes on boot"
     depends on CACCAGOTCHI_QEMU

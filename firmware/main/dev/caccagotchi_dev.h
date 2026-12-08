@@ -19,6 +19,13 @@ void Start();
 // on_wake_override_changed to re-apply its power policy.
 int WakeOverride();
 extern void (*on_wake_override_changed)();
+// "usbpower on|off|auto": pretend the board is (not) on USB power, RAM only.
+// -1 = detect, 0 = battery, 1 = USB. Plugged into the computer, the board
+// always counts as on USB: "usbpower off" lets power tests doze as on battery.
+int UsbPowerOverride();
+extern void (*on_usb_power_override_changed)();
+// "update": run the periodic update check now (set by the board).
+extern void (*on_update_now)();
 // "button boot|pwr": a click as if the button were pressed (set by the board).
 extern void (*on_button)(int which);  // 0 = BOOT, 1 = PWR
 #endif
