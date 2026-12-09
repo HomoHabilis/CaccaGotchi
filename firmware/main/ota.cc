@@ -374,9 +374,16 @@ bool Ota::CheckOwnFirmwareManifest() {
         return true;
     }
     // A newer app first: it brings its own idea of which assets it needs.
+#if CONFIG_CACCAGOTCHI_DEV_CONSOLE
+    // Development builds (99.0.0, never replaced by a release) bring their own
+    // assets (tools/dev/flash_app.py): a release's assets could not match them,
+    // and a download would skew a battery test.
+    ESP_LOGI(TAG, "Development build: assets updates off");
+#else
     if (!has_new_version_) {
         CheckOwnAssets(cJSON_GetObjectItem(build, "assets"));
     }
+#endif
     return true;
 }
 

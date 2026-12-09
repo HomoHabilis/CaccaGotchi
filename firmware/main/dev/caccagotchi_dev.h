@@ -6,6 +6,7 @@
 #include <sdkconfig.h>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace caccagotchi_dev {
 
@@ -28,6 +29,29 @@ extern void (*on_usb_power_override_changed)();
 extern void (*on_update_now)();
 // "button boot|pwr": a click as if the button were pressed (set by the board).
 extern void (*on_button)(int which);  // 0 = BOOT, 1 = PWR
+// Set the overrides above from code (the battery test), as the console does.
+void SetWakeOverride(int v);
+void SetUsbPowerOverride(int v);
+#endif
+
+#if CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST
+// Battery test (dev/battery_test.cc, driven by tools/battery/battery_test.py):
+// records the battery voltage to flash while the board runs a fixed scenario
+// on battery. The board fills these in.
+struct BatteryHooks {
+    int (*battery_mv)() = nullptr;              // battery now, mean of 64 ADC reads
+    void (*mode_us)(int64_t out[3]) = nullptr;  // time busy / listening / resting since boot
+    bool (*wifi_connected)() = nullptr;
+    int (*doze_minutes)() = nullptr;
+    int (*charge_state)() = nullptr;            // pet_batt_state_t (2 = full on USB)
+    void (*power_off)() = nullptr;              // cuts the battery latch (as PWR held)
+};
+extern BatteryHooks battery_hooks;
+// The test needs Wi-Fi (final upload): the board must not doze it off.
+bool BatteryTestWantsWifi();
+void BatteryTestStart();
+// "battest ..." console commands.
+void BatteryTestCommand(const std::string& args);
 #endif
 
 #if CONFIG_CACCAGOTCHI_DEV_AUDIO_TRACE

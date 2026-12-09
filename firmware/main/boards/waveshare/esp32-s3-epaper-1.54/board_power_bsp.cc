@@ -19,6 +19,16 @@ BoardPowerBsp::BoardPowerBsp(int epdPowerPin, int audioPowerPin, int vbatPowerPi
     led_conf.pin_bit_mask  = (0x1ULL << GPIO_NUM_3);
     ESP_ERROR_CHECK_WITHOUT_ABORT(gpio_config(&led_conf));
     gpio_set_level(GPIO_NUM_3, 1);
+    // CaccaGotchi (battery): with light sleep, CONFIG_PM_SLP_DISABLE_GPIO
+    // disconnects every GPIO while the chip sleeps (no output, no pull). On
+    // battery the board stays powered only while vbatPowerPin holds the power
+    // latch on: released, the board switched itself off at the first light
+    // sleep (doze, wake word off). Keep these outputs driven while asleep: the
+    // power latch, the e-paper and audio power switches, the status LED (off).
+    const int keep[] = {vbatPowerPin_, epdPowerPin_, audioPowerPin_, (int)GPIO_NUM_3};
+    for (int pin : keep) {
+        gpio_sleep_sel_dis((gpio_num_t)pin);
+    }
 }
 
 BoardPowerBsp::~BoardPowerBsp() {

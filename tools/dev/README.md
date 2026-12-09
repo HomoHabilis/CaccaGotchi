@@ -26,6 +26,7 @@ Then in every new terminal: `. tools/dev/env.sh` (loads ESP-IDF, sets `ESPPORT`)
 | `tools/dev/build.sh --dev --power` | + [`sdkconfig.power`](sdkconfig.power): release power settings plus a `POWER` trace every 10 s (see Battery below) |
 | `tools/dev/build.sh --dev --pcm` | + [`sdkconfig.pcm`](sdkconfig.pcm): record what the speaker is sent, as WAV files (combines with `--power`/`--audio`) |
 | `tools/dev/build.sh --dev --fast` | rebuild after a code change, keep the configuration |
+| `tools/dev/build.sh --battery` | release configuration + [`sdkconfig.battery`](sdkconfig.battery): the battery test recorder and the dev console only (see [`tools/battery/`](../battery/README.md)) |
 | `tools/dev/flash_app.py` | **flash safely**: app + assets only, into the slot the board boots now. Never writes NVS (Wi-Fi, pet) or otadata. Backs up the whole flash first (once a day) to `~/caccagotchi-backups/` |
 | `tools/dev/flash_app.py --no-assets` | app only |
 | `tools/dev/flash_app.py --restore <backup.bin>` | put the board back exactly as it was in that backup |
@@ -126,6 +127,11 @@ tools/dev/epd_capture.py --say "Raccontami una storia" --say-after 25 --say-ever
 
 ## Battery: estimating consumption without a battery
 
+With the battery installed, the real measure is `tools/battery/battery_test.py`
+(see `tools/battery/README.md`): voltage recorded on the board, on battery,
+with a fixed scenario, compared with earlier runs. The tools below explain
+*why* a figure changed (light sleep, wake-ups, who keeps the CPU awake).
+
 ```bash
 tools/dev/build.sh --dev --power && tools/dev/flash_app.py --no-assets
 tools/dev/epd_capture.py --netlog 5555 --save-log out/capture/power.log --at "150:wake off 120" --at "330:power"
@@ -201,6 +207,12 @@ Besides the check at power on, the firmware manifest is checked again every
 check), by day (not 22-7), while idle, 2 minutes after the last button. A
 dozing device turns Wi-Fi on for it. `update` (dev console) runs it now; look
 for `Periodic update check` and `Update check done, next in … min`.
+
+Development builds (`--dev`, `--battery`: version 99.0.0) are never replaced
+by a release, and don't download a release's assets either: they bring their
+own (`flash_app.py`), which a release's could not match, and a download in the
+middle of a battery test would skew it. The check itself still runs, as in
+release, so its small cost stays in the measurements.
 
 ## Speaker audio: what the firmware actually played
 

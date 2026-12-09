@@ -52,6 +52,8 @@ public:
     static bool VoiceAllowedNow();
     // Battery page on the Stats screen; set by the board.
     static int (*get_power)(pet_power_t* out);
+    // Top bar battery icon: pet_batt_state_t, *percent 0-100 (set by the board).
+    static int (*get_battery)(int* percent);
     // "Reset Wi-Fi" on the Stats screen's options page: forget the saved
     // networks and restart into the setup hotspot. Set by the board; nullptr
     // hides the option.

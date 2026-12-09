@@ -112,6 +112,15 @@ static std::atomic<int> usb_power_override_{-1};
 void (*on_usb_power_override_changed)() = nullptr;
 void (*on_update_now)() = nullptr;
 int UsbPowerOverride() { return usb_power_override_.load(); }
+void SetWakeOverride(int v) {
+    wake_override_ = v;
+    wake_override_until_us_ = 0;
+    if (on_wake_override_changed) on_wake_override_changed();
+}
+void SetUsbPowerOverride(int v) {
+    usb_power_override_ = v;
+    if (on_usb_power_override_changed) on_usb_power_override_changed();
+}
 
 static char prio_task_[configMAX_TASK_NAME_LEN] = "";
 static int prio_value_ = -1;
@@ -714,6 +723,7 @@ static void ReportTask(void*) {
 //   usbpower on|off|auto  count the board as on USB power or on battery (RAM
 //                only; auto = detect). The computer itself counts as USB power.
 //   update       run the periodic update check now
+//   battest arm|status|dump|end|stop|clear   battery test (tools/battery/README.md)
 //   aecloud [both|cap|duck|off] [<dB>|auto]  AEC builds: cap the volume or lower the mic
 //                gain while the speaker plays (RAM only); no argument prints it
 static void Handle(const std::string& line) {
@@ -842,6 +852,10 @@ static void Handle(const std::string& line) {
         }
         esp_timer_stop(press);
         esp_timer_start_once(press, 1000);
+#if CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST
+    } else if (line == "battest" || line.rfind("battest ", 0) == 0) {
+        BatteryTestCommand(line.size() > 8 ? line.substr(8) : "");
+#endif
     } else if (line.rfind("netlog", 0) == 0) {
         NetlogCommand(line.size() > 7 ? line.substr(7) : "");
     } else if (line == "timers") {
@@ -1185,6 +1199,9 @@ void Start() {
     LogHooksStart();
     xTaskCreate(ConsoleTask, "dev_console", 4096, nullptr, 1, nullptr);
     xTaskCreate(ExperimentTask, "dev_exp", 4096, nullptr, 1, &experiment_task_);
+#endif
+#if CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST
+    BatteryTestStart();
 #endif
 }
 

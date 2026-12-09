@@ -25,6 +25,7 @@
 #include <driver/usb_serial_jtag.h>
 #include <esp_timer.h>
 #include <ctime>
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 
@@ -70,13 +71,14 @@ static uint16_t BatterygetVoltage(void) {
     return 0;
 }
 
-static int BatteryAverageMv() {
-    // CaccaGotchi: the ADC is read from the button and timer tasks.
+// CaccaGotchi: the ADC is read from the button, timer and battery test tasks.
+// The battery test averages 64 reads (ADC noise ~±10 mV with 10).
+static int BatteryAverageMv(int reads = 10) {
     static std::mutex adc_mutex;
     std::lock_guard<std::mutex> lock(adc_mutex);
     int voltage = 0;
-    for (int i = 0; i < 10; i++) voltage += BatterygetVoltage();
-    return voltage / 10;
+    for (int i = 0; i < reads; i++) voltage += BatterygetVoltage();
+    return voltage / reads;
 }
 
 static int BatteryPercentFromMv(int voltage) {
@@ -135,12 +137,27 @@ class PowerPolicy : public Led {
 #if CACCAGOTCHI_PERIODIC_UPDATES
         caccagotchi_dev::on_update_now = [] { UpdateNow(); };
 #endif
+#if CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST
+        caccagotchi_dev::battery_hooks.battery_mv = [] { return BatteryAverageMv(64); };
+        caccagotchi_dev::battery_hooks.mode_us = [](int64_t out[3]) {
+            Account();
+            std::lock_guard<std::mutex> lock(stats_mutex_);
+            for (int i = 0; i < kModes; i++) out[i] = mode_us_[i];
+        };
+        caccagotchi_dev::battery_hooks.wifi_connected = [] { return WifiManager::GetInstance().IsConnected(); };
+        caccagotchi_dev::battery_hooks.doze_minutes = [] { return PetDisplay::DozeMinutes(); };
+        caccagotchi_dev::battery_hooks.charge_state = [] {
+            int pct;
+            return GetBatteryIcon(&pct);
+        };
+#endif
 #endif
 #if CACCAGOTCHI_PERIODIC_UPDATES
         // UI task: hand over to the main task, where the update state lives
         PetDisplay::check_update = [] { Application::GetInstance().Schedule([] { UpdateFromMenu(); }); };
 #endif
         PetDisplay::get_power = [](pet_power_t* out) { return GetPower(out); };
+        PetDisplay::get_battery = [](int* percent) { return GetBatteryIcon(percent); };
         esp_timer_create_args_t args = {};
         args.callback = [](void*) {
             Account();
@@ -189,7 +206,11 @@ class PowerPolicy : public Led {
     static inline int16_t mv_[kSamples] = {};
     static inline int n_samples_ = 0, next_sample_ = 0;
 
-    // Adds the time since the last call to the mode the device was in.
+    // Adds the time since the last call to the mode the device was in during
+    // that time, then notes the mode it is in now. (It is called right after
+    // a change: counting the elapsed time to the new mode, as before, gave a
+    // conversation the idle time that preceded it.)
+    static inline int last_mode_ = kBusy;  // starting
     static void Account() {
         auto& app = Application::GetInstance();
         int mode = app.GetDeviceState() != kDeviceStateIdle      ? kBusy
@@ -197,8 +218,9 @@ class PowerPolicy : public Led {
                                                                 : kRest;
         std::lock_guard<std::mutex> lock(stats_mutex_);
         int64_t now = esp_timer_get_time();
-        mode_us_[mode] += now - last_us_;
+        mode_us_[last_mode_] += now - last_us_;
         last_us_ = now;
+        last_mode_ = mode;
     }
 
     static void SampleBattery() {
@@ -302,6 +324,82 @@ class PowerPolicy : public Led {
   private:
 
 #if CONFIG_CACCAGOTCHI_PET
+    // Top bar icon, read at every home screen frame: no ADC read here, only
+    // the one-minute samples, so it changes at most once a minute.
+    // - On battery the % only goes down (ADC noise and the voltage recovering
+    //   after a sound must not make it climb and redraw the e-paper).
+    // - On USB power: charging, then full. This board's charger stops at full
+    //   charge rather than holding the cell at 4.2 V: the reading then falls
+    //   ~80 mV from its charging peak and stays flat (the board runs from
+    //   USB). Full: kChargeEndDropMv below the peak seen since plugging in and
+    //   flat, or (plugged in already full: no peak to see) flat for
+    //   kFullFlatMin minutes, measured over 30 samples to rise above the ADC
+    //   noise (a 10-sample slope is noisy enough to flip the state). Once full
+    //   it stays full until unplugged, or until the voltage climbs again
+    //   (the charger restarted). While charging the cell
+    //   reads above its resting voltage, so kChargeOffsetMv comes off before
+    //   the % curve, it stays at 99 at most and only goes up.
+    // - No cell (below 3 V): no icon.
+    static constexpr int kChargeOffsetMv = 60;
+    static constexpr int kChargedMinMv = 4000;  // below: not rising, but not full either
+    static constexpr int kChargeEndDropMv = 40;
+    static constexpr int kFullFlatMin = 60;
+    static int GetBatteryIcon(int* percent) {
+        static int shown_state = PET_BATT_NONE, shown_pct = -1;
+        static bool on_usb = false, full = false;
+        static int peak_mv = 0, full_mv = 0;
+        static int64_t usb_since_us = 0;
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        int n = n_samples_ < 3 ? n_samples_ : 3;
+        if (n == 0) return PET_BATT_NONE;
+        int mv = 0;
+        for (int i = 1; i <= n; i++) mv += mv_[(next_sample_ - i + kSamples) % kSamples];
+        mv /= n;
+        int state, pct;
+        if (mv < 3000) {
+            state = PET_BATT_NONE;
+            pct = 0;
+        } else if (!external_power_.load()) {
+            on_usb = false;
+            state = PET_BATT_DISCHARGING;
+            pct = BatteryPercentFromMv(mv);
+        } else {
+            int64_t now = esp_timer_get_time();
+            if (!on_usb) {  // just plugged in
+                on_usb = true;
+                full = false;
+                peak_mv = mv;
+                usb_since_us = now;
+            }
+            // the peak from single samples: a short top-up (the charger on for a
+            // minute or two) is flattened by the 3-sample mean
+            peak_mv = std::max(peak_mv, (int)mv_[(next_sample_ - 1 + kSamples) % kSamples]);
+            if (!full) {
+                bool flat10 = n_samples_ >= 10 && std::abs(SlopeMvPerMin(10)) < 0.5;
+                bool ended = peak_mv - mv >= kChargeEndDropMv && flat10;
+                bool long_flat = now - usb_since_us >= kFullFlatMin * 60 * 1000000LL && n_samples_ >= 30 &&
+                                 SlopeMvPerMin(30) < 0.2;
+                full = mv >= kChargedMinMv && (ended || long_flat);
+                full_mv = mv;
+            } else if (mv > full_mv + 30) {
+                full = false;  // charging again
+                peak_mv = mv;
+            }
+            state = full ? PET_BATT_FULL : PET_BATT_CHARGING;
+            pct = state == PET_BATT_FULL ? 100 : std::min(99, BatteryPercentFromMv(mv - kChargeOffsetMv));
+        }
+        if (state != shown_state || shown_pct < 0) {
+            shown_state = state;
+            shown_pct = pct;
+        } else if (state == PET_BATT_DISCHARGING) {
+            shown_pct = std::min(shown_pct, pct);
+        } else {
+            shown_pct = std::max(shown_pct, pct);
+        }
+        *percent = shown_pct;
+        return state;
+    }
+
     static int GetPower(pet_power_t* out) {
         Account();
         int mv = BatteryAverageMv();
@@ -374,6 +472,14 @@ class PowerPolicy : public Led {
     static inline int64_t resume_started_us_ = 0;
     static inline esp_timer_handle_t resume_poll_ = nullptr;
 
+    static bool DevWantsWifi() {
+#if CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST
+        return caccagotchi_dev::BatteryTestWantsWifi();
+#else
+        return false;
+#endif
+    }
+
     static bool AutoMode() {
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
         if (caccagotchi_dev::WakeOverride() >= 0) return caccagotchi_dev::WakeOverride() == 2;
@@ -384,7 +490,7 @@ class PowerPolicy : public Led {
     // Main task, device idle. Stops or restarts Wi-Fi for auto listening.
     static void ApplyDoze() {
         int64_t now = esp_timer_get_time();
-        bool doze = AutoMode() && !external_power_.load() && !UpdateWantsWifi() &&
+        bool doze = AutoMode() && !external_power_.load() && !UpdateWantsWifi() && !DevWantsWifi() &&
                     now - last_activity_us_.load() >= DozeAfterUs();
         auto& wifi = WifiManager::GetInstance();
         if (doze && !wifi_off_ && !resuming_) {
@@ -559,9 +665,10 @@ class PowerPolicy : public Led {
         bool want = PetDisplay::VoiceAllowedNow();
         auto& audio = app.GetAudioService();
         if (audio.IsWakeWordRunning() != want) {
-            Account();
+            Account();  // the time so far, in the mode before the change
             ESP_LOGI(TAG, "Wake word %s (setting %d)", want ? "on" : "off", PetDisplay::WakeMode());
             audio.EnableWakeWordDetection(want);
+            Account();  // and note the new mode
         }
 #if CONFIG_PM_ENABLE
         static int light_sleep = -1;
@@ -660,6 +767,16 @@ class CustomBoard : public WifiBoard {
             power_->PowerEpdOff();
             power_->VbatPowerOff();
         });
+#if CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST
+        static CustomBoard* board = this;
+        caccagotchi_dev::battery_hooks.power_off = [] {
+            board->GetDisplay()->SetChatMessage("system", "OFF");
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            board->power_->PowerAudioOff();
+            board->power_->PowerEpdOff();
+            board->power_->VbatPowerOff();
+        };
+#endif
     }
 
 #if CONFIG_CACCAGOTCHI_PET

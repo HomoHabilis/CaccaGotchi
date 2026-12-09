@@ -86,13 +86,18 @@ def pack_models(model_path, out_file="srmodels.bin"):
     models = {}
     file_num = 0
     model_num = 0
+    # CaccaGotchi: in sorted order. os.walk lists in filesystem order, which
+    # differs between machines: the file table's offsets then differed, the
+    # same models gave a different assets checksum (release 0.5.2) and every
+    # board downloaded the unchanged assets again, with an extra reboot.
     for root, dirs, _ in os.walk(model_path):
+        dirs.sort()
         for model_name in dirs:
             models[model_name] = {}
             model_dir = os.path.join(root, model_name)
             model_num += 1
             for _, _, files in os.walk(model_dir):
-                for file_name in files:
+                for file_name in sorted(files):
                     file_num += 1
                     file_path = os.path.join(model_dir, file_name)
                     models[model_name][file_name] = read_data(file_path)

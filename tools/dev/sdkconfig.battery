@@ -1,0 +1,12 @@
+# Battery test build, applied by
+#   tools/dev/build.sh --battery
+# on top of the release configuration ONLY (not sdkconfig.dev): power
+# settings, light sleep, watchdogs and logging stay exactly as released, so
+# the figures are those of the firmware people run. Added: the dev console
+# (USB/UDP commands, ~no cost while idle: its tasks block) and the battery
+# test recorder (one flash write per sample period). See tools/battery/.
+CONFIG_CACCAGOTCHI_DEV_CONSOLE=y
+CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST=y
+# A crash during a day-long run must not halt: reboot, the test resumes.
+CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=n
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y

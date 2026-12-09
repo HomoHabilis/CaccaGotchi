@@ -58,6 +58,13 @@ typedef struct {
     int busy_pct, listen_pct, rest_pct;  /* share of time since power-on */
     int est_ma;                          /* estimated average draw, -1 if unknown */
 } pet_power_t;
+/* Battery icon in the top bar (pet_platform_t.battery). */
+typedef enum {
+    PET_BATT_NONE = -1,     /* no reading / no cell: no icon */
+    PET_BATT_DISCHARGING,   /* on battery */
+    PET_BATT_CHARGING,      /* on USB power, charging: the top bar shows the progress */
+    PET_BATT_FULL           /* on USB power, charged */
+} pet_batt_state_t;
 typedef enum { PET_BEEP_ATTENTION, PET_BEEP_HAPPY, PET_BEEP_SAD, PET_BEEP_CLICK } pet_beep_t;
 
 typedef struct {
@@ -89,6 +96,10 @@ typedef struct {
      * at power on); report how it went with pet_ui_update_status. NULL hides
      * the option. */
     void (*check_update)(void);
+    /* optional: battery for the top bar, read at each home screen frame (keep
+     * it cheap, and steady: a changing value redraws the e-paper). Returns a
+     * pet_batt_state_t and sets *percent (0-100). NULL: no icon. */
+    int (*battery)(int *percent);
 } pet_platform_t;
 
 /* "Updates" row on the settings page, set by the platform after check_update. */

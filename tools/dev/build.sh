@@ -6,12 +6,13 @@
 #   tools/dev/build.sh --dev --power  + tools/dev/sdkconfig.power (battery: power trace, release power settings)
 #   tools/dev/build.sh --dev --pcm    + tools/dev/sdkconfig.pcm (record what the speaker is sent; combines)
 #   tools/dev/build.sh --dev --fast   rebuild only, keep the current configuration
+#   tools/dev/build.sh --battery      release + tools/dev/sdkconfig.battery (battery test, tools/battery/)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/env.sh"
 cd "$CACCAGOTCHI_ROOT/firmware"
 
-dev=0; fast=0; audio=0; power=0; pcm=0
+dev=0; fast=0; audio=0; power=0; pcm=0; battery=0
 for a in "$@"; do
     case "$a" in
         --dev) dev=1 ;;
@@ -19,6 +20,7 @@ for a in "$@"; do
         --audio) audio=1; dev=1 ;;
         --power) power=1; dev=1 ;;
         --pcm) pcm=1; dev=1 ;;
+        --battery) battery=1; dev=1 ;;
         *) echo "unknown option $a" >&2; exit 2 ;;
     esac
 done
@@ -36,6 +38,8 @@ if [ "$fast" = 0 ]; then
     if [ "$dev" = 1 ]; then
         # Overlay: drop the keys we set, append ours, let Kconfig resolve the rest.
         overlays=("$HERE/sdkconfig.dev")
+        # The battery test measures the release configuration: no dev overlay.
+        [ "$battery" = 1 ] && overlays=("$HERE/sdkconfig.battery")
         [ "$audio" = 1 ] && overlays+=("$HERE/sdkconfig.audio")
         [ "$power" = 1 ] && overlays+=("$HERE/sdkconfig.power")
         [ "$pcm" = 1 ] && overlays+=("$HERE/sdkconfig.pcm")
