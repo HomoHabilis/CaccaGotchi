@@ -325,14 +325,15 @@ int64_t EventEveryUs() { return (cfg_.profile == kTalk ? kTalkEveryS : 3600) * 1
 void ScenarioEvent() {
     event_count_++;
     if (cfg_.profile == kTalk) {
-        // Keep the device in conversation: ask for a long story (as the dev
-        // "say"), unless one is still going on. Asked so the AI tells it even
-        // while the pet sleeps (a baby sleeps 20-8): it reads the pet's state
-        // and could answer "Zzz..." instead, too short to measure.
+        // Keep the device in conversation: ask for a story (as the dev "say"),
+        // unless one is still going on. The text goes to xiaozhi.me as the
+        // wake word, which must stay short: a longer one is refused ("Detect is
+        // only for wake words, do not send long texts"). This one is known to
+        // work (tools/dev voice-cut runs).
         auto& app = Application::GetInstance();
         if (app.GetDeviceState() == kDeviceStateIdle &&
             battery_hooks.wifi_connected && battery_hooks.wifi_connected()) {
-            app.TextInvoke("Anche se è ora di dormire, raccontami una storia lunga, per favore.");
+            app.TextInvoke("Raccontami una storia");
             talks_++;
         }
         return;

@@ -354,7 +354,7 @@ class PowerPolicy : public Led {
     //   charge rather than holding the cell at 4.2 V: the reading then falls
     //   ~80 mV from its charging peak and stays flat (the board runs from
     //   USB). Full: kChargeEndDropMv below the peak seen since plugging in and
-    //   flat, or (plugged in already full: no peak to see) flat for
+    //   no longer rising (it keeps settling down a while), or (plugged in already full: no peak to see) flat for
     //   kFullFlatMin minutes, measured over 30 samples to rise above the ADC
     //   noise (a 10-sample slope is noisy enough to flip the state). Once full
     //   it stays full until unplugged, or until the voltage climbs again
@@ -397,8 +397,10 @@ class PowerPolicy : public Led {
             // minute or two) is flattened by the 3-sample mean
             peak_mv = std::max(peak_mv, (int)mv_[(next_sample_ - 1 + kSamples) % kSamples]);
             if (!full) {
-                bool flat10 = n_samples_ >= 10 && std::abs(SlopeMvPerMin(10)) < 0.5;
-                bool ended = peak_mv - mv >= kChargeEndDropMv && flat10;
+                // after the drop the cell keeps settling down for a while (after a
+                // full charge, ~1 mV/min for 15+ min): falling counts as not rising
+                bool not_rising10 = n_samples_ >= 10 && SlopeMvPerMin(10) < 0.5;
+                bool ended = peak_mv - mv >= kChargeEndDropMv && not_rising10;
                 bool long_flat = now - usb_since_us >= kFullFlatMin * 60 * 1000000LL && n_samples_ >= 30 &&
                                  SlopeMvPerMin(30) < 0.2;
                 full = mv >= kChargedMinMv && (ended || long_flat);
