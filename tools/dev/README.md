@@ -208,6 +208,12 @@ check), by day (not 22-7), while idle, 2 minutes after the last button. A
 dozing device turns Wi-Fi on for it. `update` (dev console) runs it now; look
 for `Periodic update check` and `Update check done, next in … min`.
 
+Development builds (`--dev`, `--battery`: version 99.0.0) are never replaced
+by a release, and don't download a release's assets either: they bring their
+own (`flash_app.py`), which a release's could not match, and a download in the
+middle of a battery test would skew it. The check itself still runs, as in
+release, so its small cost stays in the measurements.
+
 ## Speaker audio: what the firmware actually played
 
 ```bash
