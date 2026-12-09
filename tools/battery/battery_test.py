@@ -42,9 +42,11 @@ RESULTS = os.path.join(HERE, "results.csv")
 UDP_PORT = 5556
 FLAGS = {"wake": 1, "wifi": 2, "usb": 4, "boot": 8, "night": 16, "start": 32, "end": 64}
 QUICK_MIN = 240  # the drain rate is measured over the first 4 hours (README: precision)
+CAPACITY_MAH = 250  # this board's cell (README: This board)
+LISTEN_MA = 55      # listening for the wake word, measured (listen run, 2026-12-09)
 RESULT_FIELDS = ["run", "date", "profile", "series", "commit", "note", "started_full", "end", "hours",
                  "mv_per_h", "slope_se", "vs_prev", "window_mv", "quick_min",
-                 "start_mv", "end_mv", "mv_6h", "mv_12h", "mv_24h", "projected_h",
+                 "avg_ma", "talk_ma", "start_mv", "end_mv", "mv_6h", "mv_12h", "mv_24h", "projected_h",
                  "busy_pct", "listen_pct", "rest_pct", "wifi_pct", "wakeups", "awake_min", "talk_min",
                  "buttons", "talks", "reboots",
                  "doze_min", "cutoff_mv", "fw", "elf"]
@@ -510,6 +512,20 @@ def summarize(run, quick_min=QUICK_MIN):
     win = [r for r in body if 600 <= r["t"] <= quick_min * 60]
     slope, se, window_mv = fit_relax([(r["t"] / 3600, r["mv"]) for r in win], 0.75)
     used = pct(body[0]["mv"]) - pct(body[-1]["mv"])
+    # Average current from the cell curve: charge used / time. The curve was
+    # measured listening (~55 mA); a heavier load (talking) reads lower, so the
+    # end point is taken from records mostly listening or resting (busy < 20%).
+    calm = [r for r in body if r["busy"] < 20][-5:] or body[-5:]
+    end_mv = sorted(r["mv"] for r in calm)[len(calm) // 2]
+    end_t = calm[-1]["t"] / 3600
+    start_pct = 100.0 if m.get("started_full", h.get("full")) == "1" else pct(body[0]["mv"])
+    avg_ma = round((start_pct - pct(end_mv)) / 100 * CAPACITY_MAH / end_t, 1) if end_t > 0.25 else ""
+    # The talking current: avg = busy * talk + (1 - busy) * listen (profiles with
+    # the wake word always on, i.e. no dozing)
+    b = sum(r["busy"] for r in body) / len(body) / 100
+    talk_ma = ""
+    if avg_ma != "" and h.get("profile", m.get("profile")) in ("listen", "talk") and b > 0.2:
+        talk_ma = round((avg_ma - (1 - b) * LISTEN_MA) / b)
     end = h.get("end", "running")
     projected = round(t_end * 100 / used, 1) if used > 2 else ""
     k = len(body)
@@ -524,6 +540,7 @@ def summarize(run, quick_min=QUICK_MIN):
         "commit": m.get("commit", "") + ("+" if m.get("dirty") else ""), "note": m.get("note", ""),
         "started_full": m.get("started_full", h.get("full", "")), "end": end, "hours": round(t_end, 2),
         "mv_per_h": slope, "slope_se": se, "vs_prev": "", "window_mv": window_mv,
+        "avg_ma": avg_ma, "talk_ma": talk_ma,
         "quick_min": min(quick_min, round(win[-1]["t"] / 60)) if win else 0,
         "start_mv": body[0]["mv"], "end_mv": body[-1]["mv"],
         "mv_6h": mv_at(body, 6), "mv_12h": mv_at(body, 12), "mv_24h": mv_at(body, 24),
@@ -561,7 +578,7 @@ def report(run, quick_min=QUICK_MIN, dry=False):
     s = summarize(run, quick_min)
     if dry:
         print("\n(dry: nothing written)")
-        for k in ("series", "wakeups", "awake_min", "talk_min", "started_full", "end", "hours", "mv_per_h", "slope_se", "quick_min", "start_mv", "end_mv",
+        for k in ("series", "wakeups", "awake_min", "talk_min", "avg_ma", "talk_ma", "started_full", "end", "hours", "mv_per_h", "slope_se", "quick_min", "start_mv", "end_mv",
                   "listen_pct", "busy_pct", "wifi_pct", "reboots"):
             print(f"  {k:>12}: {s[k]}")
         return
@@ -601,8 +618,8 @@ def load_results():
 
 def print_compare(name, highlight=None):
     rows = [r for r in load_results() if series(r) == name]
-    cols = ["date", "commit", "hours", "end", "mv_per_h", "slope_se", "window_mv", "mv_12h", "mv_24h",
-            "projected_h", "wakeups", "awake_min", "talk_min", "reboots"]
+    cols = ["date", "commit", "hours", "end", "avg_ma", "mv_per_h", "slope_se", "window_mv", "mv_12h",
+            "projected_h", "wakeups", "awake_min", "talk_min", "talk_ma", "reboots"]
     print(f"\n{name}:")
     print("  " + "  ".join(f"{c:>11}" for c in cols) + "  vs previous / note")
     for r in rows:
@@ -676,9 +693,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="build, flash, arm (then unplug when full; `collect` later)")
-    r.add_argument("--profile", choices=["daily", "rest", "listen"], default="rest",
+    r.add_argument("--profile", choices=["daily", "rest", "listen", "talk"], default="rest",
                    help="rest (default): never touched, the doze floor; daily: a button every hour by day, "
-                        "a spoken exchange every 3rd; listen: wake word always on (worst case)")
+                        "a spoken exchange every 3rd; listen: wake word always on (worst case); "
+                        "talk: wake word on and a long story asked every 90 s (the talking current)")
     r.add_argument("--cutoff", type=int, default=3500, help="the board stops and powers off there, mV (default 3500)")
     r.add_argument("--period", type=int, default=300,
                    help="seconds between records after the first 6 hours (a record a minute before)")

@@ -425,9 +425,14 @@ class PowerPolicy : public Led {
     static int GetPower(pet_power_t* out) {
         Account();
         int mv = BatteryAverageMv();
+        // On USB power the reading is inflated by the charge: show the top
+        // bar's charging estimate (at most 99 until full), not the raw curve.
+        int icon_pct = 0;
+        int icon_state = GetBatteryIcon(&icon_pct);  // takes stats_mutex_ itself
         std::lock_guard<std::mutex> lock(stats_mutex_);
         out->millivolts = mv;
         out->percent = mv > 0 ? BatteryPercentFromMv(mv) : -1;
+        if (icon_state == PET_BATT_CHARGING || icon_state == PET_BATT_FULL) out->percent = icon_pct;
         // Time left: least-squares slope of the battery % over the last hour.
         out->minutes_left = -1;
         if (mv >= 4150 || external_power_.load()) out->minutes_left = -2;  // charging, full, on USB or no battery

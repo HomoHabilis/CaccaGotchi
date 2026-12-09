@@ -50,9 +50,9 @@ BatteryHooks battery_hooks;
 namespace {
 
 enum State : uint8_t { kNone = 0, kArmed = 1, kRunning = 2, kDone = 3 };
-enum Profile : uint8_t { kRest = 0, kDaily = 1, kListen = 2 };
+enum Profile : uint8_t { kRest = 0, kDaily = 1, kListen = 2, kTalk = 3 };
 enum End : uint8_t { kEndNone = 0, kEndCutoff = 1, kEndTime = 2, kEndUsb = 3, kEndStopped = 4 };
-const char* const kProfiles[] = {"rest", "daily", "listen"};
+const char* const kProfiles[] = {"rest", "daily", "listen", "talk"};
 const char* const kStates[] = {"none", "armed", "running", "done"};
 const char* const kEnds[] = {"none", "cutoff", "time", "usb", "stopped"};
 
@@ -189,7 +189,7 @@ void FormatHeader(char* out, size_t len) {
     snprintf(out, len,
              "BTH run=%lu state=%s profile=%s cutoff=%u mins=%u period=%u doze=%u end=%s full=%u n=%d mv=%d "
              "usb=%d fw=%s elf=%s",
-             (unsigned long)cfg_.run_id, kStates[cfg_.state & 3], kProfiles[cfg_.profile % 3], cfg_.cutoff_mv,
+             (unsigned long)cfg_.run_id, kStates[cfg_.state & 3], kProfiles[cfg_.profile & 3], cfg_.cutoff_mv,
              cfg_.max_minutes, cfg_.period_s, cfg_.doze_min, kEnds[cfg_.end_reason % 5], cfg_.full, n_records_, mv,
              (int)UsbHost(), esp_app_get_description()->version, elf);
 }
@@ -228,7 +228,8 @@ void UploadRecent() {
 
 void ApplyOverrides() {
     SetUsbPowerOverride(0);  // on battery, even while a just-unplugged full cell reads like a charger
-    SetWakeOverride(cfg_.profile == kListen ? 1 : 2);  // 2 = the "auto" listening setting
+    // listen, talk: wake word always on; rest, daily: as the "auto" setting (2)
+    SetWakeOverride(cfg_.profile == kListen || cfg_.profile == kTalk ? 1 : 2);
 }
 
 void AddRecord(uint8_t extra_flags) {
@@ -317,8 +318,25 @@ void Finish(End reason) {
 // The scenario: what an owner might do. "daily": by day, a button press
 // every hour (wakes Wi-Fi and the wake word for the doze time), every third
 // hour a spoken exchange instead. "rest" and "listen": nothing.
+// How often ScenarioEvent runs: hourly; talk, every kTalkEveryS.
+constexpr int kTalkEveryS = 90;
+int64_t EventEveryUs() { return (cfg_.profile == kTalk ? kTalkEveryS : 3600) * 1000000LL; }
+
 void ScenarioEvent() {
     event_count_++;
+    if (cfg_.profile == kTalk) {
+        // Keep the device in conversation: ask for a long story (as the dev
+        // "say"), unless one is still going on. Asked so the AI tells it even
+        // while the pet sleeps (a baby sleeps 20-8): it reads the pet's state
+        // and could answer "Zzz..." instead, too short to measure.
+        auto& app = Application::GetInstance();
+        if (app.GetDeviceState() == kDeviceStateIdle &&
+            battery_hooks.wifi_connected && battery_hooks.wifi_connected()) {
+            app.TextInvoke("Anche se è ora di dormire, raccontami una storia lunga, per favore.");
+            talks_++;
+        }
+        return;
+    }
     if (cfg_.profile != kDaily || IsNight() || !on_button) return;
     bool talk = event_count_ % 3 == 0;
     ESP_LOGI(TAG, "scenario %d: button%s", event_count_, talk ? " + talk" : "");
@@ -350,10 +368,10 @@ void StartRun() {
     SaveConfig();
     if (battery_hooks.mode_us) battery_hooks.mode_us(last_mode_us_);
     ApplyOverrides();
-    ESP_LOGW(TAG, "unplugged: battery test running (%s)", kProfiles[cfg_.profile % 3]);
+    ESP_LOGW(TAG, "unplugged: battery test running (%s)", kProfiles[cfg_.profile & 3]);
     AddRecord(kFStart);
     next_sample_us_ = now + PeriodUs();
-    next_event_us_ = now + 3600LL * 1000000LL;
+    next_event_us_ = now + (cfg_.profile == kTalk ? 30 * 1000000LL : EventEveryUs());
 }
 
 void Task(void*) {
@@ -372,7 +390,7 @@ void Task(void*) {
         ApplyOverrides();
         if (battery_hooks.mode_us) battery_hooks.mode_us(last_mode_us_);
         next_sample_us_ = now + PeriodUs();
-        next_event_us_ = start_us_ + (int64_t)(t / 3600 + 1) * 3600LL * 1000000LL;
+        next_event_us_ = start_us_ + (int64_t)(t * 1000000LL / EventEveryUs() + 1) * EventEveryUs();
         event_count_ = t / 3600;
         ESP_LOGW(TAG, "rebooted during the battery test: resuming at %lu s, %d records", (unsigned long)t,
                  n_records_);
@@ -413,7 +431,7 @@ void Task(void*) {
                 else UploadRecent();  // only if Wi-Fi happens to be on
             }
             if (cfg_.state == kRunning && esp_timer_get_time() >= next_event_us_) {
-                next_event_us_ += 3600LL * 1000000LL;
+                next_event_us_ += EventEveryUs();
                 ScenarioEvent();
             }
             if (cfg_.state == kRunning) {
@@ -449,13 +467,16 @@ void BatteryTestCommand(const std::string& args) {
         if (sscanf(args.c_str() + 4, "%11s %u %u %u %lu %39s %u", profile, &cutoff, &minutes, &period, &run, ip,
                    &port) != 7 ||
             cutoff < 3000 || cutoff > 4100 || period < 30 || period > 3600 || !part_) {
-            ESP_LOGW(TAG, "usage: battest arm rest|daily|listen <cutoff_mv> <max_minutes> <period_s> <run_id> <ip> <port>");
+            ESP_LOGW(TAG, "usage: battest arm rest|daily|listen|talk <cutoff_mv> <max_minutes> <period_s> <run_id> <ip> <port>");
             return;
         }
         Config c = {};
         c.magic = kMagic;
         c.run_id = (uint32_t)run;
-        c.profile = strcmp(profile, "rest") == 0 ? kRest : strcmp(profile, "listen") == 0 ? kListen : kDaily;
+        c.profile = strcmp(profile, "rest") == 0     ? kRest
+                    : strcmp(profile, "listen") == 0 ? kListen
+                    : strcmp(profile, "talk") == 0   ? kTalk
+                                                     : kDaily;
         c.cutoff_mv = cutoff;
         c.max_minutes = minutes;
         c.period_s = period;
