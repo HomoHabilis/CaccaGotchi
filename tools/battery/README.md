@@ -59,11 +59,15 @@ spends most of its life). `battery_test.py list` prints every run by profile.
 A 250 mAh Li-ion cell (installed 2026-12-09). Its charger stops at full charge rather than
 holding the cell at 4.2 V: plugged in and full, the reading settles ~80 mV
 below the charging voltage (about 4.07 V on this board's ADC). The firmware
-counts the battery full when, on USB power, the voltage has fallen 40 mV
-below its charging peak and stays flat (or has stayed flat an hour when
-plugged in already full).
+counts the battery full when, on USB power and above 4.0 V, two samples in a
+row are 40 mV below the charging peak (1-2 minutes after the charger stops),
+or the voltage has stayed flat an hour when plugged in already full.
 
-Wake word always on, it lasts about 4 hours from full to 3.5 V (~55-58 mA).
+Wake word always on, it lasts about 4 hours from full to 3.5 V (~61 mA on
+average with 5% of the time talking). Talking nonstop (`talk` profile, 92% of
+the time in conversation) it lasts about 1.5 hours (~158 mA). Solved together:
+listening for the wake word ~56 mA, talking ~167 mA. The firmware's estimated
+draw (battery page) uses these.
 Its voltage curve (charge used, from that run) is the firmware's battery %
 (`kCellCurve`), and `pct()` in `battery_test.py`: 3.90 V 28% used, 3.80 V
 56%, 3.70 V 82%, 3.60 V 93%. Remeasure it once the cell has aged.

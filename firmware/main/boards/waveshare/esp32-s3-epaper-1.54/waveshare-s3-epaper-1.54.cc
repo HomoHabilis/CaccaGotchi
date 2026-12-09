@@ -459,10 +459,10 @@ class PowerPolicy : public Led {
         out->busy_pct = (int)(mode_us_[kBusy] * 100 / total);
         out->listen_pct = (int)(mode_us_[kListen] * 100 / total);
         out->rest_pct = 100 - out->busy_pct - out->listen_pct;
-        // Listening for the wake word: ~55 mA, measured (battery test, 2026-12-09:
-        // 58 mA on average with 5% of the time talking). Talking (~130 mA) and
-        // resting with the wake word off (~15 mA) are still estimates.
-        out->est_ma = (int)((mode_us_[kBusy] * 130 + mode_us_[kListen] * 55 + mode_us_[kRest] * 15) / total);
+        // Measured (battery test, 2026-12-09, listen and talk runs solved together):
+        // listening for the wake word ~56 mA, talking ~167 mA (Wi-Fi streaming and
+        // the speaker). Resting with the wake word off (~15 mA) is still an estimate.
+        out->est_ma = (int)((mode_us_[kBusy] * 167 + mode_us_[kListen] * 56 + mode_us_[kRest] * 15) / total);
         // Before the last hour's trend is available: the charge left at that draw.
         if (out->minutes_left == -1 && out->percent >= 0 && out->est_ma > 0)
             out->minutes_left = out->percent * kBatteryMah * 60 / (100 * out->est_ma);

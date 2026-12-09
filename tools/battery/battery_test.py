@@ -43,7 +43,7 @@ UDP_PORT = 5556
 FLAGS = {"wake": 1, "wifi": 2, "usb": 4, "boot": 8, "night": 16, "start": 32, "end": 64}
 QUICK_MIN = 240  # the drain rate is measured over the first 4 hours (README: precision)
 CAPACITY_MAH = 250  # this board's cell (README: This board)
-LISTEN_MA = 55      # listening for the wake word, measured (listen run, 2026-12-09)
+LISTEN_MA = 56      # listening for the wake word, measured (listen + talk runs, 2026-12-09)
 RESULT_FIELDS = ["run", "date", "profile", "series", "commit", "note", "started_full", "end", "hours",
                  "mv_per_h", "slope_se", "vs_prev", "window_mv", "quick_min",
                  "avg_ma", "talk_ma", "start_mv", "end_mv", "mv_6h", "mv_12h", "mv_24h", "projected_h",
