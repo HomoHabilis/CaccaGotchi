@@ -33,6 +33,7 @@
 
 #include "application.h"
 #include "board.h"
+#include "audio/codecs/es8311_audio_codec.h"
 #if CONFIG_CACCAGOTCHI_DEV_PCM_DUMP
 #include "assets/lang_config.h"
 #endif
@@ -713,6 +714,8 @@ static void ReportTask(void*) {
 //   usbpower on|off|auto  count the board as on USB power or on battery (RAM
 //                only; auto = detect). The computer itself counts as USB power.
 //   update       run the periodic update check now
+//   aecloud [both|cap|duck|off] [<dB>|auto]  AEC builds: cap the volume or lower the mic
+//                gain while the speaker plays (RAM only); no argument prints it
 static void Handle(const std::string& line) {
     auto& app = Application::GetInstance();
     if (line.rfind("say ", 0) == 0 && line.size() > 4) {
@@ -793,6 +796,23 @@ static void Handle(const std::string& line) {
             audio.PlaySound(Lang::Sounds::OGG_SUCCESS);
         }
 #endif
+    } else if (line.rfind("aecloud", 0) == 0) {
+        // aecloud [both|cap|duck|off] [duck dB|auto]: how loud playback is kept
+        // from clipping the mic with the AEC (A/B tests, RAM only)
+        char mode[8] = {}, db[8] = {};
+        sscanf(line.c_str() + 7, "%7s %7s", mode, db);
+        if (strcmp(mode, "both") == 0) Es8311AudioCodec::SetAecLoudMode(Es8311AudioCodec::kAecLoudBoth);
+        else if (strcmp(mode, "cap") == 0) Es8311AudioCodec::SetAecLoudMode(Es8311AudioCodec::kAecLoudCap);
+        else if (strcmp(mode, "duck") == 0) Es8311AudioCodec::SetAecLoudMode(Es8311AudioCodec::kAecLoudDuck);
+        else if (strcmp(mode, "off") == 0) Es8311AudioCodec::SetAecLoudMode(Es8311AudioCodec::kAecLoudOff);
+        else if (mode[0]) ESP_LOGW(TAG, "usage: aecloud [both|cap|duck|off] [<duck dB>|auto]");
+        if (db[0]) Es8311AudioCodec::SetDuckOverride(strcmp(db, "auto") == 0 ? -1 : atoi(db));
+        auto* codec = Board::GetInstance().GetAudioCodec();
+        codec->SetOutputVolume(codec->output_volume());  // applies a cap now
+        static const char* names[] = {"off", "cap", "duck", "both"};
+        ESP_LOGI(TAG, "DEV_AECLOUD mode=%s volume=%d max=%d duck_db=%d", names[Es8311AudioCodec::AecLoudMode() & 3],
+                 codec->output_volume(), Es8311AudioCodec::MaxVolume(),
+                 Es8311AudioCodec::DuckDb(codec->output_volume()));
     } else if (line == "crash") {
         CrashDump();
     } else if (line.rfind("later ", 0) == 0) {

@@ -7,6 +7,7 @@
 #include <driver/gpio.h>
 #include <esp_codec_dev.h>
 #include <esp_codec_dev_defaults.h>
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -25,6 +26,11 @@ private:
     std::mutex data_if_mutex_;
     std::vector<int16_t> stereo_out_;  // CaccaGotchi (AEC): mono -> both slots
 
+    int CapVolume(int volume) const;  // CaccaGotchi (AEC)
+    // CaccaGotchi (AEC, "duck"): mic gain lowered while the speaker plays
+    std::atomic<int64_t> last_loud_us_{0};
+    std::atomic<bool> ducked_{false};
+    void SetMicGain(float db);
     void CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din);
     void ResetCodec();
     void UpdateDeviceState();
@@ -33,6 +39,15 @@ private:
     virtual int Write(const int16_t* data, int samples) override;
 
 public:
+    // CaccaGotchi (AEC): what keeps loud playback from clipping the mic, so the
+    // echo canceller can remove it. Runtime-switchable (dev console "aecloud").
+    enum AecLoud { kAecLoudOff = 0, kAecLoudCap = 1, kAecLoudDuck = 2, kAecLoudBoth = 3 };  // bits
+    static void SetAecLoudMode(int mode);
+    static int AecLoudMode();
+    static void SetDuckOverride(int db);  // -1 = by volume
+    static int DuckDb(int volume);        // mic gain drop while playing
+    static int MaxVolume();               // the volume cap now in force (100 = none)
+
     Es8311AudioCodec(void* i2c_master_handle, i2c_port_t i2c_port, int input_sample_rate, int output_sample_rate,
         gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
         gpio_num_t pa_pin, uint8_t es8311_addr, bool use_mclk = true, bool pa_inverted = false,

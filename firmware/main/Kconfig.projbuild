@@ -739,6 +739,38 @@ config CACCAGOTCHI_AEC
         full speed then), never while idle listening for the wake word.
         Tools to check it: tools/aec_sim/README.md.
 
+choice CACCAGOTCHI_AEC_LOUD
+    prompt "CaccaGotchi: keep loud playback from clipping the mic (AEC)"
+    depends on CACCAGOTCHI_AEC
+    default CACCAGOTCHI_AEC_LOUD_BOTH
+    help
+        At volume 100 the echo clips the microphone and the echo canceller
+        leaves most of it (board test, tools/aec_sim/README.md). Dev builds
+        can switch at runtime: dev console "aecloud both|cap|duck|off".
+        Board, test sounds: 85 capped 32 dB of echo removed, 85 + duck 35 dB,
+        100 + duck 17 dB (the speaker distorts at 100).
+    config CACCAGOTCHI_AEC_LOUD_BOTH
+        bool "both: cap the volume and lower the mic gain while it plays"
+    config CACCAGOTCHI_AEC_LOUD_DUCK
+        bool "lower the mic gain while the speaker plays (6 dB steps, by volume)"
+    config CACCAGOTCHI_AEC_LOUD_CAP
+        bool "cap the volume (CACCAGOTCHI_AEC_MAX_VOLUME)"
+    config CACCAGOTCHI_AEC_LOUD_NONE
+        bool "nothing"
+endchoice
+
+config CACCAGOTCHI_AEC_MAX_VOLUME
+    int "CaccaGotchi: loudest speaker volume with echo cancellation"
+    depends on CACCAGOTCHI_AEC
+    range 50 100
+    default 85
+    help
+        Speaker volume cap (0-100, 0.5 dB per step: 100 = 0 dB) while the
+        echo canceller is in use. At 100 the echo left after the AEC made
+        the server cut the pet off with nobody talking (board test,
+        tools/aec_sim/README.md). With the cap mode, the voice tool and the
+        Stats screen's volume setting stop at this value.
+
 config CACCAGOTCHI_AEC_HIGH_PERF
     bool "CaccaGotchi: use the AEC's high performance variant"
     depends on CACCAGOTCHI_AEC

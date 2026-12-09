@@ -106,7 +106,45 @@ About 4 minutes of talking at the default volume (70), then at 100.
   a story short, once in silence 3.5 s after the pet stopped. The music's
   lyrics may explain it (the AEC only removes the pet's own voice), or the
   louder echo (simulation: 50% of frames above -40 dBFS near clipping).
-  To retest at volume 100 in a quiet room before deciding on a volume cap.
+
+### Volume 100 in a quiet room (2026-12-09)
+
+- Of 8 requests for a long story, 2 were cut off with nobody talking
+  (the server stopped the pet; no words came back). User interruptions
+  ("Basta, che ore sono?") worked and were understood.
+- `rec 8` during a story at 100, through the bench: the **mic clips**
+  (1164 samples at full scale), the echo is -12.0 dBFS on average, and the
+  AEC removes only **12.4 dB** (32.3 dB at 70): 55% of frames stay above
+  -40 dBFS, up to -11 dBFS. A clipped echo is no longer a linear copy of
+  the reference, so the filter can't cancel it.
+
+### Cap the volume, or lower the mic gain while the pet speaks
+
+The mic gain (`set_in_gain`, the ES8311's digital ADC scale REG16, 6 dB
+steps, 30 dB here) can drop while the speaker plays: the wake word isn't
+needed then, and the AEC only sees echo while it is lowered. `rec 8 test`
+on the board, through the bench:
+
+| volume, mode | mic peak | echo removed | frames > -40 dBFS after |
+|---|---|---|---|
+| 70, nothing | -1.4 dBFS | 32.3 dB | 1% |
+| 100, nothing (story, live) | clipped | 12.4 dB | 55% |
+| 100, mic -12 dB | -3.2 dBFS | 17.1 dB | 35% |
+| 85 (cap) | 0.0 dBFS | 32.3 dB | 11% |
+| 85 + mic -6 dB | 0.0 dBFS | **35.3 dB** | **1%** |
+
+At 100 the speaker (or amplifier) itself distorts: without clipping the
+AEC still removes only 17 dB, so a lower mic gain alone is not enough.
+At 85 the echo is linear and the 6 dB drop gives the AEC headroom.
+
+`CONFIG_CACCAGOTCHI_AEC_LOUD_*` picks the mode, default **both**: volume
+capped at `CONFIG_CACCAGOTCHI_AEC_MAX_VOLUME` (85; the ES8311 curve is
+0.5 dB per step) and the mic gain lowered while audible playback goes out
+(`Es8311AudioCodec::DuckDb`: 0 up to volume 75, 6 dB up to 90, then 12 dB),
+back 0.5 s after the last audible sample. Dev console: `aecloud
+both|cap|duck|off [<dB>|auto]` switches it at runtime (RAM only; a cap
+saves the capped volume). The lower mic gain also lowers the user's voice
+while the pet talks: to check that talking over the pet still works.
 - CPU: `audio_input` (feed, where the AEC runs) went from 1% idle to
   11-18% of both cores during the conversation, i.e. ~25-35% of one core,
   in line with Espressif's figure. (The `--pcm` recorder's printing took
