@@ -1,5 +1,9 @@
 # Echo cancellation: simulate, then check on the board
 
+Since v0.6.0 `CONFIG_CACCAGOTCHI_AEC` is on by default (release, CI and
+`tools/dev/build.sh`); the results below were taken with the experimental
+`--aec` flag that turned it on before.
+
 Goal: let the user talk over the pet (XiaoZhi's "realtime" listening mode),
 which needs acoustic echo cancellation (AEC) of what the speaker plays.
 
@@ -212,9 +216,8 @@ each one stops the pet.
 
 ## Checking on the board
 
-1. Dev build with the AEC and the PCM recorder:
-   `tools/dev/build.sh --dev --pcm --aec`, then `tools/dev/flash_app.py`.
-   (CI also builds `caccagotchi-v2-aec-*.bin`.)
+1. Dev build with the PCM recorder (the AEC is on in every build since
+   v0.6.0): `tools/dev/build.sh --dev --pcm`, then `tools/dev/flash_app.py`.
 2. `tools/dev/epd_capture.py`, and at the board's console: `rec 8 test`
    (plays the prompts and records). The recording lands in
    `out/capture/pcm/` as a 2-channel 24 kHz WAV: left = mic, right = the

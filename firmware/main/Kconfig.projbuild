@@ -724,9 +724,9 @@ config CACCAGOTCHI_QEMU
         Build for the QEMU emulator: the e-paper driver writes to an emulated panel.
 
 config CACCAGOTCHI_AEC
-    bool "CaccaGotchi: echo cancellation, talk over the pet (experimental)"
+    bool "CaccaGotchi: echo cancellation, talk over the pet"
     depends on (BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v1 || BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v2) && USE_AUDIO_PROCESSOR
-    default n
+    default y
     select USE_DEVICE_AEC
     help
         The ES8311 copies what it plays into the right channel of what it
