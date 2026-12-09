@@ -371,7 +371,9 @@ class PowerPolicy : public Led {
                 peak_mv = mv;
                 usb_since_us = now;
             }
-            peak_mv = std::max(peak_mv, mv);
+            // the peak from single samples: a short top-up (the charger on for a
+            // minute or two) is flattened by the 3-sample mean
+            peak_mv = std::max(peak_mv, (int)mv_[(next_sample_ - 1 + kSamples) % kSamples]);
             if (!full) {
                 bool flat10 = n_samples_ >= 10 && std::abs(SlopeMvPerMin(10)) < 0.5;
                 bool ended = peak_mv - mv >= kChargeEndDropMv && flat10;

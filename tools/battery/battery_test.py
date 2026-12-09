@@ -291,6 +291,9 @@ def cmd_watch(a):
 
 
 def relabel(run, a):
+    if getattr(a, "started_full", False):
+        run.meta["started_full"] = "1"
+        run.save_meta()
     if a.series is not None or a.note is not None:
         if a.series is not None:
             run.meta["series"] = a.series
@@ -507,7 +510,7 @@ def summarize(run, quick_min=QUICK_MIN):
         "run": run.id, "date": m.get("armed", "")[:10], "profile": m.get("profile", h.get("profile")),
         "series": series_name, "wakeups": wk, "awake_min": awake_min, "talk_min": talk_min,
         "commit": m.get("commit", "") + ("+" if m.get("dirty") else ""), "note": m.get("note", ""),
-        "started_full": h.get("full", ""), "end": end, "hours": round(t_end, 2),
+        "started_full": m.get("started_full", h.get("full", "")), "end": end, "hours": round(t_end, 2),
         "mv_per_h": slope, "slope_se": se, "vs_prev": "", "window_mv": window_mv,
         "quick_min": min(quick_min, round(win[-1]["t"] / 60)) if win else 0,
         "start_mv": body[0]["mv"], "end_mv": body[-1]["mv"],
@@ -684,6 +687,9 @@ def main():
         p.add_argument("--minutes", type=int, default=QUICK_MIN, help="drain rate window (report)")
         p.add_argument("--dry", action="store_true", help="print the report, write nothing (smoke tests)")
         p.add_argument("--series", help="set the run's series (and --note) now, e.g. after using the pet during it")
+        p.add_argument("--started-full", action="store_true",
+                       help="the battery was full at the unplug although the board did not flag it "
+                            "(say why in --note)")
         p.add_argument("--note")
         p.set_defaults(fn=fn)
     sub.add_parser("list").set_defaults(fn=cmd_list)

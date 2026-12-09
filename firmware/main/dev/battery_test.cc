@@ -288,7 +288,9 @@ void Finish(End reason) {
     ESP_LOGW(TAG, "battery test over (%s) after %d records", kEnds[reason], n_records_);
     // Back to the saved settings, and the whole log to the computer (it may
     // have missed live updates): the power policy keeps Wi-Fi on for it.
-    wants_wifi_ = !UsbHost();  // plugged in: battery_test.py collect reads it over USB
+    // Plugged in: battery_test.py collect reads it over USB. No address (armed
+    // without --watch): nobody listens, don't turn Wi-Fi on for it.
+    wants_wifi_ = !UsbHost() && cfg_.host_ip && cfg_.host_port;
     SetUsbPowerOverride(-1);
     SetWakeOverride(-1);
     if (!wants_wifi_) {
