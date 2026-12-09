@@ -168,6 +168,21 @@ static int plat_power(pet_power_t *out)
     return 1;
 }
 
+/* Top bar battery icon: the same sample level as the battery page. */
+static int plat_battery(int *percent)
+{
+    *percent = 78;
+#ifndef __EMSCRIPTEN__
+    /* native screenshots: SIM_BATT=d<pct> (on battery), c<pct> (charging), f (full) */
+    const char *e = getenv("SIM_BATT");
+    if (e && *e) {
+        *percent = e[1] ? atoi(e + 1) : 100;
+        return e[0] == 'c' ? PET_BATT_CHARGING : e[0] == 'f' ? PET_BATT_FULL : PET_BATT_DISCHARGING;
+    }
+#endif
+    return PET_BATT_DISCHARGING;
+}
+
 /* ---- exported to JavaScript ---- */
 
 EMSCRIPTEN_KEEPALIVE uint8_t *sim_framebuffer(void) { return mono; }
@@ -294,6 +309,7 @@ static void setup(void)
         .power = plat_power,
         .reset_wifi = plat_reset_wifi,
         .check_update = plat_check_update,
+        .battery = plat_battery,
     };
     pet_ui_create(scr, &pf);
 }

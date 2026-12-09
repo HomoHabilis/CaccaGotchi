@@ -146,6 +146,7 @@ void PlatformSaveVolume(int volume) {
 }
 
 int PlatformPower(pet_power_t* out) { return PetDisplay::get_power ? PetDisplay::get_power(out) : 0; }
+int PlatformBattery(int* percent) { return PetDisplay::get_battery ? PetDisplay::get_battery(percent) : PET_BATT_NONE; }
 
 // The owner confirmed "Reset Wi-Fi" (pet_ui saved the pet already). Runs in the
 // UI with the LVGL lock held: show what happens, the board does the rest.
@@ -307,6 +308,7 @@ bool ShowsNotice(DeviceState s) {
 
 void (*PetDisplay::on_wake_mode_changed)() = nullptr;
 int (*PetDisplay::get_power)(pet_power_t* out) = nullptr;
+int (*PetDisplay::get_battery)(int* percent) = nullptr;
 void (*PetDisplay::reset_wifi)() = nullptr;
 void (*PetDisplay::check_update)() = nullptr;
 PetDisplay* PetDisplay::instance_ = nullptr;
@@ -390,6 +392,7 @@ void PetDisplay::SetupUI() {
         .acted = PlatformActed,
         .reset_wifi = PlatformResetWifi,
         .check_update = PlatformCheckUpdate,
+        .battery = PlatformBattery,
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);

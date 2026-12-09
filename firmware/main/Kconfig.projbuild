@@ -979,6 +979,19 @@ config CACCAGOTCHI_DEV_CONSOLE
         (no microphone needed), "state" prints state, Wi-Fi signal, memory.
         tools/dev/epd_capture.py forwards what you type, or --say.
 
+config CACCAGOTCHI_DEV_BATTERY_TEST
+    bool "CaccaGotchi dev: battery test (record the battery voltage on battery power)"
+    depends on CACCAGOTCHI_DEV_CONSOLE && CACCAGOTCHI_PET
+    default n
+    help
+        Development only (tools/dev/build.sh --battery). "battest arm ..."
+        (from tools/battery/battery_test.py) waits for the board to be
+        unplugged, then runs a fixed scenario on battery and records the
+        battery voltage every few minutes to the end of the unused OTA slot,
+        until a cutoff voltage, where it sends the log over Wi-Fi and powers
+        the board off. Nothing else changes: the rest is the release
+        configuration.
+
 config CACCAGOTCHI_DEV_AUDIO_TRACE
     bool "CaccaGotchi dev: trace speaker gaps (voice cuts) and their cause"
     default n

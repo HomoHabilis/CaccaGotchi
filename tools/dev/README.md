@@ -26,6 +26,7 @@ Then in every new terminal: `. tools/dev/env.sh` (loads ESP-IDF, sets `ESPPORT`)
 | `tools/dev/build.sh --dev --power` | + [`sdkconfig.power`](sdkconfig.power): release power settings plus a `POWER` trace every 10 s (see Battery below) |
 | `tools/dev/build.sh --dev --pcm` | + [`sdkconfig.pcm`](sdkconfig.pcm): record what the speaker is sent, as WAV files (combines with `--power`/`--audio`) |
 | `tools/dev/build.sh --dev --fast` | rebuild after a code change, keep the configuration |
+| `tools/dev/build.sh --battery` | release configuration + [`sdkconfig.battery`](sdkconfig.battery): the battery test recorder and the dev console only (see [`tools/battery/`](../battery/README.md)) |
 | `tools/dev/flash_app.py` | **flash safely**: app + assets only, into the slot the board boots now. Never writes NVS (Wi-Fi, pet) or otadata. Backs up the whole flash first (once a day) to `~/caccagotchi-backups/` |
 | `tools/dev/flash_app.py --no-assets` | app only |
 | `tools/dev/flash_app.py --restore <backup.bin>` | put the board back exactly as it was in that backup |
@@ -125,6 +126,11 @@ tools/dev/epd_capture.py --say "Raccontami una storia" --say-after 25 --say-ever
   board's IP and the server from the Mac at the same time.
 
 ## Battery: estimating consumption without a battery
+
+With the battery installed, the real measure is `tools/battery/battery_test.py`
+(see `tools/battery/README.md`): voltage recorded on the board, on battery,
+with a fixed scenario, compared with earlier runs. The tools below explain
+*why* a figure changed (light sleep, wake-ups, who keeps the CPU awake).
 
 ```bash
 tools/dev/build.sh --dev --power && tools/dev/flash_app.py --no-assets

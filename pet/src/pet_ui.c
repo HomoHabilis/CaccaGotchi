@@ -97,7 +97,7 @@ static struct {
     pet_platform_t pf;
     pet_t pet;
 
-    lv_obj_t *root, *top_left, *top_right, *attn, *scene, *bubble, *bubble_label, *sel_label;
+    lv_obj_t *root, *top_left, *top_right, *attn, *batt, *batt_fill, *scene, *bubble, *bubble_label, *sel_label;
     lv_obj_t *cells[ICON_COUNT], *icons[ICON_COUNT];
     lv_obj_t *ov; /* full-screen overlay for menus */
     lv_obj_t *ov_rows[8];
@@ -315,6 +315,29 @@ static bool needs_attention(void)
            p->floor_poops > 0;
 }
 
+/* Battery icon left of the clock: an outline with a fill in quarters (so
+ * the e-paper only redraws when a quarter is crossed), full while charged.
+ * Charging shows its percentage in place of the name (update_top). */
+static void update_battery(int state, int pct)
+{
+    if (state == PET_BATT_NONE) {
+        lv_obj_add_flag(ui.batt, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(ui.batt, LV_OBJ_FLAG_HIDDEN);
+    static const int steps[5] = {0, 2, 5, 7, 9}; /* inner width 9 px */
+    int q = state == PET_BATT_FULL ? 4 : (pct + 12) / 25;
+    if (q > 4) q = 4;
+    if (q == 0 && pct > 0) q = 1; /* something left: one bar until empty */
+    int w = steps[q];
+    if (w > 0) {
+        lv_obj_remove_flag(ui.batt_fill, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_width(ui.batt_fill, w);
+    } else {
+        lv_obj_add_flag(ui.batt_fill, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 static void update_top(void)
 {
     char buf[32];
@@ -323,7 +346,14 @@ static void update_top(void)
     else if (p->stage == PET_STAGE_EGG) snprintf(buf, sizeof buf, PET_TR("%s  uovo", "%s  egg"), p->name);
     else snprintf(buf, sizeof buf, PET_TR("%s %s %ugg", "%s %s %ud"), p->name, pet_stage_label((pet_stage_t)p->stage),
                   (unsigned)pet_age_days(p, now_s()));
+    int batt_pct = 0;
+    int batt = ui.pf.battery ? ui.pf.battery(&batt_pct) : PET_BATT_NONE;
+    if (batt_pct < 0) batt_pct = 0;
+    if (batt_pct > 100) batt_pct = 100;
+    if (!ui.status[0] && batt == PET_BATT_CHARGING)
+        snprintf(buf, sizeof buf, PET_TR("In carica %d%%", "Charging %d%%"), batt_pct);
     lv_label_set_text(ui.top_left, buf);
+    update_battery(batt, batt_pct);
     int h, m;
     local_hm(now_s(), &h, &m);
     if (now_s() < PET_MIN_VALID_TIME) snprintf(buf, sizeof buf, "--:--");
@@ -1374,7 +1404,19 @@ void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform)
     lv_obj_align(ui.top_left, LV_ALIGN_LEFT_MID, 3, 0);
     ui.top_right = mk_label(top, FONT_S, "");
     lv_obj_align(ui.top_right, LV_ALIGN_RIGHT_MID, -3, 0);
-    ui.attn = mk_box(top, 140, 2, 12, 12);
+    /* the name and age (or status) stop short of the "!" box */
+    lv_obj_set_width(ui.top_left, 114);
+    lv_label_set_long_mode(ui.top_left, LV_LABEL_LONG_CLIP);
+    ui.batt = mk_box(top, 137, 4, 16, 8);
+    lv_obj_t *body = mk_box(ui.batt, 0, 0, 14, 8);
+    lv_obj_set_style_border_width(body, 1, 0);
+    lv_obj_set_style_border_color(body, lv_color_black(), 0);
+    lv_obj_t *tip = mk_box(ui.batt, 14, 2, 2, 4);
+    lv_obj_set_style_bg_color(tip, lv_color_black(), 0);
+    ui.batt_fill = mk_box(ui.batt, 2, 2, 9, 4);
+    lv_obj_set_style_bg_color(ui.batt_fill, lv_color_black(), 0);
+    lv_obj_add_flag(ui.batt, LV_OBJ_FLAG_HIDDEN);
+    ui.attn = mk_box(top, 120, 2, 12, 12);
     lv_obj_set_style_bg_color(ui.attn, lv_color_black(), 0);
     lv_obj_set_style_radius(ui.attn, 2, 0);
     lv_obj_t *ex = mk_label(ui.attn, FONT_S, "!");
