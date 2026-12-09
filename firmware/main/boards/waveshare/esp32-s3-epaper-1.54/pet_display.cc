@@ -20,6 +20,9 @@
 #include <vector>
 
 #include "application.h"
+#include "board.h"
+#include "settings.h"
+#include "audio/codecs/es8311_audio_codec.h"
 #include "assets/lang_config.h"
 #include "mcp_server.h"
 #include "system_strings_it.h"
@@ -122,6 +125,24 @@ void PlatformSaveDozeMin(int minutes) {
     nvs_close(h);
     // the board re-arms its doze timer with the new time
     if (PetDisplay::on_wake_mode_changed) PetDisplay::on_wake_mode_changed();
+}
+
+// Speaker volume (Stats screen). The codec keeps it in NVS ("audio" /
+// "output_volume", the same value the voice tool sets). Read from NVS rather
+// than from the codec: the pet UI is created before the codec is started.
+int PlatformLoadVolume() {
+    Settings settings("audio", false);
+    int v = settings.GetInt("output_volume", 70);
+    int max = Es8311AudioCodec::MaxVolume();  // the codec caps it too (AEC)
+    return v > max ? max : v;
+}
+
+int PlatformMaxVolume() { return Es8311AudioCodec::MaxVolume(); }
+
+// Set it and play a short sound, so the owner hears the new level.
+void PlatformSaveVolume(int volume) {
+    Board::GetInstance().GetAudioCodec()->SetOutputVolume(volume);
+    Application::GetInstance().GetAudioService().PlaySound(Lang::Sounds::OGG_POPUP);
 }
 
 int PlatformPower(pet_power_t* out) { return PetDisplay::get_power ? PetDisplay::get_power(out) : 0; }
@@ -347,6 +368,9 @@ void PetDisplay::SetupUI() {
         .save_wake_mode = PlatformSaveWakeMode,
         .load_doze_min = PlatformLoadDozeMin,
         .save_doze_min = PlatformSaveDozeMin,
+        .load_volume = PlatformLoadVolume,
+        .save_volume = PlatformSaveVolume,
+        .max_volume = PlatformMaxVolume,
         .power = PlatformPower,
         .acted = PlatformActed,
         .reset_wifi = PlatformResetWifi,

@@ -48,6 +48,8 @@ int pet_wake_mode_normalize(int mode);
 /* Doze time choices for the auto modes, in minutes. */
 #define PET_DOZE_CHOICES {3, 5, 10, 15}
 #define PET_DOZE_DEFAULT_MIN 5
+/* Speaker volume choices (0-100) on the Stats screen; PWR goes to the next one. */
+#define PET_VOLUME_CHOICES {30, 50, 70, 85, 100}
 /* Battery and power, from the device (Stats screen, second page). */
 typedef struct {
     int percent;                         /* 0-100, -1 if unknown */
@@ -73,6 +75,9 @@ typedef struct {
     void (*save_wake_mode)(int mode);
     int (*load_doze_min)(void);     /* optional: saved doze time in minutes, -1 if none; NULL hides the setting */
     void (*save_doze_min)(int minutes);
+    int (*load_volume)(void);       /* optional: speaker volume 0-100, read each time the Stats screen opens; NULL hides the setting */
+    void (*save_volume)(int volume); /* sets and keeps it (the device also plays a short sound at the new volume) */
+    int (*max_volume)(void);        /* optional: loudest choice offered now (the device may cap it); NULL = 100 */
     int (*power)(pet_power_t *out); /* optional: nonzero if filled; NULL hides the battery page */
     /* optional: the owner did an action from the menu (not pet_ui_do), called
      * once its animation is over. r->msg is what the pet said. */

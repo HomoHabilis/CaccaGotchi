@@ -141,6 +141,10 @@ static void plat_save_wake_mode(int mode) { sim_wake_mode = mode; }
 static int sim_doze_min = -1;
 static int plat_load_doze_min(void) { return sim_doze_min; }
 static void plat_save_doze_min(int minutes) { sim_doze_min = minutes; }
+/* Speaker volume: kept for the session; the browser has no speaker level to set. */
+static int sim_volume = 70;
+static int plat_load_volume(void) { return sim_volume; }
+static void plat_save_volume(int volume) { sim_volume = volume; plat_beep(PET_BEEP_CLICK); }
 /* No Wi-Fi in the browser: show what the device does instead. */
 static void plat_reset_wifi(void)
 {
@@ -283,6 +287,8 @@ static void setup(void)
         .save_wake_mode = plat_save_wake_mode,
         .load_doze_min = plat_load_doze_min,
         .save_doze_min = plat_save_doze_min,
+        .load_volume = plat_load_volume,
+        .save_volume = plat_save_volume,
         .power = plat_power,
         .reset_wifi = plat_reset_wifi,
     };
