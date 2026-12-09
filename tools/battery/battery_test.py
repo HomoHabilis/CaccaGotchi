@@ -696,7 +696,7 @@ def main():
     r.add_argument("--profile", choices=["daily", "rest", "listen", "talk"], default="rest",
                    help="rest (default): never touched, the doze floor; daily: a button every hour by day, "
                         "a spoken exchange every 3rd; listen: wake word always on (worst case); "
-                        "talk: wake word on and a long story asked every 90 s (the talking current)")
+                        "talk: wake word on and a story asked whenever idle, checked every 10 s (the talking current)")
     r.add_argument("--cutoff", type=int, default=3500, help="the board stops and powers off there, mV (default 3500)")
     r.add_argument("--period", type=int, default=300,
                    help="seconds between records after the first 6 hours (a record a minute before)")

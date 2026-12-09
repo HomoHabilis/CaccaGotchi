@@ -318,8 +318,10 @@ void Finish(End reason) {
 // The scenario: what an owner might do. "daily": by day, a button press
 // every hour (wakes Wi-Fi and the wake word for the doze time), every third
 // hour a spoken exchange instead. "rest" and "listen": nothing.
-// How often ScenarioEvent runs: hourly; talk, every kTalkEveryS.
-constexpr int kTalkEveryS = 90;
+// How often ScenarioEvent runs: hourly; talk, every kTalkEveryS: a new
+// request as soon as the last conversation is over (it only asks while idle),
+// so the device is in conversation most of the time even with short answers.
+constexpr int kTalkEveryS = 10;
 int64_t EventEveryUs() { return (cfg_.profile == kTalk ? kTalkEveryS : 3600) * 1000000LL; }
 
 void ScenarioEvent() {

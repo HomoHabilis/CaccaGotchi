@@ -353,8 +353,8 @@ class PowerPolicy : public Led {
     // - On USB power: charging, then full. This board's charger stops at full
     //   charge rather than holding the cell at 4.2 V: the reading then falls
     //   ~80 mV from its charging peak and stays flat (the board runs from
-    //   USB). Full: kChargeEndDropMv below the peak seen since plugging in and
-    //   no longer rising (it keeps settling down a while), or (plugged in already full: no peak to see) flat for
+    //   USB). Full: two samples in a row kChargeEndDropMv below the peak seen
+    //   since plugging in (1-2 min after the cut-off), or (plugged in already full: no peak to see) flat for
     //   kFullFlatMin minutes, measured over 30 samples to rise above the ADC
     //   noise (a 10-sample slope is noisy enough to flip the state). Once full
     //   it stays full until unplugged, or until the voltage climbs again
@@ -397,10 +397,14 @@ class PowerPolicy : public Led {
             // minute or two) is flattened by the 3-sample mean
             peak_mv = std::max(peak_mv, (int)mv_[(next_sample_ - 1 + kSamples) % kSamples]);
             if (!full) {
-                // after the drop the cell keeps settling down for a while (after a
-                // full charge, ~1 mV/min for 15+ min): falling counts as not rising
-                bool not_rising10 = n_samples_ >= 10 && SlopeMvPerMin(10) < 0.5;
-                bool ended = peak_mv - mv >= kChargeEndDropMv && not_rising10;
+                // The charger has stopped once the last two samples are both
+                // kChargeEndDropMv below the peak: a sample is off by ~10 mV at
+                // most, and while charging the cell only rises or holds. (The
+                // cell then keeps settling down for a while.) So 1-2 min after
+                // the cut-off, not after a trend over 10 samples.
+                int last = mv_[(next_sample_ - 1 + kSamples) % kSamples];
+                int before = n_samples_ >= 2 ? mv_[(next_sample_ - 2 + kSamples) % kSamples] : last;
+                bool ended = peak_mv - last >= kChargeEndDropMv && peak_mv - before >= kChargeEndDropMv;
                 bool long_flat = now - usb_since_us >= kFullFlatMin * 60 * 1000000LL && n_samples_ >= 30 &&
                                  SlopeMvPerMin(30) < 0.2;
                 full = mv >= kChargedMinMv && (ended || long_flat);
