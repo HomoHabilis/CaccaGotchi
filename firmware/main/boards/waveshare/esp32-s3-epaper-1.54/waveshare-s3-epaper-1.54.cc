@@ -136,6 +136,10 @@ class PowerPolicy : public Led {
         caccagotchi_dev::on_update_now = [] { UpdateNow(); };
 #endif
 #endif
+#if CACCAGOTCHI_PERIODIC_UPDATES
+        // UI task: hand over to the main task, where the update state lives
+        PetDisplay::check_update = [] { Application::GetInstance().Schedule([] { UpdateFromMenu(); }); };
+#endif
         PetDisplay::get_power = [](pet_power_t* out) { return GetPower(out); };
         esp_timer_create_args_t args = {};
         args.callback = [](void*) {
@@ -455,8 +459,17 @@ class PowerPolicy : public Led {
 
     static bool UpdateDue() {
         int64_t now = esp_timer_get_time();
-        return !update_running_ && now >= next_update_us_ && !IsNightNow() &&
-               now - last_activity_us_.load() >= 2 * 60 * 1000000LL;
+        if (update_running_) return false;
+        if (update_manual_) return true;  // asked from the menu: now, day or night
+        return now >= next_update_us_ && !IsNightNow() && now - last_activity_us_.load() >= 2 * 60 * 1000000LL;
+    }
+
+    // The periodic check's outcome, told to the settings page when the owner
+    // asked for it ("Updates: check now").
+    static void UpdateReport(bool ok) {
+        if (!update_manual_) return;
+        update_manual_ = false;
+        PetDisplay::ReportUpdateStatus(ok ? PET_UPDATE_UP_TO_DATE : PET_UPDATE_FAILED);
     }
 
     // Waiting for Wi-Fi for the check, or checking / downloading: no doze.
@@ -481,6 +494,7 @@ class PowerPolicy : public Led {
                 ESP_LOGW(TAG, "Update check: no Wi-Fi, trying again in an hour");
                 next_update_us_ = now + kUpdateRetryUs;
                 update_wifi_since_us_ = 0;
+                UpdateReport(false);
                 return;
             }
             esp_timer_stop(update_poll_);
@@ -495,12 +509,14 @@ class PowerPolicy : public Led {
                 next_update_us_ = esp_timer_get_time() + (ok ? kUpdateEveryUs : kUpdateRetryUs);
                 ESP_LOGI(TAG, "Update check %s, next in %lld min", ok ? "done" : "failed",
                          (next_update_us_ - esp_timer_get_time()) / 60000000LL);
+                UpdateReport(ok);
                 Apply();  // doze again if that is due
             });
         });
         if (!started) {
             update_running_ = false;
             next_update_us_ = now + kUpdateRetryUs;
+            UpdateReport(false);
         }
     }
 
@@ -512,7 +528,15 @@ class PowerPolicy : public Led {
         ScheduleApply();
     }
 
+    // "Updates: check now" on the settings page.
+    static void UpdateFromMenu() {
+        ESP_LOGI(TAG, "Update check asked from the menu");
+        update_manual_ = true;
+        ScheduleApply();
+    }
+
   private:
+    static inline bool update_manual_ = false;  // main task
     static inline esp_timer_handle_t update_poll_ = nullptr;
 #else
     static bool UpdateWantsWifi() { return false; }
@@ -723,7 +747,12 @@ class CustomBoard : public WifiBoard {
     }
 
     virtual AudioCodec *GetAudioCodec() override {
+#if CONFIG_CACCAGOTCHI_AEC
+        // CaccaGotchi (AEC): stereo read, right = what the codec plays.
+        static Es8311AudioCodec audio_codec(i2c_bus_, I2C_NUM_0, AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE, AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN, AUDIO_CODEC_PA_PIN, AUDIO_CODEC_ES8311_ADDR, true, false, true);
+#else
         static Es8311AudioCodec audio_codec(i2c_bus_, I2C_NUM_0, AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE, AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN, AUDIO_CODEC_PA_PIN, AUDIO_CODEC_ES8311_ADDR);
+#endif
         return &audio_codec;
     }
 

@@ -1,6 +1,8 @@
 #include "es8311_audio_codec.h"
+#include "sdkconfig.h"
 
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -8,10 +10,17 @@
 
 Es8311AudioCodec::Es8311AudioCodec(void* i2c_master_handle, i2c_port_t i2c_port, int input_sample_rate, int output_sample_rate,
     gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
-    gpio_num_t pa_pin, uint8_t es8311_addr, bool use_mclk, bool pa_inverted) {
+    gpio_num_t pa_pin, uint8_t es8311_addr, bool use_mclk, bool pa_inverted, bool input_reference) {
     duplex_ = true; // 是否双工
-    input_reference_ = false; // 是否使用参考输入，实现回声消除
-    input_channels_ = 1; // 输入通道数
+    // CaccaGotchi (AEC): with es8311_codec_cfg_t::no_dac_ref left false (as
+    // below), esp_codec_dev sets REG44 = 0x58: the ES8311 sends the
+    // microphone on the left slot and the data it is playing (DAC right) on
+    // the right slot. Reading both slots gives the AFE [mic, reference]
+    // from the same I2S frame. The codec device is then opened with 2
+    // channels in both directions (TX and RX share the port), so Write()
+    // puts each output sample in both slots.
+    input_reference_ = input_reference; // 是否使用参考输入，实现回声消除
+    input_channels_ = input_reference ? 2 : 1; // 输入通道数
     input_sample_rate_ = input_sample_rate;
     output_sample_rate_ = output_sample_rate;
     pa_pin_ = pa_pin;
@@ -98,13 +107,15 @@ void Es8311AudioCodec::UpdateDeviceState() {
 
         esp_codec_dev_sample_info_t fs = {
             .bits_per_sample = 16,
-            .channel = 1,
+            .channel = (uint8_t)(input_reference_ ? 2 : 1),
             .channel_mask = 0,
             .sample_rate = (uint32_t)input_sample_rate_,
             .mclk_multiple = 0,
         };
         ESP_ERROR_CHECK(esp_codec_dev_open(dev_, &fs));
         ESP_ERROR_CHECK(esp_codec_dev_set_in_gain(dev_, input_gain_));
+        output_volume_ = CapVolume(output_volume_);  // CaccaGotchi (AEC): a saved louder value too
+        ducked_ = false;  // the gain was just set back to input_gain_
         ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(dev_, output_volume_));
     } else if (!input_enabled_ && !output_enabled_ && dev_ != nullptr) {
         ESP_ERROR_CHECK(esp_codec_dev_close(dev_));
@@ -195,7 +206,63 @@ void Es8311AudioCodec::CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gp
     ESP_LOGI(TAG, "Duplex channels created");
 }
 
+// CaccaGotchi (AEC): at high volume the echo clips the mic (the ES8311's
+// digital ADC scale, REG16, 30 dB here), a clipped echo is no longer a copy of
+// the reference and the canceller leaves most of it: the server took it for
+// the user (board test at 100, tools/aec_sim/README.md). Two answers, chosen
+// by CONFIG_CACCAGOTCHI_AEC_LOUD_* and switchable at runtime for A/B tests:
+//  - cap: the volume stops at CONFIG_CACCAGOTCHI_AEC_MAX_VOLUME;
+//  - duck: while the speaker plays (and 0.5 s after), the mic gain drops by
+//    DuckDb(volume) in 6 dB steps (REG16's resolution). The wake word is not
+//    needed then; the echo canceller only sees echo while ducked, so its
+//    filter keeps one gain. The user's voice drops by as much as the echo.
+//  - both (default): at 100 the speaker itself distorts (17 dB of echo
+//    removed with the mic ducked, unclipped); at 85 + 6 dB duck: 35 dB.
+#if CONFIG_CACCAGOTCHI_AEC_LOUD_BOTH
+static std::atomic<int> s_aec_loud{Es8311AudioCodec::kAecLoudBoth};
+#elif CONFIG_CACCAGOTCHI_AEC_LOUD_CAP
+static std::atomic<int> s_aec_loud{Es8311AudioCodec::kAecLoudCap};
+#elif CONFIG_CACCAGOTCHI_AEC_LOUD_DUCK
+static std::atomic<int> s_aec_loud{Es8311AudioCodec::kAecLoudDuck};
+#else
+static std::atomic<int> s_aec_loud{Es8311AudioCodec::kAecLoudOff};
+#endif
+static std::atomic<int> s_duck_override{-1};
+static constexpr int64_t kDuckHoldUs = 500000;  // echo tail + I2S DMA buffers
+
+void Es8311AudioCodec::SetAecLoudMode(int mode) { s_aec_loud = mode; }
+int Es8311AudioCodec::AecLoudMode() { return s_aec_loud.load(); }
+void Es8311AudioCodec::SetDuckOverride(int db) { s_duck_override = db; }
+
+int Es8311AudioCodec::DuckDb(int volume) {
+    int o = s_duck_override.load();
+    if (o >= 0) return o;
+    // The volume curve is 0.5 dB per step; 70 measured clean (32 dB of echo
+    // removed), 100 clipped (15 dB louder).
+    if (volume <= 75) return 0;
+    if (volume <= 90) return 6;
+    return 12;
+}
+
+int Es8311AudioCodec::MaxVolume() {
+#if CONFIG_CACCAGOTCHI_AEC
+    if ((s_aec_loud.load() & kAecLoudCap)) return CONFIG_CACCAGOTCHI_AEC_MAX_VOLUME;
+#endif
+    return 100;
+}
+
+int Es8311AudioCodec::CapVolume(int volume) const {
+    if (input_reference_ && volume > MaxVolume()) return MaxVolume();
+    return volume;
+}
+
+void Es8311AudioCodec::SetMicGain(float db) {
+    std::lock_guard<std::mutex> lock(data_if_mutex_);
+    if (dev_ != nullptr && input_enabled_) esp_codec_dev_set_in_gain(dev_, db);
+}
+
 void Es8311AudioCodec::SetOutputVolume(int volume) {
+    volume = CapVolume(volume);
     std::lock_guard<std::mutex> lock(data_if_mutex_);
     if (dev_ != nullptr) {
         ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(dev_, volume));
@@ -231,12 +298,43 @@ int Es8311AudioCodec::Read(int16_t* dest, int samples) {
     if (input_enabled_) {
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(dev_, (void*)dest, samples * sizeof(int16_t)));
     }
+    // CaccaGotchi (AEC duck): full gain back once the speaker has been quiet
+    if (ducked_.load() && (!(s_aec_loud.load() & kAecLoudDuck) ||
+                           esp_timer_get_time() - last_loud_us_.load() > kDuckHoldUs)) {
+        ducked_ = false;
+        SetMicGain(input_gain_);
+        ESP_LOGI(TAG, "AEC_DUCK off: mic gain %.0f dB", input_gain_);
+    }
     return samples;
 }
 
 int Es8311AudioCodec::Write(const int16_t* data, int samples) {
+    // CaccaGotchi (AEC duck): audible playback lowers the mic gain first
+    if (input_reference_ && (s_aec_loud.load() & kAecLoudDuck)) {
+        bool loud = false;
+        for (int i = 0; i < samples && !loud; i++) loud = data[i] > 256 || data[i] < -256;
+        if (loud) {
+            last_loud_us_ = esp_timer_get_time();
+            int drop = DuckDb(output_volume_);
+            if (drop > 0 && !ducked_.load()) {
+                ducked_ = true;
+                SetMicGain(input_gain_ - drop);
+                ESP_LOGI(TAG, "AEC_DUCK on: mic gain %.0f dB (volume %d)", input_gain_ - drop, output_volume_);
+            }
+        }
+    }
     if (output_enabled_) {
-        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(dev_, (void*)data, samples * sizeof(int16_t)));
+        if (input_reference_) {
+            stereo_out_.resize(samples * 2);
+            for (int i = 0; i < samples; i++) {
+                stereo_out_[2 * i] = data[i];
+                stereo_out_[2 * i + 1] = data[i];
+            }
+            ESP_ERROR_CHECK_WITHOUT_ABORT(
+                esp_codec_dev_write(dev_, (void*)stereo_out_.data(), stereo_out_.size() * sizeof(int16_t)));
+        } else {
+            ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(dev_, (void*)data, samples * sizeof(int16_t)));
+        }
     }
     return samples;
 }

@@ -78,10 +78,11 @@ typedef enum {
     SCR_HOME, SCR_FOOD, SCR_STATS, SCR_LOG, SCR_BRISTOL, SCR_GAME, SCR_ANIM, SCR_RESULT, SCR_GONE, SCR_NOTICE, SCR_WEIGHT, SCR_CONFIRM,
 } screen_t;
 
-/* Rows of the Stats screen, in BOOT order. The language and wake word rows are
- * on the stats page, the battery has its own page, then the options page with
+/* Rows of the Stats screen, in BOOT order. The stats page has none (SET_STATS
+ * shows it), language, volume and updates are on the settings page, the wake
+ * word rows on the listening page, the battery has its own page, then the options page with
  * the two resets. Rows the platform does not offer are skipped. */
-typedef enum { SET_LANG, SET_WAKE, SET_DOZE, SET_POWER, SET_NEW_EGG, SET_WIFI, SET_COUNT } set_item_t;
+typedef enum { SET_STATS, SET_LANG, SET_VOLUME, SET_UPDATE, SET_WAKE, SET_DOZE, SET_POWER, SET_NEW_EGG, SET_WIFI, SET_COUNT } set_item_t;
 
 typedef enum {
     ANIM_NONE, ANIM_EAT, ANIM_DRINK, ANIM_POTTY, ANIM_POTTY_FAIL, ANIM_FLUSH, ANIM_MEDICINE, ANIM_NO, ANIM_CHEER, ANIM_EAT_POOP,
@@ -132,6 +133,8 @@ static struct {
     int confirm_what;
     int wake_mode;
     int doze_min;
+    int volume;
+    int update_status; /* pet_update_status_t */
 
     /* menu action waiting for its animation to end before pf.acted */
     bool via_tool; /* inside pet_ui_do: not the owner's own menu action */
@@ -468,6 +471,8 @@ static void show_power(void)
 static bool set_available(int item)
 {
     switch (item) {
+    case SET_VOLUME: return ui.pf.load_volume != NULL && ui.pf.save_volume != NULL;
+    case SET_UPDATE: return ui.pf.check_update != NULL;
     case SET_WAKE: return ui.pf.load_wake_mode != NULL;
     case SET_DOZE:
         return ui.pf.load_wake_mode != NULL && ui.pf.load_doze_min != NULL &&
@@ -537,6 +542,21 @@ static int next_wake_mode(int mode)
     }
 }
 
+static const int VOLUME_CHOICES[] = PET_VOLUME_CHOICES;
+#define VOLUME_NCHOICES ((int)(sizeof VOLUME_CHOICES / sizeof VOLUME_CHOICES[0]))
+
+/* The next choice above the current volume (which may have been set by voice
+ * to any value), up to the platform's cap, back to the lowest after it. */
+static int next_volume(int v)
+{
+    int max = ui.pf.max_volume ? ui.pf.max_volume() : 100;
+    if (max <= 0) max = 100;
+    for (int i = 0; i < VOLUME_NCHOICES; i++)
+        if (VOLUME_CHOICES[i] > v && VOLUME_CHOICES[i] <= max) return VOLUME_CHOICES[i];
+    if (v < max) return max; /* a cap between two choices is the loudest one */
+    return VOLUME_CHOICES[0];
+}
+
 static const int DOZE_CHOICES[] = PET_DOZE_CHOICES;
 #define DOZE_NCHOICES ((int)(sizeof DOZE_CHOICES / sizeof DOZE_CHOICES[0]))
 
@@ -591,9 +611,41 @@ static void show_listening(void)
     hint(PET_TR("BOOT avanti PWR cambia", "BOOT next  PWR change"));
 }
 
+/* Settings page: screen language, speaker volume, update check. */
+static void show_settings(void)
+{
+    ui.screen = SCR_STATS;
+    open_overlay(PET_TR("IMPOSTAZIONI", "SETTINGS"));
+    lv_obj_t *l = mk_label(ui.ov, FONT_S,
+                           ui.pf.check_update
+                               ? PET_TR("Gli aggiornamenti si\ncontrollano da soli\nogni giorno e\nall'accensione.",
+                                        "Updates are checked\nby themselves every\nday and at power on.")
+                               : "");
+    lv_obj_set_pos(l, 6, 28);
+    int rows = 1 + set_available(SET_VOLUME) + set_available(SET_UPDATE);
+    int y = 165 - 20 * (rows - 1);
+    char buf[40];
+    set_row(y, PET_TR("Lingua: Italiano", "Language: English"), ui.set_sel == SET_LANG);
+    y += 20;
+    if (set_available(SET_VOLUME)) {
+        snprintf(buf, sizeof buf, PET_TR("Volume: %d", "Volume: %d"), ui.volume);
+        set_row(y, buf, ui.set_sel == SET_VOLUME);
+        y += 20;
+    }
+    if (set_available(SET_UPDATE)) {
+        static const char *const upd[PET_LANG_COUNT][4] = {
+            {"Aggiornamenti: cerca", "Cerco aggiornamenti...", "Già aggiornato", "Controllo fallito"},
+            {"Updates: check now", "Checking...", "Up to date", "Check failed"},
+        };
+        set_row(y, upd[pet_lang][ui.update_status & 3], ui.set_sel == SET_UPDATE);
+    }
+    hint(PET_TR("BOOT avanti PWR cambia", "BOOT next  PWR change"));
+}
+
 static void show_stats(void)
 {
-    if (!set_available(ui.set_sel)) ui.set_sel = SET_LANG;
+    if (!set_available(ui.set_sel)) ui.set_sel = SET_STATS;
+    if (ui.set_sel == SET_LANG || ui.set_sel == SET_VOLUME || ui.set_sel == SET_UPDATE) { show_settings(); return; }
     if (ui.set_sel == SET_WAKE || ui.set_sel == SET_DOZE) { show_listening(); return; }
     if (ui.set_sel == SET_POWER) { show_power(); return; }
     if (ui.set_sel >= SET_NEW_EGG) { show_options(); return; }
@@ -612,9 +664,7 @@ static void show_stats(void)
              (unsigned)p->accidents, p->sick ? PET_TR("sì", "yes") : "no");
     lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
     lv_obj_set_pos(l, 6, y);
-    /* settings: screen language here; listening (on the device) on the next page */
-    set_row(165, PET_TR("Lingua: Italiano", "Language: English"), ui.set_sel == SET_LANG);
-    hint(PET_TR("BOOT avanti PWR cambia", "BOOT next  PWR change"));
+    hint(PET_TR("BOOT avanti", "BOOT next"));
 }
 
 /* Confirmation before a reset: "No" is selected first, so a stray PWR press
@@ -1004,7 +1054,14 @@ static void activate(int item)
         }
         break;
     case ICON_MEDICINE: run_action(PET_ACT_MEDICINE, 0, 0); break;
-    case ICON_STATS: ui.set_sel = 0; show_stats(); break;
+    case ICON_STATS:
+        ui.set_sel = 0;
+        /* re-read: the volume may have been changed by voice */
+        if (ui.pf.load_volume) ui.volume = ui.pf.load_volume();
+        /* the last check's result is old news; a running one stays shown */
+        if (ui.update_status != PET_UPDATE_CHECKING) ui.update_status = PET_UPDATE_IDLE;
+        show_stats();
+        break;
     case ICON_LOG: show_log(); break;
     default: break;
     }
@@ -1103,7 +1160,19 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         if (boot && !click) { go_home(); break; }
         if (boot) { ui.set_sel = set_next(ui.set_sel); show_stats(); break; }
         switch (ui.set_sel) {
-        case SET_POWER: break; /* battery page: nothing to change */
+        case SET_STATS:
+        case SET_POWER: break; /* stats and battery pages: nothing to change */
+        case SET_UPDATE:
+            if (ui.update_status == PET_UPDATE_CHECKING) break;
+            ui.update_status = PET_UPDATE_CHECKING;
+            show_stats();
+            ui.pf.check_update(); /* may report back right away (simulator) */
+            break;
+        case SET_VOLUME:
+            ui.volume = next_volume(ui.volume);
+            ui.pf.save_volume(ui.volume);
+            show_stats();
+            break;
         case SET_WAKE:
             ui.wake_mode = next_wake_mode(ui.wake_mode);
             if (ui.pf.save_wake_mode) ui.pf.save_wake_mode(ui.wake_mode);
@@ -1244,6 +1313,12 @@ void pet_ui_set_status(const char *text)
     snprintf(ui.status, sizeof ui.status, "%s", text ? text : "");
     utf8_trim(ui.status);
     if (ui.screen == SCR_HOME) update_top();
+}
+
+void pet_ui_update_status(int status)
+{
+    ui.update_status = status;
+    if (ui.screen == SCR_STATS && ui.set_sel == SET_UPDATE) show_stats();
 }
 
 void pet_ui_new_egg(void)

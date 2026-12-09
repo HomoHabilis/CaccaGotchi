@@ -6,3 +6,10 @@ firmware/managed_components/
 firmware/releases/
 out/
 emu/
+
+# AEC bench (tools/aec_sim)
+emulator/aec_bench/sdkconfig
+emulator/aec_bench/sdkconfig.old
+emulator/aec_bench/build/
+emulator/aec_bench/managed_components/
+emulator/aec_bench/dependencies.lock

@@ -56,6 +56,12 @@ public:
     // networks and restart into the setup hotspot. Set by the board; nullptr
     // hides the option.
     static void (*reset_wifi)();
+    // "Updates: check now" on the settings page: the board checks right away
+    // (also at night, also just after a button) and reports with
+    // ReportUpdateStatus(pet_update_status_t); a new version installs and
+    // restarts. nullptr: the check reports a failure.
+    static void (*check_update)();
+    static void ReportUpdateStatus(int status);  // any task
     // Auto listening (PET_WAKE_AUTO / AUTO_NIGHT_OFF), driven by the board's power policy:
     // a button press counts as activity; voice_ready is false while the
     // device dozes or Wi-Fi is coming back (no wake word, no spoken
@@ -65,6 +71,7 @@ public:
     static std::atomic<bool> hide_network_notices;
 
 private:
+    static PetDisplay* instance_;
     lv_timer_t* tick_timer_ = nullptr;
     void TickFast();
     static void TickCb(lv_timer_t* timer);

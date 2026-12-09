@@ -20,6 +20,9 @@
 #include <vector>
 
 #include "application.h"
+#include "board.h"
+#include "settings.h"
+#include "audio/codecs/es8311_audio_codec.h"
 #include "assets/lang_config.h"
 #include "mcp_server.h"
 #include "system_strings_it.h"
@@ -124,6 +127,24 @@ void PlatformSaveDozeMin(int minutes) {
     if (PetDisplay::on_wake_mode_changed) PetDisplay::on_wake_mode_changed();
 }
 
+// Speaker volume (Stats screen). The codec keeps it in NVS ("audio" /
+// "output_volume", the same value the voice tool sets). Read from NVS rather
+// than from the codec: the pet UI is created before the codec is started.
+int PlatformLoadVolume() {
+    Settings settings("audio", false);
+    int v = settings.GetInt("output_volume", 70);
+    int max = Es8311AudioCodec::MaxVolume();  // the codec caps it too (AEC)
+    return v > max ? max : v;
+}
+
+int PlatformMaxVolume() { return Es8311AudioCodec::MaxVolume(); }
+
+// Set it and play a short sound, so the owner hears the new level.
+void PlatformSaveVolume(int volume) {
+    Board::GetInstance().GetAudioCodec()->SetOutputVolume(volume);
+    Application::GetInstance().GetAudioService().PlaySound(Lang::Sounds::OGG_POPUP);
+}
+
 int PlatformPower(pet_power_t* out) { return PetDisplay::get_power ? PetDisplay::get_power(out) : 0; }
 
 // The owner confirmed "Reset Wi-Fi" (pet_ui saved the pet already). Runs in the
@@ -132,6 +153,12 @@ void PlatformResetWifi() {
     pet_ui_notice(PET_TR("Wi-Fi dimenticato.\nMi riavvio e apro\nl'hotspot di setup...",
                          "Wi-Fi forgotten.\nRestarting into the\nsetup hotspot..."));
     if (PetDisplay::reset_wifi) PetDisplay::reset_wifi();
+}
+
+// "Updates: check now" (UI task, LVGL lock held): the board does it.
+void PlatformCheckUpdate() {
+    if (PetDisplay::check_update) PetDisplay::check_update();
+    else pet_ui_update_status(PET_UPDATE_FAILED);
 }
 
 // Match `text` against an English template whose only placeholders are %s / %d, and on a
@@ -281,6 +308,14 @@ bool ShowsNotice(DeviceState s) {
 void (*PetDisplay::on_wake_mode_changed)() = nullptr;
 int (*PetDisplay::get_power)(pet_power_t* out) = nullptr;
 void (*PetDisplay::reset_wifi)() = nullptr;
+void (*PetDisplay::check_update)() = nullptr;
+PetDisplay* PetDisplay::instance_ = nullptr;
+
+void PetDisplay::ReportUpdateStatus(int status) {
+    if (instance_ == nullptr) return;
+    DisplayLockGuard lock(instance_);
+    pet_ui_update_status(status);
+}
 void (*PetDisplay::on_user_activity)() = nullptr;
 std::atomic<bool> PetDisplay::voice_ready{true};
 std::atomic<bool> PetDisplay::hide_network_notices{false};
@@ -325,6 +360,7 @@ static uint32_t g_tick_period = kTickMs;  // LVGL has no getter
 void PetDisplay::SetupUI() {
     // Deliberately not LcdDisplay::SetupUI(): the pet owns the whole screen.
     Display::SetupUI();
+    instance_ = this;
     DisplayLockGuard lock(this);
     static const pet_platform_t platform = {
         .now = PlatformNow,
@@ -347,9 +383,13 @@ void PetDisplay::SetupUI() {
         .save_wake_mode = PlatformSaveWakeMode,
         .load_doze_min = PlatformLoadDozeMin,
         .save_doze_min = PlatformSaveDozeMin,
+        .load_volume = PlatformLoadVolume,
+        .save_volume = PlatformSaveVolume,
+        .max_volume = PlatformMaxVolume,
         .power = PlatformPower,
         .acted = PlatformActed,
         .reset_wifi = PlatformResetWifi,
+        .check_update = PlatformCheckUpdate,
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);

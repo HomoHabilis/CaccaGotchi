@@ -723,6 +723,65 @@ config CACCAGOTCHI_QEMU
     help
         Build for the QEMU emulator: the e-paper driver writes to an emulated panel.
 
+config CACCAGOTCHI_AEC
+    bool "CaccaGotchi: echo cancellation, talk over the pet"
+    depends on (BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v1 || BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v2) && USE_AUDIO_PROCESSOR
+    default y
+    select USE_DEVICE_AEC
+    help
+        The ES8311 copies what it plays into the right channel of what it
+        records (esp_codec_dev sets REG44 = 0x58 unless no_dac_ref): the codec
+        is read in stereo and the AFE gets [microphone, playback] in the same
+        I2S frame, so the reference is aligned by hardware. With device AEC
+        the default listening mode becomes "realtime": the microphone stays
+        open while the pet speaks and the server stops the pet when the user
+        talks. The echo canceller only runs during a conversation (CPU at
+        full speed then), never while idle listening for the wake word.
+        Tools to check it: tools/aec_sim/README.md.
+
+choice CACCAGOTCHI_AEC_LOUD
+    prompt "CaccaGotchi: keep loud playback from clipping the mic (AEC)"
+    depends on CACCAGOTCHI_AEC
+    default CACCAGOTCHI_AEC_LOUD_BOTH
+    help
+        At volume 100 the echo clips the microphone and the echo canceller
+        leaves most of it (board test, tools/aec_sim/README.md). Dev builds
+        can switch at runtime: dev console "aecloud both|cap|duck|off".
+        Board, test sounds: 85 capped 32 dB of echo removed, 85 + duck 35 dB,
+        100 + duck 17 dB (the speaker distorts at 100).
+    config CACCAGOTCHI_AEC_LOUD_BOTH
+        bool "both: cap the volume and lower the mic gain while it plays"
+    config CACCAGOTCHI_AEC_LOUD_DUCK
+        bool "lower the mic gain while the speaker plays (6 dB steps, by volume)"
+    config CACCAGOTCHI_AEC_LOUD_CAP
+        bool "cap the volume (CACCAGOTCHI_AEC_MAX_VOLUME)"
+    config CACCAGOTCHI_AEC_LOUD_NONE
+        bool "nothing"
+endchoice
+
+config CACCAGOTCHI_AEC_MAX_VOLUME
+    int "CaccaGotchi: loudest speaker volume with echo cancellation"
+    depends on CACCAGOTCHI_AEC
+    range 50 100
+    default 85
+    help
+        Speaker volume cap (0-100, 0.5 dB per step: 100 = 0 dB) while the
+        echo canceller is in use. At 100 the echo left after the AEC made
+        the server cut the pet off with nobody talking (board test,
+        tools/aec_sim/README.md). With the cap mode, the voice tool and the
+        Stats screen's volume setting stop at this value.
+
+config CACCAGOTCHI_AEC_HIGH_PERF
+    bool "CaccaGotchi: use the AEC's high performance variant"
+    depends on CACCAGOTCHI_AEC
+    default y
+    help
+        AEC_MODE_FD_HIGH_PERF instead of XiaoZhi's AEC_MODE_FD_LOW_COST.
+        Espressif's figures for the S3: 8.1 ms vs 6.3 ms of CPU per 32 ms
+        frame (25% vs 20% of one core at 240 MHz). It is the variant that the
+        QEMU bench (tools/aec_sim) can run: Espressif's QEMU gets the low
+        cost variant's int16 FFT code wrong, so only the board can test it.
+
 config CACCAGOTCHI_PET
     bool "CaccaGotchi: show the pet instead of the chat screen"
     depends on BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v1 || BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v2 || BOARD_TYPE_CACCAGOTCHI_QEMU_EPAPER_1_54
@@ -1352,7 +1411,8 @@ config USE_DEVICE_AEC
         || BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_7 || BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_8 || BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_10_1 \
         || BOARD_TYPE_ESP_VOCAT || BOARD_TYPE_CYBERAI_VOCAT_V2_0 || BOARD_TYPE_CYBERAI_VOCAT_V2_1 \
         || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_3_49 || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_3_49_V2 || BOARD_TYPE_WAVESHARE_ESP32_S3_RLCD_4_2 || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_1_85B || BOARD_TYPE_ZHENGCHEN_CAM || BOARD_TYPE_ZHENGCHEN_CAM_ML307 \
-        || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_4_3C || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_1_54 || BOARD_TYPE_WAVESHARE_ESP32_S3_LCD_0_85 || BOARD_TYPE_AI_VOX3 || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_43C || BOARD_TYPE_ATK_DNESP32S3_BOX3)
+        || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_4_3C || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_1_54 || BOARD_TYPE_WAVESHARE_ESP32_S3_LCD_0_85 || BOARD_TYPE_AI_VOX3 || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_43C || BOARD_TYPE_ATK_DNESP32S3_BOX3\
+        || BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v1 || BOARD_TYPE_WAVESHARE_ESP32_S3_ePaper_1_54_v2)
     help
         To work properly, device-side AEC requires a clean output reference path from the speaker signal and physical acoustic isolation between the microphone and speaker.
 
