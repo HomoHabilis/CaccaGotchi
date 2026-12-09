@@ -145,6 +145,8 @@ static void plat_save_doze_min(int minutes) { sim_doze_min = minutes; }
 static int sim_volume = 70;
 static int plat_load_volume(void) { return sim_volume; }
 static void plat_save_volume(int volume) { sim_volume = volume; plat_beep(PET_BEEP_CLICK); }
+/* The browser has no firmware to update: report "up to date" right away. */
+static void plat_check_update(void) { pet_ui_update_status(PET_UPDATE_UP_TO_DATE); }
 /* No Wi-Fi in the browser: show what the device does instead. */
 static void plat_reset_wifi(void)
 {
@@ -291,6 +293,7 @@ static void setup(void)
         .save_volume = plat_save_volume,
         .power = plat_power,
         .reset_wifi = plat_reset_wifi,
+        .check_update = plat_check_update,
     };
     pet_ui_create(scr, &pf);
 }

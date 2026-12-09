@@ -155,6 +155,12 @@ void PlatformResetWifi() {
     if (PetDisplay::reset_wifi) PetDisplay::reset_wifi();
 }
 
+// "Updates: check now" (UI task, LVGL lock held): the board does it.
+void PlatformCheckUpdate() {
+    if (PetDisplay::check_update) PetDisplay::check_update();
+    else pet_ui_update_status(PET_UPDATE_FAILED);
+}
+
 // Match `text` against an English template whose only placeholders are %s / %d, and on a
 // match write the Italian template with the same values into `out`.
 bool MatchTemplate(const char* tmpl, const char* it, const std::string& text, std::string& out) {
@@ -302,6 +308,14 @@ bool ShowsNotice(DeviceState s) {
 void (*PetDisplay::on_wake_mode_changed)() = nullptr;
 int (*PetDisplay::get_power)(pet_power_t* out) = nullptr;
 void (*PetDisplay::reset_wifi)() = nullptr;
+void (*PetDisplay::check_update)() = nullptr;
+PetDisplay* PetDisplay::instance_ = nullptr;
+
+void PetDisplay::ReportUpdateStatus(int status) {
+    if (instance_ == nullptr) return;
+    DisplayLockGuard lock(instance_);
+    pet_ui_update_status(status);
+}
 void (*PetDisplay::on_user_activity)() = nullptr;
 std::atomic<bool> PetDisplay::voice_ready{true};
 std::atomic<bool> PetDisplay::hide_network_notices{false};
@@ -346,6 +360,7 @@ static uint32_t g_tick_period = kTickMs;  // LVGL has no getter
 void PetDisplay::SetupUI() {
     // Deliberately not LcdDisplay::SetupUI(): the pet owns the whole screen.
     Display::SetupUI();
+    instance_ = this;
     DisplayLockGuard lock(this);
     static const pet_platform_t platform = {
         .now = PlatformNow,
@@ -374,6 +389,7 @@ void PetDisplay::SetupUI() {
         .power = PlatformPower,
         .acted = PlatformActed,
         .reset_wifi = PlatformResetWifi,
+        .check_update = PlatformCheckUpdate,
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);

@@ -85,7 +85,14 @@ typedef struct {
     /* optional: forget the saved Wi-Fi and go back to the setup hotspot (the
      * device restarts). The pet is saved first and kept. NULL hides the option. */
     void (*reset_wifi)(void);
+    /* optional: check for a firmware update now (it is also checked daily and
+     * at power on); report how it went with pet_ui_update_status. NULL hides
+     * the option. */
+    void (*check_update)(void);
 } pet_platform_t;
+
+/* "Updates" row on the settings page, set by the platform after check_update. */
+typedef enum { PET_UPDATE_IDLE, PET_UPDATE_CHECKING, PET_UPDATE_UP_TO_DATE, PET_UPDATE_FAILED } pet_update_status_t;
 
 /* Build the UI on `parent` (a 200x200 screen) and load or create the pet. */
 void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform);
@@ -109,6 +116,9 @@ void pet_ui_notice(const char *text);
 /* Short status shown in the top bar instead of the pet's name, e.g.
  * "Listening...". NULL or "" shows the name again. */
 void pet_ui_set_status(const char *text);
+/* How the update check started with check_update went (pet_update_status_t).
+ * When a new version is found the platform installs it and restarts instead. */
+void pet_ui_update_status(int status);
 void pet_ui_new_egg(void);
 pet_t *pet_ui_pet(void);
 void pet_ui_save(void);
