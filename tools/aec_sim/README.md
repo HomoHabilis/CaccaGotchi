@@ -145,6 +145,28 @@ back 0.5 s after the last audible sample. Dev console: `aecloud
 both|cap|duck|off [<dB>|auto]` switches it at runtime (RAM only; a cap
 saves the capped volume). The lower mic gain also lowers the user's voice
 while the pet talks: to check that talking over the pet still works.
+
+### Live A/B, volume 85 (2026-12-09, `--dev --audio --aec`)
+
+About 6 minutes, same script in each mode: long stories in silence, then
+"Basta, che ore sono?" over a story.
+
+| | both (cap + mic -6 dB) | cap only |
+|---|---|---|
+| silent stories that played to the end | 3 of 4 logged (the owner also saw 2 unexplained stops before logging started) | 3 of 5 |
+| false stops identified in the log | none with a transcript | 2, each followed by "Grazie a tutti" that nobody said |
+| "Basta, che ore sono?" over the pet | stopped every time; understood 2 of 3 ("basta che ho riso") | stopped every time; understood 2 of 3 ("A stagio risuono") |
+
+- Speaker: 1 cut in the whole run (478 ms at 644.7 s): voice packets
+  869 ms late over Wi-Fi during an e-paper refresh, not the AEC. CPU:
+  core 0 26-31% idle while talking (5-9% with the `--pcm` recorder,
+  which explains the cuts of the earlier run along with a server outage).
+- Neither mode removes every false stop. "both" is the better of the two
+  and stays the default. The remaining false stops come from the server's
+  voice detection reacting to what is left of the echo (and turning it into
+  "Grazie a tutti"); the next step is to send it silence while the pet
+  speaks unless the AFE's own VAD, which runs after the AEC, hears a voice.
+
 - CPU: `audio_input` (feed, where the AEC runs) went from 1% idle to
   11-18% of both cores during the conversation, i.e. ~25-35% of one core,
   in line with Espressif's figure. (The `--pcm` recorder's printing took
