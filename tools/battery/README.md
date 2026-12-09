@@ -41,6 +41,12 @@ spare slot. To try the whole chain quickly: `run`, unplug a few minutes,
 plug back in, `collect --dry` (prints the report and what the log holds,
 projected to 24 hours, without writing the results).
 
+Used the pet during a run? It is no longer a `rest` measurement, but it
+says how fast the battery goes with real use and where the time went
+(awake, listening, dozing). Label it so it is compared with its own kind:
+`collect --series light-use` (or `run --series light-use` when you know in
+advance).
+
 Profile `rest` by default (never touched: the doze floor, where the battery
 spends most of its life). `battery_test.py list` prints every run by profile.
 `battery_test.py run --watch` stays and follows the run live over Wi-Fi

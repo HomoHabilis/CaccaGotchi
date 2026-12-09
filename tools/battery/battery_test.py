@@ -42,7 +42,7 @@ RESULTS = os.path.join(HERE, "results.csv")
 UDP_PORT = 5556
 FLAGS = {"wake": 1, "wifi": 2, "usb": 4, "boot": 8, "night": 16, "start": 32, "end": 64}
 QUICK_MIN = 240  # the drain rate is measured over the first 4 hours (README: precision)
-RESULT_FIELDS = ["run", "date", "profile", "commit", "note", "started_full", "end", "hours",
+RESULT_FIELDS = ["run", "date", "profile", "series", "commit", "note", "started_full", "end", "hours",
                  "mv_per_h", "slope_se", "vs_prev", "window_mv", "quick_min",
                  "start_mv", "end_mv", "mv_6h", "mv_12h", "mv_24h", "projected_h",
                  "busy_pct", "listen_pct", "rest_pct", "wifi_pct", "buttons", "talks", "reboots",
@@ -208,7 +208,7 @@ def cmd_run(a):
     run_id = int(time.time())
     ip = local_ip()
     run = Run(run_id)
-    run.meta = {"run": run.id, "profile": a.profile, "cutoff_mv": a.cutoff, "period_s": a.period, "note": a.note,
+    run.meta = {"run": run.id, "profile": a.profile, "series": a.series, "cutoff_mv": a.cutoff, "period_s": a.period, "note": a.note,
                 "commit": flash.get("commit", git("rev-parse", "--short", "HEAD")), "dirty": flash.get("dirty"),
                 "armed": datetime.datetime.now().isoformat(timespec="seconds"),
                 "fw": h.get("fw"), "elf": h.get("elf"), "host": f"{ip}:{a.udp_port}"}
@@ -283,8 +283,18 @@ def cmd_watch(a):
     follow(run, int(run.meta.get("host", f":{UDP_PORT}").split(":")[1]))
 
 
+def relabel(run, a):
+    if a.series is not None or a.note is not None:
+        if a.series is not None:
+            run.meta["series"] = a.series
+        if a.note is not None:
+            run.meta["note"] = a.note
+        run.save_meta()
+
+
 def cmd_collect(a):
     run = Run(a.run or latest_run())
+    relabel(run, a)
     ser = open_port(a.port)
     usb = open(os.path.join(run.dir, "usb.log"), "a")
     h = status(ser)
@@ -404,8 +414,9 @@ def fit_relax(pts, t0):
 
 
 def series(r):
-    """Runs compared with each other: same profile."""
-    return r["profile"]
+    """Runs compared with each other: same series (the profile, unless the run
+    was labelled with --series, e.g. "light-use" for a run with real use)."""
+    return r.get("series") or r["profile"]
 
 
 def vs_prev(s, rows):
@@ -452,6 +463,7 @@ def summarize(run, quick_min=QUICK_MIN):
     k = len(body)
     return {
         "run": run.id, "date": m.get("armed", "")[:10], "profile": m.get("profile", h.get("profile")),
+        "series": m.get("series", ""),
         "commit": m.get("commit", "") + ("+" if m.get("dirty") else ""), "note": m.get("note", ""),
         "started_full": h.get("full", ""), "end": end, "hours": round(t_end, 2),
         "mv_per_h": slope, "slope_se": se, "vs_prev": "", "window_mv": window_mv,
@@ -589,7 +601,9 @@ def esc(s):
 
 
 def cmd_report(a):
-    report(Run(a.run or latest_run()), a.minutes, a.dry)
+    run = Run(a.run or latest_run())
+    relabel(run, a)
+    report(run, a.minutes, a.dry)
 
 
 def cmd_list(a):
@@ -608,6 +622,8 @@ def main():
     r.add_argument("--period", type=int, default=300,
                    help="seconds between records after the first 6 hours (a record a minute before)")
     r.add_argument("--note", default="", help="what this firmware changes, for the results table")
+    r.add_argument("--series", default="", help="compare with this series instead of the profile "
+                                                "(e.g. light-use: the pet was used during the run)")
     r.add_argument("--no-flash", action="store_true", help="the board already runs the battery-test build")
     r.add_argument("--watch", action="store_true", help="stay and follow the run over Wi-Fi")
     r.add_argument("--udp-port", type=int, default=UDP_PORT)
@@ -619,6 +635,8 @@ def main():
         p.add_argument("--port")
         p.add_argument("--minutes", type=int, default=QUICK_MIN, help="drain rate window (report)")
         p.add_argument("--dry", action="store_true", help="print the report, write nothing (smoke tests)")
+        p.add_argument("--series", help="set the run's series (and --note) now, e.g. after using the pet during it")
+        p.add_argument("--note")
         p.set_defaults(fn=fn)
     sub.add_parser("list").set_defaults(fn=cmd_list)
     a = ap.parse_args()
