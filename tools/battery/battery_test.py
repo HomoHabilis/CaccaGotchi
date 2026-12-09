@@ -207,15 +207,18 @@ def cmd_run(a):
     if h.get("state") == "running":
         sys.exit("a test is running on the board: `collect` it first")
     run_id = int(time.time())
-    ip = local_ip()
+    # The board only sends records over Wi-Fi (live, and the whole log at the
+    # end) when someone listens: with --watch. Otherwise it gets no address
+    # and sends nothing, as a board in normal use.
+    ip, port = (local_ip(), a.udp_port) if a.watch else ("0.0.0.0", 0)
     run = Run(run_id)
     run.meta = {"run": run.id, "profile": a.profile, "series": a.series, "cutoff_mv": a.cutoff, "period_s": a.period, "note": a.note,
                 "commit": flash.get("commit", git("rev-parse", "--short", "HEAD")), "dirty": flash.get("dirty"),
                 "armed": datetime.datetime.now().isoformat(timespec="seconds"),
-                "fw": h.get("fw"), "elf": h.get("elf"), "host": f"{ip}:{a.udp_port}"}
+                "fw": h.get("fw"), "elf": h.get("elf"), "host": f"{ip}:{port}"}
     run.save_meta()
     usb = open(os.path.join(run.dir, "usb.log"), "a")
-    lines = command(ser, f"battest arm {a.profile} {a.cutoff} 0 {a.period} {run_id} {ip} {a.udp_port}",
+    lines = command(ser, f"battest arm {a.profile} {a.cutoff} 0 {a.period} {run_id} {ip} {port}",
                     r"armed|usage:", timeout=30, log=usb)
     if not any("armed" in l for l in lines):
         sys.exit("arming failed:\n" + "\n".join(lines[-5:]))
@@ -281,7 +284,10 @@ def follow(run, port):
 
 def cmd_watch(a):
     run = Run(a.run or latest_run())
-    follow(run, int(run.meta.get("host", f":{UDP_PORT}").split(":")[1]))
+    port = int(run.meta.get("host", f":{UDP_PORT}").split(":")[1])
+    if not port:
+        sys.exit("this run was armed without --watch: the board sends nothing over Wi-Fi; `collect` it over USB")
+    follow(run, port)
 
 
 def relabel(run, a):
@@ -665,7 +671,9 @@ def main():
     r.add_argument("--series", default="", help="compare with this series instead of the profile "
                                                 "(e.g. light-use: the pet was used during the run)")
     r.add_argument("--no-flash", action="store_true", help="the board already runs the battery-test build")
-    r.add_argument("--watch", action="store_true", help="stay and follow the run over Wi-Fi")
+    r.add_argument("--watch", action="store_true",
+                   help="stay and follow the run over Wi-Fi (the board then sends its records while its Wi-Fi "
+                        "is on, a little extra power; without it, it sends nothing)")
     r.add_argument("--udp-port", type=int, default=UDP_PORT)
     r.add_argument("--port")
     r.set_defaults(fn=cmd_run)
