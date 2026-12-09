@@ -324,10 +324,22 @@ def cmd_collect(a):
 
 
 # ------------------------------------------------------------------ report
+# The firmware's battery % curve (waveshare-s3-epaper-1.54.cc, kCellCurve):
+# this board's cell, measured by the listen run of 2026-12-09. 0% = 3.5 V.
+CELL_CURVE = [(4050, 100), (4025, 99), (4000, 97), (3975, 93), (3950, 90), (3925, 77), (3900, 72),
+              (3875, 67), (3850, 63), (3825, 55), (3800, 44), (3775, 34), (3750, 26), (3725, 21),
+              (3700, 18), (3675, 14), (3650, 11), (3625, 9), (3600, 7), (3575, 5), (3550, 3),
+              (3525, 1), (3500, 0)]
+
+
 def pct(mv):
-    """The firmware's own battery % curve (waveshare-s3-epaper-1.54.cc): rough."""
-    p = (-mv * mv + 9016 * mv - 19189000) / 10000
-    return max(0.0, min(100.0, p))
+    """% of the charge left at mv, as the firmware computes it."""
+    if mv >= CELL_CURVE[0][0]:
+        return 100.0
+    for (v0, p0), (v1, p1) in zip(CELL_CURVE[1:], CELL_CURVE):
+        if mv >= v0:
+            return p0 + (p1 - p0) * (mv - v0) / (v1 - v0)
+    return 0.0
 
 
 def mv_at(recs, hours):

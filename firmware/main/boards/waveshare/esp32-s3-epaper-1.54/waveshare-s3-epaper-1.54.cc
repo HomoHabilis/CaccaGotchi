@@ -81,9 +81,31 @@ static int BatteryAverageMv(int reads = 10) {
     return voltage / reads;
 }
 
+// CaccaGotchi: % of the charge left, from this board's 250 mAh cell as measured
+// (tools/battery, run 2026-12-09: wake word always on, ~55 mA, full to 3.5 V in
+// 4h04; the time elapsed at each voltage, at a near-constant load). 0% is 3.5 V,
+// where the battery test stops: below, a few minutes are left at most. The
+// generic curve used before put 3.70 V at 48%, this cell has ~18% left there.
+// Dozing loads the cell less, so it reads a little higher (a few % optimistic).
+static constexpr int kBatteryMah = 250;
+static const int16_t kCellCurve[][2] = {
+    {4050, 100}, {4025, 99}, {4000, 97}, {3975, 93}, {3950, 90}, {3925, 77}, {3900, 72},
+    {3875, 67},  {3850, 63}, {3825, 55}, {3800, 44}, {3775, 34}, {3750, 26}, {3725, 21},
+    {3700, 18},  {3675, 14}, {3650, 11}, {3625, 9},  {3600, 7},  {3575, 5},  {3550, 3},
+    {3525, 1},   {3500, 0},
+};
+
 static int BatteryPercentFromMv(int voltage) {
-    int percent = (-1 * voltage * voltage + 9016 * voltage - 19189000) / 10000;
-    return (percent > 100) ? 100 : (percent < 0) ? 0 : percent;
+    constexpr int n = sizeof(kCellCurve) / sizeof(kCellCurve[0]);
+    if (voltage >= kCellCurve[0][0]) return 100;
+    for (int i = 1; i < n; i++) {
+        if (voltage >= kCellCurve[i][0]) {
+            int v0 = kCellCurve[i][0], v1 = kCellCurve[i - 1][0];
+            int p0 = kCellCurve[i][1], p1 = kCellCurve[i - 1][1];
+            return p0 + (p1 - p0) * (voltage - v0) / (v1 - v0);
+        }
+    }
+    return 0;
 }
 
 // CaccaGotchi (battery): the device's power policy. The LED interface is used
@@ -426,9 +448,13 @@ class PowerPolicy : public Led {
         out->busy_pct = (int)(mode_us_[kBusy] * 100 / total);
         out->listen_pct = (int)(mode_us_[kListen] * 100 / total);
         out->rest_pct = 100 - out->busy_pct - out->listen_pct;
-        // Rough figures for this board (not measured): busy ~150 mA, listening
-        // for the wake word ~80 mA, resting with the wake word off ~15 mA.
-        out->est_ma = (int)((mode_us_[kBusy] * 150 + mode_us_[kListen] * 80 + mode_us_[kRest] * 15) / total);
+        // Listening for the wake word: ~55 mA, measured (battery test, 2026-12-09:
+        // 58 mA on average with 5% of the time talking). Talking (~130 mA) and
+        // resting with the wake word off (~15 mA) are still estimates.
+        out->est_ma = (int)((mode_us_[kBusy] * 130 + mode_us_[kListen] * 55 + mode_us_[kRest] * 15) / total);
+        // Before the last hour's trend is available: the charge left at that draw.
+        if (out->minutes_left == -1 && out->percent >= 0 && out->est_ma > 0)
+            out->minutes_left = out->percent * kBatteryMah * 60 / (100 * out->est_ma);
         return 1;
     }
 #endif
