@@ -54,6 +54,14 @@ spends most of its life). `battery_test.py list` prints every run by profile.
 `battery_test.py run --watch` stays and follows the run live over Wi-Fi
 (only while the board's Wi-Fi is on), if you want to see it.
 
+## This board
+
+A 250 mAh Li-ion cell (installed 2026-12-09). Its charger stops at full charge rather than
+holding the cell at 4.2 V: plugged in and full, the reading settles ~80 mV
+below the charging voltage (about 4.07 V on this board's ADC). The firmware
+counts the battery full once, on USB power, the voltage has not risen for 10
+minutes above 4.0 V.
+
 ## What the board does
 
 The battery-test build is the **release configuration** plus the dev

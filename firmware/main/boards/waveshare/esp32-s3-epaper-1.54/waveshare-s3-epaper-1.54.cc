@@ -323,12 +323,16 @@ class PowerPolicy : public Led {
     // the one-minute samples, so it changes at most once a minute.
     // - On battery the % only goes down (ADC noise and the voltage recovering
     //   after a sound must not make it climb and redraw the e-paper).
-    // - On USB power: charging until the charger holds the cell full
-    //   (>= kFullMv and no longer rising), then full. While charging the cell
+    // - On USB power: charging while the voltage rises, full once it has not
+    //   risen for 10 minutes above kChargedMinMv. This board's charger stops
+    //   at full charge (the cell then settles ~80 mV lower, the board runs
+    //   from USB) rather than holding the cell at 4.2 V: waiting for kFullMv
+    //   showed "Charging 94%" forever. While charging the cell
     //   reads above its resting voltage, so kChargeOffsetMv comes off before
     //   the % curve, it stays at 99 at most and only goes up.
     // - No cell (below 3 V): no icon.
     static constexpr int kChargeOffsetMv = 60;
+    static constexpr int kChargedMinMv = 4000;  // below: not rising, but not full either
     static int GetBatteryIcon(int* percent) {
         static int shown_state = PET_BATT_NONE, shown_pct = -1;
         std::lock_guard<std::mutex> lock(stats_mutex_);
@@ -346,7 +350,7 @@ class PowerPolicy : public Led {
             pct = BatteryPercentFromMv(mv);
         } else {
             bool rising = n_samples_ < 10 || SlopeMvPerMin(10) >= kStillRisingMvPerMin;
-            state = mv >= kFullMv && !rising ? PET_BATT_FULL : PET_BATT_CHARGING;
+            state = mv >= kChargedMinMv && !rising ? PET_BATT_FULL : PET_BATT_CHARGING;
             pct = state == PET_BATT_FULL ? 100 : std::min(99, BatteryPercentFromMv(mv - kChargeOffsetMv));
         }
         if (state != shown_state || shown_pct < 0) {
