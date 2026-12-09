@@ -71,6 +71,27 @@ Reading it:
   speaking"; barge-in comes from the server's voice detection in realtime
   mode.
 
+## Results on the board (V2, 2026-12-09)
+
+Dev build `--dev --pcm --aec`, `rec 8 test` (popup, spoken digits, success
+at the default volume), recording run through the bench in QEMU 20261109
+(`FD_HIGH_PERF`, NLP very aggressive, same as the firmware):
+
+- **The loopback works**: the right channel carries the playback (-19.6
+  dBFS) and the echo reaches the mic 1.7 ms later (cross-correlation peak
+  +41 samples at 24 kHz): causal and short, well inside the AEC's filter.
+- Echo at the mic: -20.6 dBFS while playing, peaks at -1.4 dBFS (no
+  sample clipped, but loud sounds come close).
+- After the AEC: -52.9 dBFS, **32.3 dB of echo removed**. Frames above
+  -40 dBFS: 67% before, **1% after** (the first ~0.5 s while the filter
+  converges). Better than the simulated base case (4%): the real speaker
+  distorts less than the model.
+- So the server should not take the pet's own voice for the user; barge-in
+  by talking is worth testing live (step 4 below).
+
+Not checked yet: talking over the pet in a real conversation, and the AFE
+task's CPU share on the chip while it runs.
+
 ## Cost
 
 - CPU: Espressif's S3 figures for the AEC alone: `FD_HIGH_PERF` 8.1 ms per
