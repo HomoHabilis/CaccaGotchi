@@ -109,6 +109,10 @@ static struct {
     uint32_t now_ms, last_input_ms, next_frame_ms, last_save_ms, bubble_until;
     int frame;
     bool dirty;
+    /* battery: the device dozes (pet_ui_set_dozing); shown_sig is what the
+     * home screen showed at its last draw (visible_sig) */
+    bool dozing;
+    uint32_t shown_sig;
 
     /* animation */
     anim_t anim;
@@ -326,7 +330,10 @@ static void update_top(void)
     lv_label_set_text(ui.top_left, buf);
     int h, m;
     local_hm(now_s(), &h, &m);
-    if (now_s() < PET_MIN_VALID_TIME) snprintf(buf, sizeof buf, "--:--");
+    /* dozing: the screen is not redrawn every minute, so a clock would show the
+     * wrong time; the pet sleeps until a button wakes the device */
+    if (ui.dozing) snprintf(buf, sizeof buf, "Zzz");
+    else if (now_s() < PET_MIN_VALID_TIME) snprintf(buf, sizeof buf, "--:--");
     else snprintf(buf, sizeof buf, "%02d:%02d", h, m);
     lv_label_set_text(ui.top_right, buf);
     if (needs_attention() && (ui.frame & 1)) lv_obj_remove_flag(ui.attn, LV_OBJ_FLAG_HIDDEN);
@@ -1095,8 +1102,9 @@ static void handle_events(void)
             if (ui.screen != SCR_ANIM) go_home();
             continue;
         }
-        if (e == PET_EV_NEEDS_POTTY || e == PET_EV_ACCIDENT || e == PET_EV_SICK || e == PET_EV_HUNGRY ||
-            e == PET_EV_THIRSTY)
+        /* never while the pet sleeps (the platform also keeps quiet at night) */
+        if ((e == PET_EV_NEEDS_POTTY || e == PET_EV_ACCIDENT || e == PET_EV_SICK || e == PET_EV_HUNGRY ||
+             e == PET_EV_THIRSTY) && !ui.pet.asleep)
             beep(PET_BEEP_ATTENTION);
         if (e == PET_EV_HATCHED || e == PET_EV_GREW) beep(PET_BEEP_HAPPY);
         if (ui.screen == SCR_HOME) say(event_text(e), 3500);
@@ -1227,6 +1235,43 @@ static bool quiet_now;
 
 bool pet_ui_quiet(void) { return quiet_now; }
 
+/* What the home screen shows, apart from the idle animation: while dozing it is
+ * redrawn only when this changes. */
+static uint32_t visible_sig(void)
+{
+    const pet_t *p = &ui.pet;
+    uint32_t s = p->stage;
+    s = s * 31u + (uint32_t)pet_mood(p);
+    s = s * 31u + p->floor_poops;
+    s = s * 31u + p->asleep;
+    s = s * 31u + needs_attention();
+    s = s * 31u + (p->golden_poops >= 5);
+    s = s * 31u + is_night();
+    s = s * 31u + pet_age_days(p, now_s());
+    s = s * 31u + (uint32_t)pet_lang;
+    return s;
+}
+
+void pet_ui_set_dozing(bool dozing)
+{
+    if (ui.dozing == dozing) return;
+    ui.dozing = dozing;
+    ui.dirty = true; /* the clock or "Zzz" in the top bar */
+    if (!dozing) ui.next_frame_ms = ui.now_ms; /* the animation resumes at once */
+}
+
+bool pet_ui_dozing(void) { return ui.dozing; }
+
+int pet_ui_screen_kind(void)
+{
+    switch (ui.screen) {
+    case SCR_HOME:
+    case SCR_ANIM: return 0;
+    case SCR_GAME: return 1;
+    default: return 2;
+    }
+}
+
 void pet_ui_tick(uint32_t ms)
 {
     ui.now_ms = ms;
@@ -1259,7 +1304,12 @@ void pet_ui_tick(uint32_t ms)
     quiet_now = quiet_for >= QUIET_AFTER_MS;
     if (quiet_now && period < QUIET_FRAME_MS) period = QUIET_FRAME_MS;
     else if ((int32_t)(ui.next_frame_ms - ms) > (int32_t)period) ui.next_frame_ms = ms; /* woke up */
-    if ((int32_t)(ms - ui.next_frame_ms) >= 0) {
+    if (ui.dozing && ui.screen == SCR_HOME) {
+        /* battery: no idle animation while the device dozes; draw only when
+         * something the owner would see has changed */
+        ui.next_frame_ms = ms + period;
+        if (visible_sig() != ui.shown_sig) ui.dirty = true;
+    } else if ((int32_t)(ms - ui.next_frame_ms) >= 0) {
         ui.next_frame_ms = ms + period;
         ui.frame++;
         if (ui.screen == SCR_HOME) ui.dirty = true;
@@ -1267,6 +1317,7 @@ void pet_ui_tick(uint32_t ms)
     if (ui.dirty && ui.screen == SCR_HOME) {
         update_top();
         draw_scene();
+        ui.shown_sig = visible_sig();
     }
     ui.dirty = false;
     if (ms - ui.last_save_ms > SAVE_EVERY_MS) save();

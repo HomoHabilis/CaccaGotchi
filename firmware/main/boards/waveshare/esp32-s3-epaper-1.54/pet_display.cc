@@ -145,6 +145,28 @@ void PlatformSaveVolume(int volume) {
     Application::GetInstance().GetAudioService().PlaySound(Lang::Sounds::OGG_POPUP);
 }
 
+// Night hours (local time), the same as the wake word's "off at night". Before
+// the first clock sync the time is unknown: counted as day.
+bool NightNow() {
+    time_t now = time(nullptr);
+    struct tm tm_now;
+    localtime_r(&now, &tm_now);
+    return tm_now.tm_year + 1900 >= 2020 &&
+           (tm_now.tm_hour >= CACCAGOTCHI_NIGHT_FROM_H || tm_now.tm_hour < CACCAGOTCHI_NIGHT_TO_H);
+}
+
+// Attention sound: the pet just started needing the owner (hungry, thirsty,
+// potty, sick, accident). pet_ui already skips it while the pet sleeps; here
+// it also stays quiet in the night hours and never plays over a conversation
+// or an update. Only this sound: button clicks and game sounds stay silent.
+void PlatformBeep(pet_beep_t kind) {
+    if (kind != PET_BEEP_ATTENTION || NightNow()) return;
+    auto& app = Application::GetInstance();
+    if (app.GetDeviceState() != kDeviceStateIdle) return;
+    ESP_LOGI(TAG, "Attention beep");
+    app.GetAudioService().PlaySound(Lang::Sounds::OGG_EXCLAMATION);
+}
+
 int PlatformPower(pet_power_t* out) { return PetDisplay::get_power ? PetDisplay::get_power(out) : 0; }
 
 // The owner confirmed "Reset Wi-Fi" (pet_ui saved the pet already). Runs in the
@@ -339,14 +361,8 @@ bool PetDisplay::VoiceAllowedNow() {
         case PET_WAKE_AUTO_NIGHT_OFF:
         case PET_WAKE_NIGHT_OFF: {
             if (WakeMode() == PET_WAKE_AUTO_NIGHT_OFF && !voice_ready) return false;
-            // XiaoZhi sets the system clock to local time; before the first
-            // sync the clock is unknown, so count it as day.
-            time_t now = time(nullptr);
-            struct tm tm_now;
-            localtime_r(&now, &tm_now);
-            bool night = tm_now.tm_year + 1900 >= 2020 &&
-                         (tm_now.tm_hour >= CACCAGOTCHI_NIGHT_FROM_H || tm_now.tm_hour < CACCAGOTCHI_NIGHT_TO_H);
-            return !night;
+            // XiaoZhi sets the system clock to local time
+            return !NightNow();
         }
         default: return true;
     }
@@ -367,7 +383,7 @@ void PetDisplay::SetupUI() {
         .utc_offset_min = PlatformUtcOffset,
         .load = PlatformLoad,
         .save = PlatformSave,
-        .beep = nullptr,
+        .beep = PlatformBeep,
         .random = PlatformRandom,
         // e-paper: a partial refresh every 2 s keeps the pet alive without
         // constant flicker
@@ -416,6 +432,18 @@ void PetDisplay::TickFast() {
         lv_timer_ready(tick_timer_);
     }
 }
+
+void PetDisplay::SetDozing(bool dozing) {
+    if (instance_ == nullptr) return;
+    DisplayLockGuard lock(instance_);
+    if (pet_ui_dozing() == dozing) return;
+    ESP_LOGI(TAG, "Pet screen %s", dozing ? "dozing: redraws only on change" : "awake");
+    pet_ui_set_dozing(dozing);
+    if (!dozing) instance_->TickFast();
+}
+
+// LVGL task, lock held (called from the flush).
+int PetDisplay::ScreenKind() { return pet_ui_screen_kind(); }
 
 void PetDisplay::Button(pet_button_t button, pet_press_t press) {
     if (on_user_activity) on_user_activity();  // wakes the device from a doze

@@ -102,6 +102,14 @@ void pet_ui_tick(uint32_t ms);
  * screen but the pet, no recent button): the platform may then call
  * pet_ui_tick less often (once a second is enough) to save battery. */
 bool pet_ui_quiet(void);
+/* Battery: the device dozes (Wi-Fi and wake word off). The idle animation
+ * stops, "Zzz" replaces the clock, and the home screen is redrawn only when
+ * something it shows changes (mood, poops, "!", night, age...). */
+void pet_ui_set_dozing(bool dozing);
+bool pet_ui_dozing(void);
+/* What kind of screen is up: 0 home (with its action animations), 1 the game,
+ * 2 a menu, page or notice. A change is a good time for a full e-paper refresh. */
+int pet_ui_screen_kind(void);
 void pet_ui_button(pet_button_t btn, pet_press_t press);
 
 /* Run an action as if chosen from the menu, with its animation. For MCP

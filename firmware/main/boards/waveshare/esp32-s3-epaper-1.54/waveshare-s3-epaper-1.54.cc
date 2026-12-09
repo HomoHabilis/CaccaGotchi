@@ -393,10 +393,12 @@ class PowerPolicy : public Led {
             PetDisplay::voice_ready = false;
             wifi.StopStation();
             wifi_off_ = true;
+            PetDisplay::SetDozing(true);
         } else if (!doze && wifi_off_) {
             ESP_LOGI(TAG, "Auto listening: waking up, Wi-Fi on");
             PetDisplay::hide_network_notices = true;
             wifi_off_ = false;
+            PetDisplay::SetDozing(false);
             resuming_ = true;
             resume_started_us_ = now;
             wifi.StartStation();

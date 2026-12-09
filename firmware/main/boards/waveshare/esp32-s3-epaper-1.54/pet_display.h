@@ -30,6 +30,8 @@ public:
     void SetTheme(Theme* theme) override {}
     void SetHideSubtitle(bool hide) override {}
     bool IsMonochrome() const override { return true; }
+    // e-paper driver: a full refresh when the kind of screen changes.
+    int ScreenKind() override;
 
     // Button presses from the board, called from the button task.
     void Button(pet_button_t button, pet_press_t press);
@@ -69,6 +71,10 @@ public:
     static void (*on_user_activity)();
     static std::atomic<bool> voice_ready;
     static std::atomic<bool> hide_network_notices;
+    // The board's power policy: the device dozes (Wi-Fi and wake word off).
+    // The pet stops its idle animation, hides the clock and redraws only
+    // when something it shows changes. Any task.
+    static void SetDozing(bool dozing);
 
 private:
     static PetDisplay* instance_;

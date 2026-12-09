@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 #include <esp_lcd_panel_io.h>
 #include <freertos/FreeRTOS.h>
 #include <vector>
@@ -87,17 +88,59 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
             buffer++;
         }
     }
+    // CaccaGotchi (battery): LVGL redraws whenever a widget is touched, even
+    // with the same pixels (a label set to the same text). The panel keeps
+    // its image without power, so a frame identical to the one shown is not
+    // sent at all.
+    const int len = driver->lcd_spi_data.buffer_len;
+    int kind = driver->ScreenKind();
+    if (memcmp(driver->buffer, driver->shown_, len) == 0) {
+        driver->shown_kind_ = kind;
+        lv_disp_flush_ready(disp);
+        return;
+    }
+    // CaccaGotchi (ghosting): partial refreshes leave a faint trace of what
+    // was there before, which builds up. A full refresh (the panel flashes
+    // black and white) cleans it: after every CONFIG_CACCAGOTCHI_EPD_FULL_EVERY
+    // partial ones, and whenever the kind of screen changes (home, game, a
+    // menu), where most of the screen changes at once.
+    bool full = (driver->kind_known_ && kind != driver->shown_kind_) ||
+                (CONFIG_CACCAGOTCHI_EPD_FULL_EVERY > 0 && driver->partials_ >= CONFIG_CACCAGOTCHI_EPD_FULL_EVERY);
+    driver->shown_kind_ = kind;
+    driver->kind_known_ = true;
 #if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
-    // CaccaGotchi: same steps as EPD_DisplayPart(), timed one by one
-    int64_t t1 = esp_timer_get_time();
-    driver->EPD_SendCommand(0x24);
-    driver->writeBytes(driver->buffer, 5000);
-    int64_t t2 = esp_timer_get_time();
-    driver->EPD_TurnOnDisplayPart();
+    int64_t t1 = esp_timer_get_time(), t2 = t1;
+#endif
+    if (full) {
+        driver->EPD_FullRefresh();  // wakes the panel too
+        driver->partials_ = 0;
+    } else {
+        if (driver->panel_asleep_) driver->EPD_Wake();
+#if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
+        t1 = esp_timer_get_time();
+#endif
+        // same steps as EPD_DisplayPart(), timed one by one
+        driver->EPD_SendCommand(0x24);
+        driver->writeBytes(driver->buffer, len);
+#if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
+        t2 = esp_timer_get_time();
+#endif
+        driver->EPD_TurnOnDisplayPart();
+        driver->partials_++;
+    }
+    memcpy(driver->shown_, driver->buffer, len);
+#if CONFIG_CACCAGOTCHI_EPD_SLEEP
+    // the panel sleeps once nothing has been drawn for a while
+    if (driver->sleep_timer_) {
+        lv_timer_reset(driver->sleep_timer_);
+        lv_timer_resume(driver->sleep_timer_);
+    }
+#endif
+#if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
     int64_t t3 = esp_timer_get_time();
 #if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING
-    ESP_LOGI(TAG, "EPD_REFRESH type=partial n=%lu t_ms=%lld draw_us=%lld spi_us=%lld busy_us=%lld",
-             (unsigned long) frame_no, t0 / 1000, t1 - t0, t2 - t1, t3 - t2);
+    ESP_LOGI(TAG, "EPD_REFRESH type=%s n=%lu t_ms=%lld draw_us=%lld spi_us=%lld busy_us=%lld",
+             full ? "full" : "partial", (unsigned long) frame_no, t0 / 1000, t1 - t0, t2 - t1, t3 - t2);
 #endif
 #if CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
     static unsigned char b64[6700];
@@ -108,10 +151,42 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
                (int) b64_len, b64);
     }
 #endif
-#else
-    driver->EPD_DisplayPart();
 #endif
     lv_disp_flush_ready(disp);
+}
+
+// CaccaGotchi (battery): the panel's deep sleep (mode 1: keeps its RAM, so the
+// next update can still be partial) once nothing has been drawn for
+// kPanelSleepMs. Waking it takes a hardware reset and its settings again.
+static constexpr uint32_t kPanelSleepMs = 3000;
+
+void CustomLcdDisplay::SleepTimerCb(lv_timer_t *timer) {
+    // LVGL task, lock held: never at the same time as a flush
+    CustomLcdDisplay *driver = (CustomLcdDisplay *) lv_timer_get_user_data(timer);
+    lv_timer_pause(timer);
+    if (!driver->panel_asleep_) driver->EPD_Sleep();
+}
+
+void CustomLcdDisplay::EPD_Sleep() {
+    EPD_SendCommand(0x10);  // DEEP_SLEEP_MODE
+    EPD_SendData(0x01);     // mode 1, RAM kept
+    panel_asleep_ = true;
+}
+
+void CustomLcdDisplay::EPD_Wake() {
+    EPD_Reset();
+    EPD_Config();
+    EPD_PartialSetup();
+    panel_asleep_ = false;
+}
+
+// The boot sequence again: full waveform, both RAMs set to the frame (the
+// partial waveform compares with them), then back to partial mode.
+void CustomLcdDisplay::EPD_FullRefresh() {
+    EPD_Init();
+    EPD_DisplayPartBaseImage();
+    EPD_Init_Partial();
+    panel_asleep_ = false;
 }
 
 CustomLcdDisplay::CustomLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel, 
@@ -157,6 +232,14 @@ CustomLcdDisplay::CustomLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_p
     EPD_Display();
     EPD_DisplayPartBaseImage();
     EPD_Init_Partial(); // 局部刷新初始化
+    // CaccaGotchi: the panel shows white now
+    shown_ = (uint8_t *) heap_caps_malloc(lcd_spi_data.buffer_len, MALLOC_CAP_SPIRAM);
+    assert(shown_);
+    memcpy(shown_, buffer, lcd_spi_data.buffer_len);
+#if CONFIG_CACCAGOTCHI_EPD_SLEEP
+    sleep_timer_ = lv_timer_create(SleepTimerCb, kPanelSleepMs, this);
+    lv_timer_pause(sleep_timer_);
+#endif
 
     lvgl_port_unlock();
     if (display_ == nullptr) {
@@ -369,7 +452,9 @@ void CustomLcdDisplay::EPD_TurnOnDisplayPart() {
     read_busy();
 }
 
-void CustomLcdDisplay::EPD_Init() {
+// CaccaGotchi: EPD_Init and EPD_Init_Partial split into steps, so that waking
+// the panel from deep sleep (EPD_Wake) can redo them; same commands, same order.
+void CustomLcdDisplay::EPD_Reset() {
     set_rst_1();
     vTaskDelay(pdMS_TO_TICKS(50));
     set_rst_0();
@@ -378,9 +463,18 @@ void CustomLcdDisplay::EPD_Init() {
     vTaskDelay(pdMS_TO_TICKS(50));
 
     read_busy();
+}
+
+void CustomLcdDisplay::EPD_Init() {
+    EPD_Reset();
     EPD_SendCommand(0x12); // SWRESET
     read_busy();
 
+    EPD_Config();
+    EPD_SetLut(WF_Full_1IN54);
+}
+
+void CustomLcdDisplay::EPD_Config() {
     EPD_SendCommand(0x01); // Driver output control
     EPD_SendData(0xC7);
     EPD_SendData(0x00);
@@ -403,8 +497,6 @@ void CustomLcdDisplay::EPD_Init() {
 
     EPD_SetCursor(0, Height - 1);
     read_busy();
-
-    EPD_SetLut(WF_Full_1IN54);
 }
 
 void CustomLcdDisplay::EPD_Clear() {
@@ -431,15 +523,11 @@ void CustomLcdDisplay::EPD_DisplayPartBaseImage() {
 }
 
 void CustomLcdDisplay::EPD_Init_Partial() {
-    set_rst_1();
-    vTaskDelay(pdMS_TO_TICKS(50));
-    set_rst_0();
-    vTaskDelay(pdMS_TO_TICKS(20));
-    set_rst_1();
-    vTaskDelay(pdMS_TO_TICKS(50));
+    EPD_Reset();
+    EPD_PartialSetup();
+}
 
-    read_busy();
-
+void CustomLcdDisplay::EPD_PartialSetup() {
     EPD_SetLut(WF_PARTIAL_1IN54_0);
 
     EPD_SendCommand(0x37);
