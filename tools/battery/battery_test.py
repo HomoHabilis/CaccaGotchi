@@ -451,8 +451,9 @@ def wakeups(body):
     check turns Wi-Fi on for about a minute) are left out.
     Returns (episodes, minutes awake, minutes talking) after the first doze."""
     asleep_at = next((i for i, r in enumerate(body) if r["listen"] + r["busy"] == 0), None)
-    if asleep_at is None:
-        return 0, 0.0, 0.0
+    if asleep_at is None:  # never dozed (profile listen): only the talking counts
+        talk = sum(r["busy"] / 100 * (r["t"] - p_t) / 60 for p_t, r in zip([0] + [b["t"] for b in body], body))
+        return 0, 0.0, round(talk, 1)
     n, awake, talk, ep = 0, 0.0, 0.0, 0.0
     for prev, r in zip(body[asleep_at:], body[asleep_at + 1:]):
         dt = (r["t"] - prev["t"]) / 60
