@@ -1,0 +1,2 @@
+run,date,profile,series,commit,note,started_full,end,hours,mv_per_h,slope_se,vs_prev,window_mv,quick_min,start_mv,end_mv,mv_6h,mv_12h,mv_24h,projected_h,busy_pct,listen_pct,rest_pct,wifi_pct,wakeups,awake_min,talk_min,buttons,talks,reboots,doze_min,cutoff_mv,fw,elf
+1796826880,2026-12-09,listen,,fca9abe+,"listen to cutoff; full by hand: charger stopped 15:31 (4158 -> 4080 mV, flat since), board restarted by a flash so it could not flag it",1,cutoff,4.07,-150.22,26.45,,4098,240,4046,3483,,,,4.07,4.7,93.9,1.4,100.0,0,0.0,11.5,0,0,0,5,3500,99.0.0,52ccb7131

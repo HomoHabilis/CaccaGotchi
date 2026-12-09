@@ -515,7 +515,7 @@ def summarize(run, quick_min=QUICK_MIN):
         "quick_min": min(quick_min, round(win[-1]["t"] / 60)) if win else 0,
         "start_mv": body[0]["mv"], "end_mv": body[-1]["mv"],
         "mv_6h": mv_at(body, 6), "mv_12h": mv_at(body, 12), "mv_24h": mv_at(body, 24),
-        "projected_h": t_end if end == "cutoff" else projected,
+        "projected_h": round(t_end, 2) if end == "cutoff" else projected,
         "busy_pct": round(sum(r["busy"] for r in body) / k, 1),
         "listen_pct": round(sum(r["listen"] for r in body) / k, 1),
         "rest_pct": round(100 - sum(r["busy"] + r["listen"] for r in body) / k, 1),
