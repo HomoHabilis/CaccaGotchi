@@ -35,6 +35,12 @@ What a run measures:
 - **Battery life** (`hours`, `end=cutoff`): only when the run went all the
   way to 3.5 V (a day or more). Do it now and then.
 
+Before the first run on a board, `tools/battery/check_log_area.py` (reads
+only) checks that the log area is free: past the end of the app stored in the
+spare slot. To try the whole chain quickly: `run`, unplug a few minutes,
+plug back in, `collect --dry` (prints the report and what the log holds,
+projected to 24 hours, without writing the results).
+
 Profile `rest` by default (never touched: the doze floor, where the battery
 spends most of its life). `battery_test.py list` prints every run by profile.
 `battery_test.py run --watch` stays and follows the run live over Wi-Fi

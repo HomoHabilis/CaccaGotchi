@@ -343,6 +343,8 @@ void StartRun() {
     int64_t now = esp_timer_get_time();
     start_us_ = now;
     cfg_.state = kRunning;
+    // read now, not at "arm": right after flashing the pet settings may not be loaded yet
+    if (battery_hooks.doze_minutes) cfg_.doze_min = battery_hooks.doze_minutes();
     SaveConfig();
     if (battery_hooks.mode_us) battery_hooks.mode_us(last_mode_us_);
     ApplyOverrides();

@@ -300,7 +300,7 @@ def cmd_collect(a):
     if run.header.get("run") != run.id:
         sys.exit(f"the board holds another run ({lines[0] if lines else 'nothing'}), not {run.id}")
     print(f"{len(run.records)} records read over USB (state {run.header.get('state')}).")
-    report(run)
+    report(run, a.minutes, a.dry)
 
 
 # ------------------------------------------------------------------ report
@@ -470,8 +470,32 @@ def summarize(run, quick_min=QUICK_MIN):
     }
 
 
-def report(run, quick_min=QUICK_MIN):
+def storage(run):
+    """What the log really holds, and where that leads (64 KB of 16-byte records)."""
+    recs = run.sorted()
+    if len(recs) < 2:
+        return
+    cap = 64 * 1024 // 16
+    first = [r for r in recs if r["t"] <= 6 * 3600]
+    per_min_fine = (len(first) - 1) / max(1, first[-1]["t"] / 60)
+    later = [r for r in recs if r["t"] > 6 * 3600]
+    per_min_late = (len(later) - 1) / max(1, (later[-1]["t"] - later[0]["t"]) / 60) if len(later) > 2 else 1 / 5
+    day = per_min_fine * 360 + per_min_late * (24 * 60 - 360)
+    full_h = (360 + (cap - per_min_fine * 360) / per_min_late) / 60
+    print(f"\nstorage: {len(recs)} records ({len(recs) * 16} bytes, {len(recs) / cap:.1%} of the log) "
+          f"over {recs[-1]['t'] / 60:.0f} min; {per_min_fine:.2f} records/min in the first 6 h "
+          f"-> 24 h = {day:.0f} records ({day * 16 / 1024:.1f} KB, {day / cap:.0%}); full after ~{full_h:.0f} h")
+
+
+def report(run, quick_min=QUICK_MIN, dry=False):
+    storage(run)
     s = summarize(run, quick_min)
+    if dry:
+        print("\n(dry: nothing written)")
+        for k in ("started_full", "end", "hours", "mv_per_h", "slope_se", "quick_min", "start_mv", "end_mv",
+                  "listen_pct", "busy_pct", "wifi_pct", "reboots"):
+            print(f"  {k:>12}: {s[k]}")
+        return
     s["vs_prev"] = vs_prev(s, load_results())
     os.makedirs(RUNS, exist_ok=True)
     name = f"{s['date']}_{series(s)}_{s['run']}"
@@ -565,7 +589,7 @@ def esc(s):
 
 
 def cmd_report(a):
-    report(Run(a.run or latest_run()), a.minutes)
+    report(Run(a.run or latest_run()), a.minutes, a.dry)
 
 
 def cmd_list(a):
@@ -594,6 +618,7 @@ def main():
         p.add_argument("run", nargs="?")
         p.add_argument("--port")
         p.add_argument("--minutes", type=int, default=QUICK_MIN, help="drain rate window (report)")
+        p.add_argument("--dry", action="store_true", help="print the report, write nothing (smoke tests)")
         p.set_defaults(fn=fn)
     sub.add_parser("list").set_defaults(fn=cmd_list)
     a = ap.parse_args()
