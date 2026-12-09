@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Battery test: how long the board lasts on its battery, run after run.
+"""Battery test: how fast, and how long, the board runs on its battery.
 
-  tools/battery/battery_test.py run [--profile daily] [--note "what changed"]
+  tools/battery/battery_test.py run [--profile rest] [--note "what changed"]
       builds and flashes the battery-test firmware (tools/dev/build.sh --battery),
-      arms the test, waits for the battery to be full, tells you to unplug,
-      then follows the run over Wi-Fi until the board reports the end and
-      writes the report. Leave it running (it keeps the Mac awake).
-  tools/battery/battery_test.py watch      follow the current run again (Mac slept, script stopped)
-  tools/battery/battery_test.py collect    after the run, board plugged in: read the log over USB
-  tools/battery/battery_test.py report [RUN]   redo the report of a run (default: the latest)
-  tools/battery/battery_test.py list       every saved run, comparable by profile
+      arms the test and exits. Leave the board plugged in until the top bar's
+      battery icon is full (charging text gone), then unplug: the test starts
+      on its own and the board records until it is plugged back in (or the
+      battery reaches the cutoff, where it powers off). No script, no Mac needed.
+  tools/battery/battery_test.py collect
+      board plugged back in: ends the test, reads the log over USB, writes the
+      report. 4 hours unplugged are enough to compare two builds; longer adds
+      the long-run figures, and the battery life if it reached the cutoff.
+  tools/battery/battery_test.py watch      optional: follow a run live over Wi-Fi
+  tools/battery/battery_test.py report [RUN] [--minutes N]   redo a run's report
+  tools/battery/battery_test.py list       every saved run, by profile
 
-The board records the battery voltage every --period seconds to flash, so
-nothing is lost if the Mac misses the Wi-Fi packets: `collect` reads it all.
 Results go to tools/battery/runs/ (one CSV per run) and tools/battery/results.csv
 (one line per run); commit them so the next optimisation is compared against
 them. See tools/battery/README.md.
@@ -24,6 +26,7 @@ import csv
 import datetime
 import glob
 import json
+import math
 import os
 import re
 import socket
@@ -38,9 +41,12 @@ RUNS = os.path.join(HERE, "runs")
 RESULTS = os.path.join(HERE, "results.csv")
 UDP_PORT = 5556
 FLAGS = {"wake": 1, "wifi": 2, "usb": 4, "boot": 8, "night": 16, "start": 32, "end": 64}
-RESULT_FIELDS = ["run", "date", "profile", "commit", "note", "end", "hours", "start_mv", "end_mv",
-                 "mv_6h", "mv_12h", "mv_24h", "mv_per_h", "projected_h", "busy_pct", "listen_pct",
-                 "rest_pct", "wifi_pct", "buttons", "talks", "reboots", "doze_min", "cutoff_mv", "fw", "elf"]
+QUICK_MIN = 240  # the drain rate is measured over the first 4 hours (README: precision)
+RESULT_FIELDS = ["run", "date", "profile", "commit", "note", "started_full", "end", "hours",
+                 "mv_per_h", "slope_se", "vs_prev", "window_mv", "quick_min",
+                 "start_mv", "end_mv", "mv_6h", "mv_12h", "mv_24h", "projected_h",
+                 "busy_pct", "listen_pct", "rest_pct", "wifi_pct", "buttons", "talks", "reboots",
+                 "doze_min", "cutoff_mv", "fw", "elf"]
 
 
 # ------------------------------------------------------------------ parsing
@@ -176,7 +182,6 @@ def git(*args):
 
 # ------------------------------------------------------------------ run
 def cmd_run(a):
-    caffeinate()
     os.makedirs(WORK, exist_ok=True)
     if not a.no_flash:
         info = {"commit": git("rev-parse", "--short", "HEAD"), "dirty": bool(git("status", "--porcelain", "firmware", "pet"))}
@@ -198,46 +203,38 @@ def cmd_run(a):
         time.sleep(3)
     if not h:
         sys.exit("the board does not answer `battest`: flash the battery-test build (drop --no-flash)")
+    if h.get("state") == "running":
+        sys.exit("a test is running on the board: `collect` it first")
     run_id = int(time.time())
     ip = local_ip()
     run = Run(run_id)
-    run.meta = {"run": run.id, "profile": a.profile, "cutoff_mv": a.cutoff, "max_hours": a.hours,
-                "period_s": a.period, "note": a.note, "commit": flash.get("commit", git("rev-parse", "--short", "HEAD")),
-                "dirty": flash.get("dirty"), "armed": datetime.datetime.now().isoformat(timespec="seconds"),
+    run.meta = {"run": run.id, "profile": a.profile, "cutoff_mv": a.cutoff, "period_s": a.period, "note": a.note,
+                "commit": flash.get("commit", git("rev-parse", "--short", "HEAD")), "dirty": flash.get("dirty"),
+                "armed": datetime.datetime.now().isoformat(timespec="seconds"),
                 "fw": h.get("fw"), "elf": h.get("elf"), "host": f"{ip}:{a.udp_port}"}
     run.save_meta()
     usb = open(os.path.join(run.dir, "usb.log"), "a")
-    lines = command(ser, f"battest arm {a.profile} {a.cutoff} {a.hours} {a.period} {run_id} {ip} {a.udp_port}",
-                    r"armed: unplug|usage:", timeout=30, log=usb)
+    lines = command(ser, f"battest arm {a.profile} {a.cutoff} 0 {a.period} {run_id} {ip} {a.udp_port}",
+                    r"armed|usage:", timeout=30, log=usb)
     if not any("armed" in l for l in lines):
         sys.exit("arming failed:\n" + "\n".join(lines[-5:]))
-    print(f"run {run_id} armed ({a.profile}, cutoff {a.cutoff} mV). Charging...")
-    if not a.no_wait_full:
-        wait_full(ser, usb)
-    notify("Battery full. Unplug the board now")
-    while True:  # the port vanishes once unplugged
-        try:
-            if not ser.read(1024) and not os.path.exists(ser.port):
+    print(f"""
+run {run_id} armed (profile {a.profile}).
+
+  1. Leave the board plugged in until the battery icon in its top bar is full
+     (the "Charging NN%" text gives way to the pet's name again).
+  2. Unplug it: the test starts on its own. Nothing needs to run on the Mac.
+  3. At least 4 hours later (longer is fine: it keeps recording), plug it back
+     in and run:  tools/battery/battery_test.py collect
+""")
+    if a.watch:
+        while True:  # the port vanishes once unplugged
+            try:
+                if not ser.read(1024) and not os.path.exists(ser.port):
+                    break
+            except Exception:
                 break
-        except Exception:
-            break
-    print("unplugged: the test runs on the board. Following it over Wi-Fi.")
-    follow(run, a.udp_port)
-
-
-def wait_full(ser, usb):
-    """Charged: the charger holds the cell (>= 4150 mV, flat for 10 minutes)."""
-    hist = []
-    while True:
-        h = status(ser)
-        mv = int(h["mv"]) if h else 0
-        hist.append(mv)
-        flat = len(hist) >= 10 and max(hist[-10:]) - min(hist[-10:]) <= 8
-        print(f"  {datetime.datetime.now():%H:%M} {mv} mV{'  (full)' if mv >= 4150 and flat else ''}", flush=True)
-        usb.write(f"charging mv={mv}\n")
-        if mv >= 4150 and flat:
-            return
-        time.sleep(60)
+        follow(run, a.udp_port)
 
 
 def caffeinate():
@@ -290,6 +287,13 @@ def cmd_collect(a):
     run = Run(a.run or latest_run())
     ser = open_port(a.port)
     usb = open(os.path.join(run.dir, "usb.log"), "a")
+    h = status(ser)
+    if not h:
+        sys.exit("the board does not answer `battest` (not the battery-test build?)")
+    if h.get("state") == "armed":
+        sys.exit("the test never started: the board was not unplugged since `run`")
+    if h.get("state") == "running":
+        command(ser, "battest end", r"battery test over", timeout=30, log=usb)
     lines = command(ser, "battest dump", r"BTEND", timeout=120, log=usb)
     for l in lines:
         run.feed(l)
@@ -314,21 +318,134 @@ def mv_at(recs, hours):
     return ""
 
 
-def summarize(run):
+def fit(pts, t0):
+    """Least squares line: slope (mV/h), its standard error, value at t0.
+
+    The error is widened for correlated residuals (the voltage sags and
+    recovers with each wake-up, so neighbouring samples are not independent):
+    x sqrt((1+r)/(1-r)), r = lag-1 autocorrelation of the residuals."""
+    n = len(pts)
+    if n < 3:
+        return 0.0, "", ""
+    mx = sum(p[0] for p in pts) / n
+    my = sum(p[1] for p in pts) / n
+    sxx = sum((p[0] - mx) ** 2 for p in pts)
+    if sxx == 0:
+        return 0.0, "", ""
+    slope = sum((p[0] - mx) * (p[1] - my) for p in pts) / sxx
+    res = [p[1] - (my + slope * (p[0] - mx)) for p in pts]
+    var = sum(e * e for e in res) / (n - 2)
+    se = (var / sxx) ** 0.5
+    den = sum(e * e for e in res)
+    rho = sum(a * b for a, b in zip(res, res[1:])) / den if den else 0
+    rho = max(0.0, min(0.95, rho))
+    se *= ((1 + rho) / (1 - rho)) ** 0.5
+    return round(slope, 2), round(se, 2), round(my + slope * (t0 - mx))
+
+
+def solve3(m, v):
+    """3x3 linear system (Cramer), None if singular."""
+    def det(a):
+        return (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+                + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
+    d = det(m)
+    if abs(d) < 1e-12:
+        return None, None
+    out = []
+    for k in range(3):
+        mk = [[v[i] if j == k else m[i][j] for j in range(3)] for i in range(3)]
+        out.append(det(mk) / d)
+    return out, d
+
+
+def fit_relax(pts, t0):
+    """Line plus the cell settling after the charger: mv = a + b*t + c*exp(-t/tau).
+
+    A cell just off the charger loses tens of mV in its first hour whatever
+    the load; a straight line over that would mistake it for drain. tau is
+    searched (5-90 min); for each, a, b, c are a linear least squares fit.
+    Returns slope b (mV/h), its standard error (widened for correlated
+    residuals, as fit()), and the line's value at t0."""
+    n = len(pts)
+    if n < 10:
+        return fit(pts, t0)
+    best = None
+    fits = []  # (sse, slope) for every tau
+    for tau in [x / 60 for x in range(4, 121, 2)]:
+        rows = [(1.0, t, math.exp(-t / tau)) for t, _ in pts]
+        m = [[sum(r[i] * r[j] for r in rows) for j in range(3)] for i in range(3)]
+        v = [sum(r[i] * y for r, (_, y) in zip(rows, pts)) for i in range(3)]
+        sol, _ = solve3(m, v)
+        if sol is None:
+            continue
+        res = [y - (sol[0] + sol[1] * r[1] + sol[2] * r[2]) for r, (_, y) in zip(rows, pts)]
+        sse = sum(e * e for e in res)
+        fits.append((sse, sol[1]))
+        if best is None or sse < best[0]:
+            best = (sse, sol, m, res)
+    if best is None:
+        return fit(pts, t0)
+    sse, sol, m, res = best
+    var = sse / (n - 3)
+    # variance of b: var * (M^-1)[1][1] = var * cofactor / det
+    cof = m[0][0] * m[2][2] - m[0][2] * m[2][0]
+    _, d = solve3(m, [0, 0, 0])
+    se = (var * cof / d) ** 0.5 if d else 0
+    rho = sum(a * b for a, b in zip(res, res[1:])) / sse if sse else 0
+    rho = max(0.0, min(0.95, rho))
+    inflate = ((1 + rho) / (1 - rho)) ** 0.5
+    se *= inflate
+    # tau itself is uncertain: the slopes of every tau that fits within one
+    # standard deviation (sse within var * inflate^2 of the best) count too
+    near = [b for e, b in fits if e <= sse + var * inflate ** 2]
+    se_tau = (max(near) - min(near)) / 2 if near else 0
+    se = (se ** 2 + se_tau ** 2) ** 0.5
+    return round(sol[1], 2), round(se, 2), round(sol[0] + sol[1] * t0)
+
+
+def series(r):
+    """Runs compared with each other: same profile."""
+    return r["profile"]
+
+
+def vs_prev(s, rows):
+    """This run's slope against the previous run of the same series, in %."""
+    prev = [r for r in rows if series(r) == series(s) and r["run"] < s["run"] and r.get("mv_per_h") and r.get("slope_se")]
+    if not prev or not s["slope_se"]:
+        return ""
+    p = prev[-1]
+    a, ea, b, eb = float(s["mv_per_h"]), float(s["slope_se"]), float(p["mv_per_h"]), float(p["slope_se"])
+    if b == 0 or a == 0:
+        return ""
+    d = a / b - 1
+    e = abs(a / b) * ((ea / a) ** 2 + (eb / b) ** 2) ** 0.5
+    verdict = "less drain" if d < 0 else "more drain"
+    sig = verdict if abs(d) > 2 * e else "no clear change"
+    note = ""
+    try:
+        if abs(int(s["window_mv"]) - int(p["window_mv"])) > 30:
+            note = ", different start voltage"
+    except (TypeError, ValueError):
+        pass
+    return f"{d * 100:+.0f}% ±{e * 100:.0f} ({sig}{note})"
+
+
+def summarize(run, quick_min=QUICK_MIN):
     recs = run.sorted()
     if len(recs) < 3:
         sys.exit("not enough records yet")
     m, h = run.meta, run.header
-    # The first record is taken right at unplugging (charger voltage in the
-    # average); start from the second.
-    body = [r for r in recs if not r["fl"] & FLAGS["start"]]
-    t_end = recs[-1]["t"] / 3600
-    # mV per hour, least squares after the first hour (surface charge fades)
-    pts = [(r["t"] / 3600, r["mv"]) for r in body if r["t"] >= 3600] or [(r["t"] / 3600, r["mv"]) for r in body]
-    n = len(pts)
-    sx = sum(p[0] for p in pts); sy = sum(p[1] for p in pts)
-    sxx = sum(p[0] ** 2 for p in pts); sxy = sum(p[0] * p[1] for p in pts)
-    slope = (n * sxy - sx * sy) / (n * sxx - sx * sx) if n > 1 and n * sxx != sx * sx else 0
+    # Leave out the record taken at unplugging (charger voltage) and those
+    # with USB back (charging again, the end).
+    body = [r for r in recs if not r["fl"] & (FLAGS["start"] | FLAGS["usb"])]
+    if len(body) < 3:
+        sys.exit("not enough records on battery")
+    t_end = body[-1]["t"] / 3600
+    # Drain rate over the first quick_min minutes, from 10 minutes after
+    # unplugging, with the cell's settling fitted out (fit_relax). The same
+    # window for every run, so runs of any length compare.
+    win = [r for r in body if 600 <= r["t"] <= quick_min * 60]
+    slope, se, window_mv = fit_relax([(r["t"] / 3600, r["mv"]) for r in win], 0.75)
     used = pct(body[0]["mv"]) - pct(body[-1]["mv"])
     end = h.get("end", "running")
     projected = round(t_end * 100 / used, 1) if used > 2 else ""
@@ -336,9 +453,12 @@ def summarize(run):
     return {
         "run": run.id, "date": m.get("armed", "")[:10], "profile": m.get("profile", h.get("profile")),
         "commit": m.get("commit", "") + ("+" if m.get("dirty") else ""), "note": m.get("note", ""),
-        "end": end, "hours": round(t_end, 2), "start_mv": body[0]["mv"], "end_mv": body[-1]["mv"],
-        "mv_6h": mv_at(recs, 6), "mv_12h": mv_at(recs, 12), "mv_24h": mv_at(recs, 24),
-        "mv_per_h": round(slope, 1), "projected_h": t_end if end == "cutoff" else projected,
+        "started_full": h.get("full", ""), "end": end, "hours": round(t_end, 2),
+        "mv_per_h": slope, "slope_se": se, "vs_prev": "", "window_mv": window_mv,
+        "quick_min": min(quick_min, round(win[-1]["t"] / 60)) if win else 0,
+        "start_mv": body[0]["mv"], "end_mv": body[-1]["mv"],
+        "mv_6h": mv_at(body, 6), "mv_12h": mv_at(body, 12), "mv_24h": mv_at(body, 24),
+        "projected_h": t_end if end == "cutoff" else projected,
         "busy_pct": round(sum(r["busy"] for r in body) / k, 1),
         "listen_pct": round(sum(r["listen"] for r in body) / k, 1),
         "rest_pct": round(100 - sum(r["busy"] + r["listen"] for r in body) / k, 1),
@@ -350,10 +470,11 @@ def summarize(run):
     }
 
 
-def report(run):
-    s = summarize(run)
+def report(run, quick_min=QUICK_MIN):
+    s = summarize(run, quick_min)
+    s["vs_prev"] = vs_prev(s, load_results())
     os.makedirs(RUNS, exist_ok=True)
-    name = f"{s['date']}_{s['profile']}_{s['run']}"
+    name = f"{s['date']}_{series(s)}_{s['run']}"
     with open(os.path.join(RUNS, name + ".csv"), "w", newline="") as f:
         f.write("# " + json.dumps(run.meta) + "\n")
         w = csv.writer(f)
@@ -365,9 +486,14 @@ def report(run):
         w = csv.DictWriter(f, fieldnames=RESULT_FIELDS)
         w.writeheader()
         w.writerows(sorted(rows, key=lambda r: r["run"]))
-    chart(s["profile"])
-    print_compare(s["profile"], s["run"])
-    print(f"\nwrote tools/battery/runs/{name}.csv, results.csv, chart_{s['profile']}.svg: commit them.")
+    chart(series(s))
+    print_compare(series(s), s["run"])
+    if s["started_full"] == "0":
+        print("\nwarning: the board was unplugged before its battery was full: not comparable, redo it.")
+    if s["quick_min"] < QUICK_MIN - 5:
+        print(f"\nwarning: only {s['quick_min']} min on battery; the drain rate needs {QUICK_MIN} to be "
+              f"compared (README: precision).")
+    print(f"\nwrote tools/battery/runs/{name}.csv, results.csv, chart_{series(s)}.svg: commit them.")
 
 
 def load_results():
@@ -376,19 +502,20 @@ def load_results():
     return list(csv.DictReader(open(RESULTS)))
 
 
-def print_compare(profile, highlight=None):
-    rows = [r for r in load_results() if r["profile"] == profile]
-    cols = ["date", "commit", "end", "hours", "projected_h", "mv_6h", "mv_12h", "mv_24h", "mv_per_h",
-            "listen_pct", "busy_pct", "wifi_pct", "reboots", "note"]
-    print(f"\nprofile {profile}:")
-    print("  " + "  ".join(f"{c:>11}" for c in cols[:-1]) + "  note")
+def print_compare(name, highlight=None):
+    rows = [r for r in load_results() if series(r) == name]
+    cols = ["date", "commit", "hours", "end", "mv_per_h", "slope_se", "window_mv", "mv_12h", "mv_24h",
+            "projected_h", "listen_pct", "wifi_pct", "reboots"]
+    print(f"\n{name}:")
+    print("  " + "  ".join(f"{c:>11}" for c in cols) + "  vs previous / note")
     for r in rows:
         mark = "*" if r["run"] == highlight else " "
-        print(mark + " " + "  ".join(f"{r[c]:>11}" for c in cols[:-1]) + "  " + r["note"])
+        tail = "  ".join(x for x in (r.get("vs_prev", ""), r["note"]) if x)
+        print(mark + " " + "  ".join(f"{r.get(c, ''):>11}" for c in cols) + "  " + tail)
 
 
 def chart(profile):
-    """Voltage over time, every run of the profile (latest in bold)."""
+    """Voltage over time, every run of the series (latest in bold)."""
     runs = []
     for p in sorted(glob.glob(os.path.join(RUNS, f"*_{profile}_*.csv"))):
         rows = [l for l in csv.reader(open(p)) if l and not l[0].startswith("#")][1:]
@@ -398,19 +525,28 @@ def chart(profile):
         return
     W, H, L, B = 760, 420, 60, 40
     tmax = max(max(p[0] for p in pts) for _, pts in runs if pts) or 1
-    vmin, vmax = 3400, 4250
+    allv = [v for _, pts in runs for _, v in pts]
+    vstep = 100 if max(allv) - min(allv) > 300 else 20
+    vmin = (min(allv) // vstep) * vstep
+    vmax = (max(allv) // vstep + 1) * vstep
     X = lambda t: L + (W - L - 20) * t / tmax
     Y = lambda v: 20 + (H - 20 - B) * (vmax - v) / (vmax - vmin)
     colors = ["#2563eb", "#dc2626", "#16a34a", "#9333ea", "#ea580c", "#0891b2", "#4b5563"]
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H + 18 * len(runs)}" font-family="sans-serif" font-size="12">',
            f'<rect width="100%" height="100%" fill="white"/>',
            f'<text x="{L}" y="14">Battery voltage, profile "{profile}" (mV over hours on battery)</text>']
-    for v in range(3400, 4251, 100):
+    for v in range(vmin, vmax + 1, vstep):
         out.append(f'<line x1="{L}" x2="{W - 20}" y1="{Y(v):.1f}" y2="{Y(v):.1f}" stroke="#e5e7eb"/>'
                    f'<text x="{L - 6}" y="{Y(v) + 4:.1f}" text-anchor="end">{v}</text>')
-    step = max(1, round(tmax / 10))
-    for t in range(0, int(tmax) + 1, step):
-        out.append(f'<text x="{X(t):.1f}" y="{H - B + 16}" text-anchor="middle">{t} h</text>')
+    step = max(0.5, round(tmax / 10 * 2) / 2)
+    t = 0.0
+    while t <= tmax:
+        out.append(f'<text x="{X(t):.1f}" y="{H - B + 16}" text-anchor="middle">{t:g} h</text>')
+        t += step
+    settle = float(runs[-1][0].get("settle_min", 60)) / 60
+    if settle < tmax:
+        out.append(f'<line x1="{X(settle):.1f}" x2="{X(settle):.1f}" y1="20" y2="{H - B}" stroke="#9ca3af" '
+                   f'stroke-dasharray="4 3"/><text x="{X(settle) + 4:.1f}" y="32" fill="#6b7280">measured from here</text>')
     for k, (meta, pts) in enumerate(runs):
         c = colors[k % len(colors)]
         last = k == len(runs) - 1
@@ -429,27 +565,27 @@ def esc(s):
 
 
 def cmd_report(a):
-    report(Run(a.run or latest_run()))
+    report(Run(a.run or latest_run()), a.minutes)
 
 
 def cmd_list(a):
-    for p in sorted({r["profile"] for r in load_results()}):
+    for p in sorted({series(r) for r in load_results()}):
         print_compare(p)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("run", help="build, flash, arm, charge, follow")
-    r.add_argument("--profile", choices=["daily", "rest", "listen"], default="daily",
-                   help="daily: a button every hour by day, a spoken exchange every 3rd; "
-                        "rest: never touched; listen: wake word always on (worst case)")
-    r.add_argument("--cutoff", type=int, default=3500, help="end of the test, mV (default 3500, ~10%% left)")
-    r.add_argument("--hours", type=int, default=0, help="also end after this many hours (0: only the cutoff)")
-    r.add_argument("--period", type=int, default=300, help="seconds between records (default 300)")
+    r = sub.add_parser("run", help="build, flash, arm (then unplug when full; `collect` later)")
+    r.add_argument("--profile", choices=["daily", "rest", "listen"], default="rest",
+                   help="rest (default): never touched, the doze floor; daily: a button every hour by day, "
+                        "a spoken exchange every 3rd; listen: wake word always on (worst case)")
+    r.add_argument("--cutoff", type=int, default=3500, help="the board stops and powers off there, mV (default 3500)")
+    r.add_argument("--period", type=int, default=300,
+                   help="seconds between records after the first 6 hours (a record a minute before)")
     r.add_argument("--note", default="", help="what this firmware changes, for the results table")
     r.add_argument("--no-flash", action="store_true", help="the board already runs the battery-test build")
-    r.add_argument("--no-wait-full", action="store_true", help="don't wait for a full charge (not comparable)")
+    r.add_argument("--watch", action="store_true", help="stay and follow the run over Wi-Fi")
     r.add_argument("--udp-port", type=int, default=UDP_PORT)
     r.add_argument("--port")
     r.set_defaults(fn=cmd_run)
@@ -457,6 +593,7 @@ def main():
         p = sub.add_parser(name)
         p.add_argument("run", nargs="?")
         p.add_argument("--port")
+        p.add_argument("--minutes", type=int, default=QUICK_MIN, help="drain rate window (report)")
         p.set_defaults(fn=fn)
     sub.add_parser("list").set_defaults(fn=cmd_list)
     a = ap.parse_args()

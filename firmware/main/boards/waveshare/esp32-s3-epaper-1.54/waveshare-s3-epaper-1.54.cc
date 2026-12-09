@@ -71,13 +71,14 @@ static uint16_t BatterygetVoltage(void) {
     return 0;
 }
 
-static int BatteryAverageMv() {
-    // CaccaGotchi: the ADC is read from the button and timer tasks.
+// CaccaGotchi: the ADC is read from the button, timer and battery test tasks.
+// The battery test averages 64 reads (ADC noise ~±10 mV with 10).
+static int BatteryAverageMv(int reads = 10) {
     static std::mutex adc_mutex;
     std::lock_guard<std::mutex> lock(adc_mutex);
     int voltage = 0;
-    for (int i = 0; i < 10; i++) voltage += BatterygetVoltage();
-    return voltage / 10;
+    for (int i = 0; i < reads; i++) voltage += BatterygetVoltage();
+    return voltage / reads;
 }
 
 static int BatteryPercentFromMv(int voltage) {
@@ -137,7 +138,7 @@ class PowerPolicy : public Led {
         caccagotchi_dev::on_update_now = [] { UpdateNow(); };
 #endif
 #if CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST
-        caccagotchi_dev::battery_hooks.battery_mv = [] { return RecentMeanMv(5); };
+        caccagotchi_dev::battery_hooks.battery_mv = [] { return BatteryAverageMv(64); };
         caccagotchi_dev::battery_hooks.mode_us = [](int64_t out[3]) {
             Account();
             std::lock_guard<std::mutex> lock(stats_mutex_);
@@ -145,6 +146,10 @@ class PowerPolicy : public Led {
         };
         caccagotchi_dev::battery_hooks.wifi_connected = [] { return WifiManager::GetInstance().IsConnected(); };
         caccagotchi_dev::battery_hooks.doze_minutes = [] { return PetDisplay::DozeMinutes(); };
+        caccagotchi_dev::battery_hooks.charge_state = [] {
+            int pct;
+            return GetBatteryIcon(&pct);
+        };
 #endif
 #endif
 #if CACCAGOTCHI_PERIODIC_UPDATES
@@ -308,16 +313,6 @@ class PowerPolicy : public Led {
     }
 
   public:
-    // Mean of the last n one-minute samples (fewer right after boot).
-    static int RecentMeanMv(int n) {
-        std::lock_guard<std::mutex> lock(stats_mutex_);
-        if (n > n_samples_) n = n_samples_;
-        if (n <= 0) return 0;
-        int sum = 0;
-        for (int i = 1; i <= n; i++) sum += mv_[(next_sample_ - i + kSamples) % kSamples];
-        return sum / n;
-    }
-
     // Battery is charging or the board runs from USB (GetBatteryLevel).
     static bool OnExternalPower() { return external_power_.load(); }
 

@@ -39,10 +39,11 @@ void SetUsbPowerOverride(int v);
 // records the battery voltage to flash while the board runs a fixed scenario
 // on battery. The board fills these in.
 struct BatteryHooks {
-    int (*battery_mv)() = nullptr;              // mean of the last minutes' samples
+    int (*battery_mv)() = nullptr;              // battery now, mean of 64 ADC reads
     void (*mode_us)(int64_t out[3]) = nullptr;  // time busy / listening / resting since boot
     bool (*wifi_connected)() = nullptr;
     int (*doze_minutes)() = nullptr;
+    int (*charge_state)() = nullptr;            // pet_batt_state_t (2 = full on USB)
     void (*power_off)() = nullptr;              // cuts the battery latch (as PWR held)
 };
 extern BatteryHooks battery_hooks;

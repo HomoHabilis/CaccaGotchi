@@ -1,18 +1,21 @@
 // CaccaGotchi: battery test, see caccagotchi_dev.h and tools/battery/README.md.
 //
-// "battest arm <profile> <cutoff_mv> <max_hours> <period_s> <run_id> <ip> <port>"
+// "battest arm <profile> <cutoff_mv> <max_minutes> <period_s> <run_id> <ip> <port>"
 // (sent by tools/battery/battery_test.py over USB while the board charges)
-// arms the test. Once the computer is unplugged it runs: the board counts as
+// arms the test. The board notes when its battery is full (the top bar icon
+// shows it too). Once the computer is unplugged it runs: the board counts as
 // on battery, the listening mode is set by the profile, a fixed scenario of
-// button presses and spoken exchanges plays, and every period a 16-byte
-// record (battery mV, what the device was doing) is appended to the last
+// button presses and spoken exchanges plays, and a 16-byte record (battery
+// mV, what the device was doing) is appended every minute for the first
+// kFineMinutes, then every period, to the last
 // 64 KB of the OTA slot that is not running (the app is ~2.6 MB of 3 MB, so
 // that space is unused, and flashing with tools/dev/flash_app.py never
 // touches it). The test state is in NVS ("battest"), so a crash reboot carries
-// on. It ends at the cutoff voltage, after max_hours, on "battest stop", or
-// when USB comes back; then the whole log goes over Wi-Fi (UDP) to the
-// computer that armed it, and at the cutoff the board powers itself off
-// (protects the cell). "battest dump" prints it over USB too.
+// on. It ends when USB comes back ("battest end" from battery_test.py
+// collect, or seen at a sample), at the cutoff voltage, after max_minutes if
+// set, or on "battest stop". Off USB, the whole log then goes over Wi-Fi (UDP)
+// to the computer that armed it, and at the cutoff the board powers itself
+// off (protects the cell). "battest dump" prints it over USB.
 #include "caccagotchi_dev.h"
 
 #if CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST
@@ -53,12 +56,14 @@ const char* const kProfiles[] = {"rest", "daily", "listen"};
 const char* const kStates[] = {"none", "armed", "running", "done"};
 const char* const kEnds[] = {"none", "cutoff", "time", "usb", "stopped"};
 
-constexpr uint32_t kMagic = 0x42543031;  // "BT01"
+constexpr uint32_t kMagic = 0x42543033;  // "BT03"
 struct Config {
     uint32_t magic;
     uint32_t run_id;
     uint8_t state, profile, end_reason, doze_min;
-    uint16_t cutoff_mv, max_hours;
+    uint8_t full;  // the battery was seen full while armed
+    uint8_t pad[3];
+    uint16_t cutoff_mv, max_minutes;  // 0: no time limit
     uint16_t period_s, host_port;
     uint32_t host_ip;  // network order
 };
@@ -87,6 +92,10 @@ struct Record {
 };
 static_assert(sizeof(Record) == 16, "record size");
 constexpr size_t kLogBytes = 64 * 1024;
+// A record a minute at first, where battery_test.py measures the drain rate
+// (fine samples), then every period_s: 4096 records last ~13 days at 300 s.
+constexpr int kFineMinutes = 360;
+constexpr int kFinePeriodS = 60;
 constexpr int kMaxRecords = kLogBytes / sizeof(Record);
 
 Config cfg_ = {};
@@ -178,10 +187,10 @@ void FormatHeader(char* out, size_t len) {
     esp_app_get_elf_sha256(elf, sizeof(elf));
     int mv = battery_hooks.battery_mv ? battery_hooks.battery_mv() : 0;
     snprintf(out, len,
-             "BTH run=%lu state=%s profile=%s cutoff=%u hours=%u period=%u doze=%u end=%s n=%d mv=%d usb=%d "
-             "fw=%s elf=%s",
+             "BTH run=%lu state=%s profile=%s cutoff=%u mins=%u period=%u doze=%u end=%s full=%u n=%d mv=%d "
+             "usb=%d fw=%s elf=%s",
              (unsigned long)cfg_.run_id, kStates[cfg_.state & 3], kProfiles[cfg_.profile % 3], cfg_.cutoff_mv,
-             cfg_.max_hours, cfg_.period_s, cfg_.doze_min, kEnds[cfg_.end_reason % 5], n_records_, mv,
+             cfg_.max_minutes, cfg_.period_s, cfg_.doze_min, kEnds[cfg_.end_reason % 5], cfg_.full, n_records_, mv,
              (int)UsbHost(), esp_app_get_description()->version, elf);
 }
 
@@ -279,10 +288,12 @@ void Finish(End reason) {
     ESP_LOGW(TAG, "battery test over (%s) after %d records", kEnds[reason], n_records_);
     // Back to the saved settings, and the whole log to the computer (it may
     // have missed live updates): the power policy keeps Wi-Fi on for it.
-    wants_wifi_ = true;
+    wants_wifi_ = !UsbHost();  // plugged in: battery_test.py collect reads it over USB
     SetUsbPowerOverride(-1);
     SetWakeOverride(-1);
-    if (WaitWifi(90)) {
+    if (!wants_wifi_) {
+        // nothing to send
+    } else if (WaitWifi(90)) {
         vTaskDelay(pdMS_TO_TICKS(2000));
         for (int pass = 0; pass < 2; pass++) {
             Upload(0, n_records_);
@@ -322,6 +333,12 @@ void ScenarioEvent() {
     }
 }
 
+// Time to the next record: a minute during the first kFineMinutes.
+int64_t PeriodUs() {
+    int64_t t_min = (esp_timer_get_time() - start_us_) / 60000000LL;
+    return (t_min < kFineMinutes ? kFinePeriodS : cfg_.period_s) * 1000000LL;
+}
+
 void StartRun() {
     int64_t now = esp_timer_get_time();
     start_us_ = now;
@@ -331,7 +348,7 @@ void StartRun() {
     ApplyOverrides();
     ESP_LOGW(TAG, "unplugged: battery test running (%s)", kProfiles[cfg_.profile % 3]);
     AddRecord(kFStart);
-    next_sample_us_ = now + cfg_.period_s * 1000000LL;
+    next_sample_us_ = now + PeriodUs();
     next_event_us_ = now + 3600LL * 1000000LL;
 }
 
@@ -350,7 +367,7 @@ void Task(void*) {
         vTaskDelay(pdMS_TO_TICKS(5000));  // let the board's power policy start
         ApplyOverrides();
         if (battery_hooks.mode_us) battery_hooks.mode_us(last_mode_us_);
-        next_sample_us_ = now + cfg_.period_s * 1000000LL;
+        next_sample_us_ = now + PeriodUs();
         next_event_us_ = start_us_ + (int64_t)(t / 3600 + 1) * 3600LL * 1000000LL;
         event_count_ = t / 3600;
         ESP_LOGW(TAG, "rebooted during the battery test: resuming at %lu s, %d records", (unsigned long)t,
@@ -362,23 +379,32 @@ void Task(void*) {
         int64_t now = esp_timer_get_time();
         TickType_t wait = portMAX_DELAY;
         if (cfg_.state == kArmed) {
+            if (!cfg_.full && battery_hooks.charge_state && battery_hooks.charge_state() == 2) {
+                cfg_.full = 1;  // PET_BATT_FULL
+                SaveConfig();
+                ESP_LOGW(TAG, "battery full: unplug to start the test");
+            }
             if (!UsbHost()) StartRun();
             else wait = pdMS_TO_TICKS(2000);  // plugged into the computer: awake anyway
         }
         if (cfg_.state == kRunning) {
             if (now >= next_sample_us_) {
-                next_sample_us_ += cfg_.period_s * 1000000LL;
-                if (next_sample_us_ < now) next_sample_us_ = now + cfg_.period_s * 1000000LL;
+                next_sample_us_ += PeriodUs();
+                if (next_sample_us_ < now) next_sample_us_ = now + PeriodUs();
                 int prev_mv = 0;
                 Record last;
                 if (n_records_ > 0 && ReadRecord(n_records_ - 1, &last)) prev_mv = last.mv;
                 AddRecord(0);
                 Record cur;
                 ReadRecord(n_records_ - 1, &cur);
-                uint32_t hours = cur.t_s / 3600;
+                uint32_t minutes = cur.t_s / 60;
+                // a sample taken during a sound or a Wi-Fi burst reads low:
+                // the cutoff needs 3 in a row
+                static int below = 0;
+                below = cur.mv && cur.mv < cfg_.cutoff_mv ? below + 1 : 0;
                 if (UsbHost() || (prev_mv && cur.mv > prev_mv + 60)) Finish(kEndUsb);  // plugged back
-                else if (cur.mv && cur.mv < cfg_.cutoff_mv) Finish(kEndCutoff);
-                else if (cfg_.max_hours && hours >= cfg_.max_hours) Finish(kEndTime);
+                else if (below >= 3) Finish(kEndCutoff);
+                else if (cfg_.max_minutes && minutes >= cfg_.max_minutes) Finish(kEndTime);
                 else if (n_records_ >= kMaxRecords) Finish(kEndStopped);
                 else UploadRecent();  // only if Wi-Fi happens to be on
             }
@@ -414,12 +440,12 @@ void BatteryTestCommand(const std::string& args) {
     char line[220];
     if (args.rfind("arm ", 0) == 0) {
         char profile[12] = {}, ip[40] = {};
-        unsigned cutoff = 0, hours = 0, period = 0, port = 0;
+        unsigned cutoff = 0, minutes = 0, period = 0, port = 0;
         unsigned long run = 0;
-        if (sscanf(args.c_str() + 4, "%11s %u %u %u %lu %39s %u", profile, &cutoff, &hours, &period, &run, ip,
+        if (sscanf(args.c_str() + 4, "%11s %u %u %u %lu %39s %u", profile, &cutoff, &minutes, &period, &run, ip,
                    &port) != 7 ||
             cutoff < 3000 || cutoff > 4100 || period < 30 || period > 3600 || !part_) {
-            ESP_LOGW(TAG, "usage: battest arm rest|daily|listen <cutoff_mv> <max_hours> <period_s> <run_id> <ip> <port>");
+            ESP_LOGW(TAG, "usage: battest arm rest|daily|listen <cutoff_mv> <max_minutes> <period_s> <run_id> <ip> <port>");
             return;
         }
         Config c = {};
@@ -427,7 +453,7 @@ void BatteryTestCommand(const std::string& args) {
         c.run_id = (uint32_t)run;
         c.profile = strcmp(profile, "rest") == 0 ? kRest : strcmp(profile, "listen") == 0 ? kListen : kDaily;
         c.cutoff_mv = cutoff;
-        c.max_hours = hours;
+        c.max_minutes = minutes;
         c.period_s = period;
         c.host_port = port;
         inet_pton(AF_INET, ip, &c.host_ip);
@@ -438,8 +464,12 @@ void BatteryTestCommand(const std::string& args) {
         cfg_ = c;
         n_records_ = sent_upto_ = 0;
         SaveConfig();
-        ESP_LOGW(TAG, "armed: unplug the board to start");
+        ESP_LOGW(TAG, "armed: charge until the top bar battery icon is full, then unplug");
         Poke();
+    } else if (args == "end") {
+        // battery_test.py collect, board plugged back in
+        if (cfg_.state == kRunning) Finish(UsbHost() ? kEndUsb : kEndStopped);
+        else ESP_LOGI(TAG, "battery test over (not running: %s)", kStates[cfg_.state & 3]);
     } else if (args == "stop") {
         if (cfg_.state == kRunning) Finish(kEndStopped);
         else if (cfg_.state == kArmed) {

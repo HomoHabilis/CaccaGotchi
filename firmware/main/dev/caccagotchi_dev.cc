@@ -723,7 +723,7 @@ static void ReportTask(void*) {
 //   usbpower on|off|auto  count the board as on USB power or on battery (RAM
 //                only; auto = detect). The computer itself counts as USB power.
 //   update       run the periodic update check now
-//   battest arm|status|dump|stop|clear   battery test (tools/battery/README.md)
+//   battest arm|status|dump|end|stop|clear   battery test (tools/battery/README.md)
 //   aecloud [both|cap|duck|off] [<dB>|auto]  AEC builds: cap the volume or lower the mic
 //                gain while the speaker plays (RAM only); no argument prints it
 static void Handle(const std::string& line) {
