@@ -164,8 +164,29 @@ About 6 minutes, same script in each mode: long stories in silence, then
 - Neither mode removes every false stop. "both" is the better of the two
   and stays the default. The remaining false stops come from the server's
   voice detection reacting to what is left of the echo (and turning it into
-  "Grazie a tutti"); the next step is to send it silence while the pet
-  speaks unless the AFE's own VAD, which runs after the AEC, hears a voice.
+  "Grazie a tutti").
+
+### Tried and dropped: muting the uplink unless the AFE's VAD hears a voice
+
+While the pet spoke, chunks the AFE's WebRTC VAD (after the AEC, mode 0)
+called silence were sent as silence, with 320 ms replayed when a voice
+started. Live A/B at 85 in "both" mode (2026-12-09):
+
+- The VAD fired 0.1-0.25 s into almost every answer with nobody talking (22
+  openings in about 20 answers): the echo left while the AEC adapts to the
+  mic gain drop. The gate let through what it was meant to block.
+- Soft interruptions: with the gate, 3 of 3 stopped the pet but came out as
+  "move it", "Grazie a tutti", "ah ciao"; without it, 2 of 2 were
+  understood word for word. No unexplained stops in either round.
+- Speaker: 4 cuts in 7 minutes, all voice packets arriving late.
+- Its pre-roll (1024-byte blocks, under SPIRAM_MALLOC_ALWAYSINTERNAL) took
+  internal RAM: lowest free 8.4 KB. Without it, 14.5 KB over three
+  conversations (`--dev --audio --aec`).
+
+Removed; "both" (cap at 85 + 6 dB lower mic gain while the pet speaks)
+stays the setup. What the server recognises over the pet remains the weak
+point: about half of the interruptions are understood word for word, though
+each one stops the pet.
 
 - CPU: `audio_input` (feed, where the AEC runs) went from 1% idle to
   11-18% of both cores during the conversation, i.e. ~25-35% of one core,
