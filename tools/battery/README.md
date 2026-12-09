@@ -41,11 +41,13 @@ spare slot. To try the whole chain quickly: `run`, unplug a few minutes,
 plug back in, `collect --dry` (prints the report and what the log holds,
 projected to 24 hours, without writing the results).
 
-Used the pet during a run? It is no longer a `rest` measurement, but it
-says how fast the battery goes with real use and where the time went
-(awake, listening, dozing). Label it so it is compared with its own kind:
-`collect --series light-use` (or `run --series light-use` when you know in
-advance).
+Used the pet during a run? The report sees it: after the board first
+dozes, nothing wakes it in profile `rest` but its owner, so it counts the
+wake-ups (`wakeups`, `awake_min`, `talk_min`; under 3 minutes awake is the
+daily update check, left out) and files such a run as `light-use` instead of
+`rest`, compared with its own kind. It says how fast the battery goes with
+real use and where the time went. `--series` (on `run`, `collect` or
+`report`) sets the label by hand.
 
 Profile `rest` by default (never touched: the doze floor, where the battery
 spends most of its life). `battery_test.py list` prints every run by profile.

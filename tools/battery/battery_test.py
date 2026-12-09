@@ -45,7 +45,8 @@ QUICK_MIN = 240  # the drain rate is measured over the first 4 hours (README: pr
 RESULT_FIELDS = ["run", "date", "profile", "series", "commit", "note", "started_full", "end", "hours",
                  "mv_per_h", "slope_se", "vs_prev", "window_mv", "quick_min",
                  "start_mv", "end_mv", "mv_6h", "mv_12h", "mv_24h", "projected_h",
-                 "busy_pct", "listen_pct", "rest_pct", "wifi_pct", "buttons", "talks", "reboots",
+                 "busy_pct", "listen_pct", "rest_pct", "wifi_pct", "wakeups", "awake_min", "talk_min",
+                 "buttons", "talks", "reboots",
                  "doze_min", "cutoff_mv", "fw", "elf"]
 
 
@@ -441,6 +442,35 @@ def vs_prev(s, rows):
     return f"{d * 100:+.0f}% ±{e * 100:.0f} ({sig}{note})"
 
 
+def wakeups(body):
+    """Times the board was woken after it first dozed: in profile rest, the
+    owner (a button keeps it awake for the doze time, a conversation adds
+    busy time). Each record says what share of its period was spent awake
+    (listening for the wake word) or busy (talking), so short wake-ups between
+    two records count too. Episodes under 3 minutes awake (the daily update
+    check turns Wi-Fi on for about a minute) are left out.
+    Returns (episodes, minutes awake, minutes talking) after the first doze."""
+    asleep_at = next((i for i, r in enumerate(body) if r["listen"] + r["busy"] == 0), None)
+    if asleep_at is None:
+        return 0, 0.0, 0.0
+    n, awake, talk, ep = 0, 0.0, 0.0, 0.0
+    for prev, r in zip(body[asleep_at:], body[asleep_at + 1:]):
+        dt = (r["t"] - prev["t"]) / 60
+        a = (r["listen"] + r["busy"]) / 100 * dt
+        talk += r["busy"] / 100 * dt
+        if a > 0:
+            ep += a
+        else:
+            if ep >= 3:
+                n += 1
+                awake += ep
+            ep = 0.0
+    if ep >= 3:
+        n += 1
+        awake += ep
+    return n, round(awake, 1), round(talk, 1)
+
+
 def summarize(run, quick_min=QUICK_MIN):
     recs = run.sorted()
     if len(recs) < 3:
@@ -461,9 +491,14 @@ def summarize(run, quick_min=QUICK_MIN):
     end = h.get("end", "running")
     projected = round(t_end * 100 / used, 1) if used > 2 else ""
     k = len(body)
+    wk, awake_min, talk_min = wakeups(body)
+    profile = m.get("profile", h.get("profile"))
+    series_name = m.get("series", "")
+    if not series_name and profile == "rest" and wk:
+        series_name = "light-use"  # the pet was used: not a clean rest run
     return {
         "run": run.id, "date": m.get("armed", "")[:10], "profile": m.get("profile", h.get("profile")),
-        "series": m.get("series", ""),
+        "series": series_name, "wakeups": wk, "awake_min": awake_min, "talk_min": talk_min,
         "commit": m.get("commit", "") + ("+" if m.get("dirty") else ""), "note": m.get("note", ""),
         "started_full": h.get("full", ""), "end": end, "hours": round(t_end, 2),
         "mv_per_h": slope, "slope_se": se, "vs_prev": "", "window_mv": window_mv,
@@ -504,7 +539,7 @@ def report(run, quick_min=QUICK_MIN, dry=False):
     s = summarize(run, quick_min)
     if dry:
         print("\n(dry: nothing written)")
-        for k in ("started_full", "end", "hours", "mv_per_h", "slope_se", "quick_min", "start_mv", "end_mv",
+        for k in ("series", "wakeups", "awake_min", "talk_min", "started_full", "end", "hours", "mv_per_h", "slope_se", "quick_min", "start_mv", "end_mv",
                   "listen_pct", "busy_pct", "wifi_pct", "reboots"):
             print(f"  {k:>12}: {s[k]}")
         return
@@ -524,6 +559,10 @@ def report(run, quick_min=QUICK_MIN, dry=False):
         w.writerows(sorted(rows, key=lambda r: r["run"]))
     chart(series(s))
     print_compare(series(s), s["run"])
+    if s["wakeups"]:
+        print(f"\nthe board was woken {s['wakeups']} time(s): {s['awake_min']} min awake, "
+              f"{s['talk_min']} min talking" + (" -> filed as light-use, not rest" if not run.meta.get("series")
+                                                  and s["series"] == "light-use" else ""))
     if s["started_full"] == "0":
         print("\nwarning: the board was unplugged before its battery was full: not comparable, redo it.")
     if s["quick_min"] < QUICK_MIN - 5:
@@ -541,7 +580,7 @@ def load_results():
 def print_compare(name, highlight=None):
     rows = [r for r in load_results() if series(r) == name]
     cols = ["date", "commit", "hours", "end", "mv_per_h", "slope_se", "window_mv", "mv_12h", "mv_24h",
-            "projected_h", "listen_pct", "wifi_pct", "reboots"]
+            "projected_h", "wakeups", "awake_min", "talk_min", "reboots"]
     print(f"\n{name}:")
     print("  " + "  ".join(f"{c:>11}" for c in cols) + "  vs previous / note")
     for r in rows:
