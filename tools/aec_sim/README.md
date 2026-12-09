@@ -89,8 +89,30 @@ at the default volume), recording run through the bench in QEMU 20261109
 - So the server should not take the pet's own voice for the user; barge-in
   by talking is worth testing live (step 4 below).
 
-Not checked yet: talking over the pet in a real conversation, and the AFE
-task's CPU share on the chip while it runs.
+### Live conversation (same build, 2026-12-09)
+
+About 4 minutes of talking at the default volume (70), then at 100.
+
+- **Barge-in works**: each time the user talked over a story, the pet
+  stopped right away (the server's voice detection, realtime mode).
+- **What the user says over the pet is recognised badly**: "Basta, dimmi
+  che ore sono" became "Basta, unite ore solo" and "C'è uno di table".
+  The non-linear stage cuts and chops the near voice, as simulated. Short
+  phrases said once the pet stopped came through fine.
+- **No false cut-off at volume 70**: a 22 s story played to the end in
+  silence.
+- **At volume 100, with Italian music playing in the room, false input**:
+  twice the server heard "Grazie a tutti", which nobody said: once cutting
+  a story short, once in silence 3.5 s after the pet stopped. The music's
+  lyrics may explain it (the AEC only removes the pet's own voice), or the
+  louder echo (simulation: 50% of frames above -40 dBFS near clipping).
+  To retest at volume 100 in a quiet room before deciding on a volume cap.
+- CPU: `audio_input` (feed, where the AEC runs) went from 1% idle to
+  11-18% of both cores during the conversation, i.e. ~25-35% of one core,
+  in line with Espressif's figure. (The `--pcm` recorder's printing took
+  another 13-29%: dev build only.)
+- Internal RAM: lowest free 17.3 KB during conversations (20.6 KB before).
+- Recordings of the mic during a real conversation were not taken.
 
 ## Cost
 
