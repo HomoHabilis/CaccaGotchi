@@ -164,7 +164,10 @@ class PowerPolicy : public Led {
         caccagotchi_dev::battery_hooks.mode_us = [](int64_t out[3]) {
             Account();
             std::lock_guard<std::mutex> lock(stats_mutex_);
-            for (int i = 0; i < kModes; i++) out[i] = mode_us_[i];
+            // the recorder keeps three: busy / listening / resting (dozing counts as resting)
+            out[0] = mode_us_[kBusy];
+            out[1] = mode_us_[kListen];
+            out[2] = mode_us_[kRest] + mode_us_[kDoze];
         };
         caccagotchi_dev::battery_hooks.wifi_connected = [] { return WifiManager::GetInstance().IsConnected(); };
         caccagotchi_dev::battery_hooks.doze_minutes = [] { return PetDisplay::DozeMinutes(); };
