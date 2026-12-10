@@ -201,6 +201,14 @@ void CustomLcdDisplay::EPD_Wake() {
     EPD_Reset();
     EPD_Config();
     EPD_PartialSetup();
+    // The partial waveform drives each pixel from the "old" RAM (0x26) to the
+    // new one (0x24), and the panel swaps the two after each update. The reset
+    // restarts that swap, so 0x26 may hold the frame before last: pixels that
+    // changed then were left as they were (ghosting of the pet's other pose).
+    // Give it the frame the panel shows.
+    EPD_SendCommand(0x26);
+    writeBytes(shown_, lcd_spi_data.buffer_len);
+    EPD_SetCursor(0, Height - 1);
     panel_asleep_ = false;
 }
 
