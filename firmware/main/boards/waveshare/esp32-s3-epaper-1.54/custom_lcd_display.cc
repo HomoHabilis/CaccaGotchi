@@ -128,7 +128,6 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
         driver->EPD_FullRefresh();  // wakes the panel too
         driver->partials_ = 0;
         driver->last_full_us_ = esp_timer_get_time();
-        if (driver->clean_timer_) lv_timer_reset(driver->clean_timer_);
     } else {
         if (driver->panel_asleep_) driver->EPD_Wake();
 #if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
@@ -173,15 +172,24 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
 // CaccaGotchi (battery): the panel's deep sleep (mode 1: keeps its RAM, so the
 // next update can still be partial) once nothing has been drawn for
 // kPanelSleepMs. Waking it takes a hardware reset and its settings again.
+// (paused while it waits, so it never keeps the LVGL task asleep: see
+// CheckIdleClean)
 static constexpr uint32_t kPanelSleepMs = 3000;
 
 // No full refresh for CONFIG_CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS (nothing moved,
 // or only partial changes before the hourly rule could apply): redraw the
-// screen as it is, with a full refresh.
-void CustomLcdDisplay::CleanTimerCb(lv_timer_t *timer) {
-    CustomLcdDisplay *driver = (CustomLcdDisplay *) lv_timer_get_user_data(timer);
-    driver->force_full_ = true;
-    lv_obj_invalidate(lv_screen_active());
+// screen as it is, with a full refresh. Not an LVGL timer: esp_lvgl_port
+// sleeps for as long as LVGL's next timer is away, so a 12 h timer would
+// keep it from drawing anything until then.
+void CustomLcdDisplay::CheckIdleClean() {
+#if CONFIG_CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS > 0
+    if (!force_full_ && esp_timer_get_time() - last_full_us_ >=
+                            CONFIG_CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS * 3600LL * 1000000LL) {
+        ESP_LOGI(TAG, "No full refresh for %d h: cleaning the panel", CONFIG_CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS);
+        force_full_ = true;
+        lv_obj_invalidate(lv_screen_active());
+    }
+#endif
 }
 
 void CustomLcdDisplay::SleepTimerCb(lv_timer_t *timer) {
@@ -261,9 +269,6 @@ CustomLcdDisplay::CustomLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_p
     assert(shown_);
     memcpy(shown_, buffer, lcd_spi_data.buffer_len);
     last_full_us_ = esp_timer_get_time();  // the boot refresh was full
-#if CONFIG_CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS > 0
-    clean_timer_ = lv_timer_create(CleanTimerCb, CONFIG_CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS * 3600UL * 1000UL, this);
-#endif
 #if CONFIG_CACCAGOTCHI_EPD_SLEEP
     sleep_timer_ = lv_timer_create(SleepTimerCb, kPanelSleepMs, this);
     lv_timer_pause(sleep_timer_);

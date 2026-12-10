@@ -417,6 +417,7 @@ void PetDisplay::SetupUI() {
 void PetDisplay::TickCb(lv_timer_t* timer) {
     // runs in the LVGL task, which already holds the LVGL lock
     pet_ui_tick(lv_tick_get());
+    static_cast<PetDisplay*>(lv_timer_get_user_data(timer))->CheckIdleClean();
     uint32_t want = pet_ui_quiet() ? kQuietTickMs : kTickMs;
     if (g_tick_period != want) {
         g_tick_period = want;

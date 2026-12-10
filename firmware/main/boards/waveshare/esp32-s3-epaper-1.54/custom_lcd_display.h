@@ -51,6 +51,9 @@ public:
     // gets a full refresh. -1: not tracked. Called from the flush, in the
     // LVGL task with the LVGL lock held.
     virtual int ScreenKind() { return -1; }
+    // CaccaGotchi: call now and then (LVGL task, lock held): forces a full
+    // refresh after CONFIG_CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS without one.
+    void CheckIdleClean();
 
 private:
     // CaccaGotchi (ghosting, battery): what the panel shows now, to skip
@@ -60,8 +63,7 @@ private:
     int partials_ = 0;
     int64_t last_full_us_ = 0;
     bool force_full_ = false;
-    lv_timer_t *clean_timer_ = nullptr;
-    static void CleanTimerCb(lv_timer_t *timer);
+
     int shown_kind_ = -1;
     bool panel_asleep_ = false;
     lv_timer_t *sleep_timer_ = nullptr;
