@@ -46,8 +46,33 @@ public:
     void EPD_Init_Partial();
     void EPD_DisplayPart();
     void EPD_DrawColorPixel(uint16_t x, uint16_t y,uint8_t color);
-    
+
+    // CaccaGotchi: which kind of screen is up (home, game, menu...); a change
+    // gets a full refresh. -1: not tracked. Called from the flush, in the
+    // LVGL task with the LVGL lock held.
+    virtual int ScreenKind() { return -1; }
+
 private:
+    // CaccaGotchi (ghosting, battery): what the panel shows now, to skip
+    // frames that change nothing; partial refreshes since the last full one;
+    // the panel's deep sleep between refreshes.
+    uint8_t *shown_ = nullptr;
+    int partials_ = 0;
+    int64_t last_full_us_ = 0;
+    bool force_full_ = false;
+    lv_timer_t *clean_timer_ = nullptr;
+    static void CleanTimerCb(lv_timer_t *timer);
+    int shown_kind_ = -1;
+    bool panel_asleep_ = false;
+    lv_timer_t *sleep_timer_ = nullptr;
+    void EPD_Reset();
+    void EPD_Config();
+    void EPD_PartialSetup();
+    void EPD_FullRefresh();
+    void EPD_Sleep();
+    void EPD_Wake();
+    static void SleepTimerCb(lv_timer_t *timer);
+
     const custom_lcd_spi_t lcd_spi_data;
     const int Width;
     const int Height;

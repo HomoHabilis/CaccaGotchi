@@ -542,12 +542,14 @@ class PowerPolicy : public Led {
             Account();
             wifi_off_ = true;
             Account();
+            PetDisplay::SetDozing(true);
         } else if (!doze && wifi_off_) {
             ESP_LOGI(TAG, "Auto listening: waking up, Wi-Fi on");
             PetDisplay::hide_network_notices = true;
             Account();
             wifi_off_ = false;
             Account();
+            PetDisplay::SetDozing(false);
             resuming_ = true;
             resume_started_us_ = now;
             wifi.StartStation();
