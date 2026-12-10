@@ -313,19 +313,45 @@ class PowerPolicy : public Led {
             int dir = step >= kJumpMv ? 1 : step <= -kJumpMv ? -1 : 0;
             if (dir != 0 && dir == jump_) {
                 charger_ = dir > 0;  // second sample in a row past the same jump
+                rising_ = charger_;
                 jump_ = 0;
             } else {
                 jump_ = dir;
             }
             if (n_samples_ >= kSlopeSamples) {
                 double slope = SlopeMvPerMin(kSlopeSamples);
-                if (slope >= kRiseMvPerMin) charger_ = true;  // charging
-                else if (slope < kStillRisingMvPerMin && mv < kFullMv) charger_ = false;  // not charging
+                if (slope >= kRiseMvPerMin) charger_ = rising_ = true;  // charging
+                else if (slope < kStillRisingMvPerMin) {
+                    rising_ = false;
+                    if (mv < kFullMv) charger_ = false;  // not charging
+                }
             }
             if (mv >= kFullMv) charger_ = true;  // held full by the charger
+            if (!charger_) rising_ = false;
         }
         last_mv_ = mv;
         ApplyExternalPower();
+        HoldAwakeWhileCharging();
+    }
+
+    // While a charger is filling the cell, the chip stays out of light sleep:
+    // it is on USB power, so being awake costs no battery, and a computer
+    // plugged in sees the board at once (in light sleep its USB port is off:
+    // only UsbProbe's short wake-ups once a minute let a computer find it).
+    // Only on the rising voltage (a jump up, or still climbing), not on the
+    // full-cell reading: a full cell just unplugged reads full for a while,
+    // and staying awake then would cost battery.
+    static inline bool rising_ = false;  // charging seen in the voltage (jump up or climbing)
+    static void HoldAwakeWhileCharging() {
+        static esp_pm_lock_handle_t lock = nullptr;
+        static bool held = false;
+        if (!lock && esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "charging", &lock) != ESP_OK) return;
+        bool want = rising_;
+        if (want == held) return;
+        held = want;
+        if (want) esp_pm_lock_acquire(lock);
+        else esp_pm_lock_release(lock);
+        ESP_LOGI(TAG, "charging: light sleep %s", want ? "off" : "allowed");
     }
 
     static void ApplyExternalPower() {
