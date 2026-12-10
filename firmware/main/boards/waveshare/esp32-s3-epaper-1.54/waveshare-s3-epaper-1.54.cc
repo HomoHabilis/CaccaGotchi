@@ -220,7 +220,8 @@ class PowerPolicy : public Led {
 #endif
 
     // ---- power stats for the battery page (Stats screen) ----
-    enum { kBusy, kListen, kRest, kModes };
+    // kRest: wake word off, Wi-Fi on; kDoze: Wi-Fi stopped too (auto listening).
+    enum { kBusy, kListen, kRest, kDoze, kModes };
     static inline std::mutex stats_mutex_;
     static inline int64_t mode_us_[kModes] = {};
     static inline int64_t last_us_ = 0;
@@ -237,7 +238,8 @@ class PowerPolicy : public Led {
         auto& app = Application::GetInstance();
         int mode = app.GetDeviceState() != kDeviceStateIdle      ? kBusy
                    : app.GetAudioService().IsWakeWordRunning() ? kListen
-                                                                : kRest;
+                   : wifi_off_                                   ? kDoze
+                                                                 : kRest;
         std::lock_guard<std::mutex> lock(stats_mutex_);
         int64_t now = esp_timer_get_time();
         mode_us_[last_mode_] += now - last_us_;
@@ -454,15 +456,17 @@ class PowerPolicy : public Led {
             if (slope > 0.02) out->minutes_left = -2;  // charging
             else if (slope < -0.01) out->minutes_left = (int)(out->percent / -slope);
         }
-        int64_t total = mode_us_[kBusy] + mode_us_[kListen] + mode_us_[kRest];
+        int64_t total = mode_us_[kBusy] + mode_us_[kListen] + mode_us_[kRest] + mode_us_[kDoze];
         if (total <= 0) total = 1;
         out->busy_pct = (int)(mode_us_[kBusy] * 100 / total);
         out->listen_pct = (int)(mode_us_[kListen] * 100 / total);
         out->rest_pct = 100 - out->busy_pct - out->listen_pct;
-        // Measured (battery test, 2026-12-09, listen and talk runs solved together):
-        // listening for the wake word ~56 mA, talking ~167 mA (Wi-Fi streaming and
-        // the speaker). Resting with the wake word off (~15 mA) is still an estimate.
-        out->est_ma = (int)((mode_us_[kBusy] * 167 + mode_us_[kListen] * 56 + mode_us_[kRest] * 15) / total);
+        // Measured (battery tests, 2026-12-09/10): listening for the wake word
+        // ~56 mA, talking ~167 mA (Wi-Fi streaming and the speaker; the listen and
+        // talk runs solved together), dozing ~2 mA (night rest run: Wi-Fi and wake
+        // word off, light sleep). Wake word off with Wi-Fi on (~15 mA) is an estimate.
+        out->est_ma = (int)((mode_us_[kBusy] * 167 + mode_us_[kListen] * 56 + mode_us_[kRest] * 15 +
+                             mode_us_[kDoze] * 2) / total);
         // Before the last hour's trend is available: the charge left at that draw.
         if (out->minutes_left == -1 && out->percent >= 0 && out->est_ma > 0)
             out->minutes_left = out->percent * kBatteryMah * 60 / (100 * out->est_ma);
@@ -535,11 +539,15 @@ class PowerPolicy : public Led {
                      PetDisplay::DozeMinutes());
             PetDisplay::voice_ready = false;
             wifi.StopStation();
+            Account();
             wifi_off_ = true;
+            Account();
         } else if (!doze && wifi_off_) {
             ESP_LOGI(TAG, "Auto listening: waking up, Wi-Fi on");
             PetDisplay::hide_network_notices = true;
+            Account();
             wifi_off_ = false;
+            Account();
             resuming_ = true;
             resume_started_us_ = now;
             wifi.StartStation();
