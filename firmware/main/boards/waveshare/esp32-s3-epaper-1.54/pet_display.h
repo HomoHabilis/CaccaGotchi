@@ -32,6 +32,7 @@ public:
     bool IsMonochrome() const override { return true; }
     // e-paper driver: when a full refresh would not bother anyone.
     int RefreshMoment() override;
+    int ScreenKind() override;
 
     // Button presses from the board, called from the button task.
     void Button(pet_button_t button, pet_press_t press);

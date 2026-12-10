@@ -1270,6 +1270,16 @@ void pet_ui_set_dozing(bool dozing)
 
 bool pet_ui_dozing(void) { return ui.dozing; }
 
+int pet_ui_screen_kind(void)
+{
+    switch (ui.screen) {
+    case SCR_HOME:
+    case SCR_ANIM: return 0;
+    case SCR_GAME: return 1;
+    default: return 2;
+    }
+}
+
 void pet_ui_tick(uint32_t ms)
 {
     ui.now_ms = ms;

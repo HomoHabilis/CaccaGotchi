@@ -95,6 +95,9 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
     const int len = driver->lcd_spi_data.buffer_len;
     int moment = driver->RefreshMoment();
     if (moment < 2) driver->doze_cleaned_ = false;
+    int kind = driver->ScreenKind();
+    bool kind_changed = driver->shown_kind_ >= 0 && kind != driver->shown_kind_;
+    driver->shown_kind_ = kind;
     if (memcmp(driver->buffer, driver->shown_, len) == 0) {
         lv_disp_flush_ready(disp);
         return;
@@ -103,12 +106,15 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
     // was there before, and Waveshare warns that only ever doing partial ones
     // can damage the panel for good. A full refresh (the panel flashes black
     // and white for about 2 s) cleans it, but only when nobody is likely to
-    // be looking: on the first frame after the device starts dozing, and
-    // then at most every CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES while it is
-    // quiet or dozing (on USB power it never dozes). Never while in use.
-    bool full = false;
+    // be looking or where the screen changes anyway: when a menu opens or
+    // closes or the game starts or ends (the kind of screen changes, most of
+    // the screen changes at once), on the first frame after the device
+    // starts dozing, and at most every CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES
+    // while it is quiet or dozing (on USB power it never dozes). Never during
+    // the idle animation or a menu's own pages.
+    bool full = kind_changed;
 #if CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES > 0
-    if (driver->partials_ > 0 && moment > 0) {
+    if (!full && driver->partials_ > 0 && moment > 0) {
         bool due = esp_timer_get_time() - driver->last_full_us_ >= CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES * 60LL * 1000000LL;
         full = due || (moment == 2 && !driver->doze_cleaned_);
     }

@@ -862,9 +862,10 @@ config CACCAGOTCHI_EPD_CLEAN_MINUTES
         Partial refreshes leave a faint trace of the old image (ghosting)
         that builds up, and Waveshare warns that never doing a full refresh
         can damage the panel. A full refresh (the panel flashes black and
-        white, about 2 s) cleans it. It only happens at quiet moments: when
-        the device starts dozing, then at most this often while the pet sits
-        alone on the home screen or the device dozes; never while in use.
+        white, about 2 s) cleans it. It happens when a menu opens or closes
+        or the game starts or ends, when the device starts dozing, and at
+        most this often while the pet sits alone on the home screen or the
+        device dozes; never during the idle animation.
 
 config CACCAGOTCHI_EPD_SLEEP
     bool "CaccaGotchi: put the e-paper panel in deep sleep between refreshes"

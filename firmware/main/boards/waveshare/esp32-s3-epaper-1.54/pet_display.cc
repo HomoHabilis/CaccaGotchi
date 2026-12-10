@@ -443,6 +443,8 @@ void PetDisplay::SetDozing(bool dozing) {
 }
 
 // LVGL task, lock held (called from the flush).
+int PetDisplay::ScreenKind() { return pet_ui_screen_kind(); }
+
 int PetDisplay::RefreshMoment() {
     if (!pet_ui_quiet()) return 0;  // in use (also right after a button that wakes it)
     return pet_ui_dozing() ? 2 : 1;

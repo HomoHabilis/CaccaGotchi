@@ -52,6 +52,9 @@ public:
     // a while), 2 the device dozes. Called from the flush, in the LVGL task
     // with the LVGL lock held. The default never cleans.
     virtual int RefreshMoment() { return 0; }
+    // CaccaGotchi: which kind of screen is up (home, game, menu...); a change
+    // gets a full refresh. -1: not tracked. Same task and lock as above.
+    virtual int ScreenKind() { return -1; }
 
 private:
     // CaccaGotchi (ghosting, battery): what the panel shows now, to skip
@@ -61,6 +64,7 @@ private:
     int partials_ = 0;
     int64_t last_full_us_ = 0;
     bool doze_cleaned_ = false;
+    int shown_kind_ = -1;
     bool panel_asleep_ = false;
     lv_timer_t *sleep_timer_ = nullptr;
     void EPD_Reset();
