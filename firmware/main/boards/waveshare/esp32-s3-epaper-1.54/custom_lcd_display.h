@@ -47,10 +47,11 @@ public:
     void EPD_DisplayPart();
     void EPD_DrawColorPixel(uint16_t x, uint16_t y,uint8_t color);
 
-    // CaccaGotchi: which kind of screen is up (home, game, menu...); the
-    // flush does a full refresh when it changes. -1: not tracked. Called from
-    // the flush, in the LVGL task with the LVGL lock held.
-    virtual int ScreenKind() { return -1; }
+    // CaccaGotchi: how busy the screen is, for the full refresh against
+    // ghosting: 0 in use (never then), 1 quiet (nothing but the idle pet for
+    // a while), 2 the device dozes. Called from the flush, in the LVGL task
+    // with the LVGL lock held. The default never cleans.
+    virtual int RefreshMoment() { return 0; }
 
 private:
     // CaccaGotchi (ghosting, battery): what the panel shows now, to skip
@@ -58,8 +59,8 @@ private:
     // the panel's deep sleep between refreshes.
     uint8_t *shown_ = nullptr;
     int partials_ = 0;
-    int shown_kind_ = -1;
-    bool kind_known_ = false;
+    int64_t last_full_us_ = 0;
+    bool doze_cleaned_ = false;
     bool panel_asleep_ = false;
     lv_timer_t *sleep_timer_ = nullptr;
     void EPD_Reset();

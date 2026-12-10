@@ -1116,6 +1116,8 @@ static void handle_events(void)
 void pet_ui_button(pet_button_t btn, pet_press_t press)
 {
     ui.last_input_ms = ui.now_ms;
+    /* a button wakes the device (the platform clears dozing too) */
+    if (ui.dozing) pet_ui_set_dozing(false);
     bool boot = btn == PET_BTN_BOOT, click = press == PET_PRESS_CLICK;
     if (!boot && !click) return; /* PWR long belongs to the firmware */
     beep(PET_BEEP_CLICK);
@@ -1233,7 +1235,13 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
 static uint32_t last_active_ms;
 static bool quiet_now;
 
-bool pet_ui_quiet(void) { return quiet_now; }
+/* Checked again here, not only at the last tick: a button press or a bubble
+ * since then ends the quiet at once. */
+bool pet_ui_quiet(void)
+{
+    return quiet_now && ui.screen == SCR_HOME && !ui.status[0] && !ui.bubble_until &&
+           ui.now_ms - ui.last_input_ms >= QUIET_AFTER_MS;
+}
 
 /* What the home screen shows, apart from the idle animation: while dozing it is
  * redrawn only when this changes. */
@@ -1261,16 +1269,6 @@ void pet_ui_set_dozing(bool dozing)
 }
 
 bool pet_ui_dozing(void) { return ui.dozing; }
-
-int pet_ui_screen_kind(void)
-{
-    switch (ui.screen) {
-    case SCR_HOME:
-    case SCR_ANIM: return 0;
-    case SCR_GAME: return 1;
-    default: return 2;
-    }
-}
 
 void pet_ui_tick(uint32_t ms)
 {

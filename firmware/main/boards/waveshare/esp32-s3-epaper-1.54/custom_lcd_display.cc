@@ -93,27 +93,34 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
     // its image without power, so a frame identical to the one shown is not
     // sent at all.
     const int len = driver->lcd_spi_data.buffer_len;
-    int kind = driver->ScreenKind();
+    int moment = driver->RefreshMoment();
+    if (moment < 2) driver->doze_cleaned_ = false;
     if (memcmp(driver->buffer, driver->shown_, len) == 0) {
-        driver->shown_kind_ = kind;
         lv_disp_flush_ready(disp);
         return;
     }
     // CaccaGotchi (ghosting): partial refreshes leave a faint trace of what
-    // was there before, which builds up. A full refresh (the panel flashes
-    // black and white) cleans it: after every CONFIG_CACCAGOTCHI_EPD_FULL_EVERY
-    // partial ones, and whenever the kind of screen changes (home, game, a
-    // menu), where most of the screen changes at once.
-    bool full = (driver->kind_known_ && kind != driver->shown_kind_) ||
-                (CONFIG_CACCAGOTCHI_EPD_FULL_EVERY > 0 && driver->partials_ >= CONFIG_CACCAGOTCHI_EPD_FULL_EVERY);
-    driver->shown_kind_ = kind;
-    driver->kind_known_ = true;
+    // was there before, and Waveshare warns that only ever doing partial ones
+    // can damage the panel for good. A full refresh (the panel flashes black
+    // and white for about 2 s) cleans it, but only when nobody is likely to
+    // be looking: on the first frame after the device starts dozing, and
+    // then at most every CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES while it is
+    // quiet or dozing (on USB power it never dozes). Never while in use.
+    bool full = false;
+#if CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES > 0
+    if (driver->partials_ > 0 && moment > 0) {
+        bool due = esp_timer_get_time() - driver->last_full_us_ >= CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES * 60LL * 1000000LL;
+        full = due || (moment == 2 && !driver->doze_cleaned_);
+    }
+#endif
 #if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
     int64_t t1 = esp_timer_get_time(), t2 = t1;
 #endif
     if (full) {
         driver->EPD_FullRefresh();  // wakes the panel too
         driver->partials_ = 0;
+        driver->last_full_us_ = esp_timer_get_time();
+        if (moment == 2) driver->doze_cleaned_ = true;
     } else {
         if (driver->panel_asleep_) driver->EPD_Wake();
 #if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP

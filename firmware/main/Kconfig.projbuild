@@ -854,15 +854,17 @@ config CACCAGOTCHI_AUTO_DOZE_MIN
         and a time chosen there (NVS caccagotchi/doze) wins. Any button brings them
         back (Wi-Fi first, then the wake word).
 
-config CACCAGOTCHI_EPD_FULL_EVERY
-    int "CaccaGotchi: full e-paper refresh after this many partial ones (0 = never)"
-    range 0 1000
-    default 12
+config CACCAGOTCHI_EPD_CLEAN_MINUTES
+    int "CaccaGotchi: at most one full e-paper refresh this often while quiet (0 = never)"
+    range 0 1440
+    default 60
     help
         Partial refreshes leave a faint trace of the old image (ghosting)
-        that builds up. A full refresh (the panel flashes black and white,
-        about 2 s) cleans it. It also happens whenever the kind of screen
-        changes (home, game, a menu). Waveshare boards with the 1.54" panel.
+        that builds up, and Waveshare warns that never doing a full refresh
+        can damage the panel. A full refresh (the panel flashes black and
+        white, about 2 s) cleans it. It only happens at quiet moments: when
+        the device starts dozing, then at most this often while the pet sits
+        alone on the home screen or the device dozes; never while in use.
 
 config CACCAGOTCHI_EPD_SLEEP
     bool "CaccaGotchi: put the e-paper panel in deep sleep between refreshes"
