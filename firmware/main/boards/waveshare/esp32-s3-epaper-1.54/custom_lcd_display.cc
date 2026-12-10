@@ -236,6 +236,11 @@ CustomLcdDisplay::CustomLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_p
     // unused), so that timer can fire once a minute.
     port_cfg.timer_period_ms = 60 * 1000;
     lvgl_port_init(&port_cfg);
+    // CaccaGotchi: the port's task sleeps until LVGL's next timer is due
+    // (12 h when the screen-cleaning timer is the only one running) and is
+    // not woken when a timer is created or resumed from another task (the
+    // pet's tick timer, a redraw): LVGL tells us through this callback.
+    lv_timer_handler_set_resume_cb([](void *) { lvgl_port_task_wake(LVGL_PORT_EVENT_USER, nullptr); }, nullptr);
     lvgl_port_lock(0);
     lv_tick_set_cb([]() -> uint32_t { return (uint32_t)(esp_timer_get_time() / 1000); });
 
