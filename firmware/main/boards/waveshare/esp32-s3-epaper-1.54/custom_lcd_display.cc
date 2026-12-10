@@ -93,30 +93,32 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
     // its image without power, so a frame identical to the one shown is not
     // sent at all.
     const int len = driver->lcd_spi_data.buffer_len;
-    int moment = driver->RefreshMoment();
-    if (moment < 2) driver->doze_cleaned_ = false;
     int kind = driver->ScreenKind();
     bool kind_changed = driver->shown_kind_ >= 0 && kind != driver->shown_kind_;
     driver->shown_kind_ = kind;
-    if (memcmp(driver->buffer, driver->shown_, len) == 0) {
+    bool forced = driver->force_full_;
+    driver->force_full_ = false;
+    if (!forced && memcmp(driver->buffer, driver->shown_, len) == 0) {
         lv_disp_flush_ready(disp);
         return;
     }
     // CaccaGotchi (ghosting): partial refreshes leave a faint trace of what
     // was there before, and Waveshare warns that only ever doing partial ones
     // can damage the panel for good. A full refresh (the panel flashes black
-    // and white for about 2 s) cleans it, but only when nobody is likely to
-    // be looking or where the screen changes anyway: when a menu opens or
-    // closes or the game starts or ends (the kind of screen changes, most of
-    // the screen changes at once), on the first frame after the device
-    // starts dozing, and at most every CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES
-    // while it is quiet or dozing (on USB power it never dozes). Never during
-    // the idle animation or a menu's own pages.
-    bool full = kind_changed;
+    // and white for about 2 s) cleans it, only when the screen has to change
+    // anyway:
+    // - when a menu opens or closes or the game starts or ends (the kind of
+    //   screen changes, most of the screen changes at once);
+    // - otherwise, the first change at least CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES
+    //   after the last full refresh (whatever is going on: talking, the idle
+    //   animation...);
+    // - and, as a safety, every CONFIG_CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS with
+    //   no full refresh even if nothing moves (CleanTimerCb, forced).
+    bool full = forced || kind_changed;
 #if CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES > 0
-    if (!full && driver->partials_ > 0 && moment > 0) {
-        bool due = esp_timer_get_time() - driver->last_full_us_ >= CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES * 60LL * 1000000LL;
-        full = due || (moment == 2 && !driver->doze_cleaned_);
+    if (!full) {
+        full = esp_timer_get_time() - driver->last_full_us_ >=
+               CONFIG_CACCAGOTCHI_EPD_CLEAN_MINUTES * 60LL * 1000000LL;
     }
 #endif
 #if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
@@ -126,7 +128,7 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
         driver->EPD_FullRefresh();  // wakes the panel too
         driver->partials_ = 0;
         driver->last_full_us_ = esp_timer_get_time();
-        if (moment == 2) driver->doze_cleaned_ = true;
+        if (driver->clean_timer_) lv_timer_reset(driver->clean_timer_);
     } else {
         if (driver->panel_asleep_) driver->EPD_Wake();
 #if CONFIG_CACCAGOTCHI_DEV_EPD_TIMING || CONFIG_CACCAGOTCHI_DEV_SCREEN_DUMP
@@ -172,6 +174,15 @@ void CustomLcdDisplay::lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, 
 // next update can still be partial) once nothing has been drawn for
 // kPanelSleepMs. Waking it takes a hardware reset and its settings again.
 static constexpr uint32_t kPanelSleepMs = 3000;
+
+// No full refresh for CONFIG_CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS (nothing moved,
+// or only partial changes before the hourly rule could apply): redraw the
+// screen as it is, with a full refresh.
+void CustomLcdDisplay::CleanTimerCb(lv_timer_t *timer) {
+    CustomLcdDisplay *driver = (CustomLcdDisplay *) lv_timer_get_user_data(timer);
+    driver->force_full_ = true;
+    lv_obj_invalidate(lv_screen_active());
+}
 
 void CustomLcdDisplay::SleepTimerCb(lv_timer_t *timer) {
     // LVGL task, lock held: never at the same time as a flush
@@ -249,6 +260,10 @@ CustomLcdDisplay::CustomLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_p
     shown_ = (uint8_t *) heap_caps_malloc(lcd_spi_data.buffer_len, MALLOC_CAP_SPIRAM);
     assert(shown_);
     memcpy(shown_, buffer, lcd_spi_data.buffer_len);
+    last_full_us_ = esp_timer_get_time();  // the boot refresh was full
+#if CONFIG_CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS > 0
+    clean_timer_ = lv_timer_create(CleanTimerCb, CONFIG_CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS * 3600UL * 1000UL, this);
+#endif
 #if CONFIG_CACCAGOTCHI_EPD_SLEEP
     sleep_timer_ = lv_timer_create(SleepTimerCb, kPanelSleepMs, this);
     lv_timer_pause(sleep_timer_);

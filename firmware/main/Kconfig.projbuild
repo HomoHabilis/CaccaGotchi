@@ -855,7 +855,7 @@ config CACCAGOTCHI_AUTO_DOZE_MIN
         back (Wi-Fi first, then the wake word).
 
 config CACCAGOTCHI_EPD_CLEAN_MINUTES
-    int "CaccaGotchi: at most one full e-paper refresh this often while quiet (0 = never)"
+    int "CaccaGotchi: full e-paper refresh at least this often while the screen changes (0 = never)"
     range 0 1440
     default 60
     help
@@ -863,9 +863,16 @@ config CACCAGOTCHI_EPD_CLEAN_MINUTES
         that builds up, and Waveshare warns that never doing a full refresh
         can damage the panel. A full refresh (the panel flashes black and
         white, about 2 s) cleans it. It happens when a menu opens or closes
-        or the game starts or ends, when the device starts dozing, and at
-        most this often while the pet sits alone on the home screen or the
-        device dozes; never during the idle animation.
+        or the game starts or ends, and otherwise on the first screen change
+        this long after the last full refresh. Nothing moving: no refresh.
+
+config CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS
+    int "CaccaGotchi: full e-paper refresh after this many hours even if nothing moves (0 = never)"
+    range 0 48
+    default 12
+    help
+        Safety net: Waveshare recommends refreshing the panel at least once a
+        day, so the same picture doesn't stay on it for days.
 
 config CACCAGOTCHI_EPD_SLEEP
     bool "CaccaGotchi: put the e-paper panel in deep sleep between refreshes"

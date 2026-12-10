@@ -30,8 +30,7 @@ public:
     void SetTheme(Theme* theme) override {}
     void SetHideSubtitle(bool hide) override {}
     bool IsMonochrome() const override { return true; }
-    // e-paper driver: when a full refresh would not bother anyone.
-    int RefreshMoment() override;
+    // e-paper driver: a full refresh when the kind of screen changes.
     int ScreenKind() override;
 
     // Button presses from the board, called from the button task.
