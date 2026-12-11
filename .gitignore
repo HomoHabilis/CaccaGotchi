@@ -13,3 +13,6 @@ emulator/aec_bench/sdkconfig.old
 emulator/aec_bench/build/
 emulator/aec_bench/managed_components/
 emulator/aec_bench/dependencies.lock
+
+# macOS
+.DS_Store

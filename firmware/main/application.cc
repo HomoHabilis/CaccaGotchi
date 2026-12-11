@@ -505,6 +505,26 @@ void Application::CheckNewVersion() {
         auto check = ota_->CheckVersion();
         if (!check) {
             retry_count++;
+#if CONFIG_CACCAGOTCHI_OWN_UPDATES
+            // CaccaGotchi: the AI server (xiaozhi.me, or a custom OTA URL such as a Mac that
+            // is off) must not hold back our updates. CheckVersion() only reads our manifest
+            // after the AI server answers, and its retries can last over an hour, so read the
+            // manifest now, once. If it answers, the network works: confirm this firmware
+            // (a fresh install would otherwise roll back at the next reboot).
+            if (retry_count == 1 && ota_->CheckOwnUpdates()) {
+                if (ota_->HasNewVersion() &&
+                    UpgradeFirmware(ota_->GetFirmwareUrl(), ota_->GetFirmwareVersion())) {
+                    return;  // reboots into the new firmware
+                }
+                ota_->MarkCurrentVersionValid();
+                if (ota_->HasAssetsUpdate()) {
+                    ESP_LOGI(TAG, "Rebooting to install new assets");
+                    vTaskDelay(pdMS_TO_TICKS(1000));
+                    Reboot();
+                    return;
+                }
+            }
+#endif
             if (retry_count >= MAX_RETRY) {
                 ESP_LOGE(TAG, "Too many retries, exit version check");
                 return;
