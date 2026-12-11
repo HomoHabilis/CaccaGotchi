@@ -55,8 +55,21 @@ public:
     const std::string& GetActivationMessage() const { return activation_message_; }
     const std::string& GetActivationCode() const { return activation_code_; }
     std::string GetCheckVersionUrl();
+#if CONFIG_CACCAGOTCHI_LOCAL_SERVER
+    // CaccaGotchi: Settings > Server. 0 = XiaoZhi (xiaozhi.me, or the setup portal's
+    // custom OTA URL), 1 = the local server (CONFIG_CACCAGOTCHI_LOCAL_SERVER_URL).
+    static int ServerChoice();
+    static void SetServerChoice(int choice);
+    // What this boot uses: -1 not known yet, 0 XiaoZhi, 1 local, 2 local chosen but not found.
+    static int ServerInUse();
+#endif
 
 private:
+#if CONFIG_CACCAGOTCHI_LOCAL_SERVER
+    NetworkResult<> CheckVersionAt(const std::string& url);
+    std::string CloudUrl();
+    std::string used_url_;  // the server that answered (Activate() asks the same one)
+#endif
     std::string activation_message_;
     std::string activation_code_;
     bool has_new_version_ = false;
