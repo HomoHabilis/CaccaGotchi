@@ -73,7 +73,10 @@ sleep) it went from 4.03 V to 3.98 V in 7.8 hours, most of it the cell
 settling after the charge: once settled, ~3 mV an hour, about 0.5% an hour
 (~2 mA, between 1 and 4 mA: near full the cell curve is flat and was measured
 under a 56 mA load, so a few mV map to a wide range of charge). At that rate a
-full battery would doze about 5 days. For a sharper figure, doze a day or two
+full battery would doze about 5 days. With the screen redrawn only when
+something visible changes and the panel asleep between redraws, a second
+night (11 hours) settled at ~2.4 mV an hour (~1.5 mA): about 25% less, though
+within the noise of one night against one night. For a sharper figure, doze a day or two
 and then drain with `listen` to the cut-off: what the listening part no longer
 finds is what the dozing used.
 
