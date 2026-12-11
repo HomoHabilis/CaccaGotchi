@@ -9,6 +9,17 @@ A humorous "poop health" virtual pet for the **Waveshare ESP32-S3-ePaper-1.54** 
 - Install page: https://homohabilis.github.io/CaccaGotchi/ (flash the latest release to the board from Chrome over USB, Android included)
 - `sim/` — the pet UI compiled to WebAssembly: a phone-installable simulator at https://homohabilis.github.io/CaccaGotchi/sim/
 
+## Talk to the pet through your own Mac (optional)
+
+The pet talks to XiaoZhi's cloud (xiaozhi.me) by default. A Mac with Apple silicon on the same network can be its voice server instead: Italian speech recognition, an LLM with the pet's own tools, a choice of voices and memory, all on the Mac, about three times faster to answer than the cloud (~1 s against ~2.8 s).
+
+```bash
+tools/voicelab/setup.sh     # once: installs everything and downloads the models (~4 GB)
+tools/voicelab/server.sh    # start the server; leave it running
+```
+
+Then on the pet: Stats → BOOT to the Settings page → **Server: XiaoZhi** → PWR → **Sì, Mac locale**. The pet restarts and finds the Mac by name (`caccagotchi.local`), nothing else to set; if the Mac is off, it goes back to XiaoZhi by itself. With "Mac locale", **Voce** picks the voice (Marco, Bruno, Cucciolo, Giulia), or ask the pet ("parla con la voce di Giulia"). Details and measurements: `tools/voicelab/README.md`.
+
 ## Upstream
 
 XiaoZhi is MIT licensed; see `firmware/LICENSE`. To pull upstream changes later, diff against the commit above.

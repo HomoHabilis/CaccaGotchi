@@ -183,9 +183,8 @@ The local figures add up the measured compute, a ~0.5 s (or ~0.25 s with Smart T
 A XiaoZhi-compatible server for the board, on this Mac, using the Italian pipeline. Same protocol as xiaozhi.me's WebSocket mode (`firmware/docs/websocket.md`, `mcp-protocol.md`, `ota.md`). The board picks it with Settings → Server (below).
 
 ```bash
-brew install opus                                   # Opus codec (device audio)
-VIRTUAL_ENV=.venv uv pip install aiohttp opuslib onnxruntime && VIRTUAL_ENV=.venv uv pip install --no-deps silero-vad
-.venv/bin/python server.py                          # advertises caccagotchi.local; log in the terminal
+tools/voicelab/setup.sh                             # once: Opus (Homebrew), Python env, models (~4 GB)
+tools/voicelab/server.sh                            # start it; advertises caccagotchi.local; log in the terminal
 .venv/bin/python fake_device.py results/xiaozhi_q*.wav       # test without the board
 .venv/bin/python fake_device.py --barge-in results/xiaozhi_q6.wav results/xiaozhi_q8.wav
 ```
