@@ -81,9 +81,31 @@ static int BatteryAverageMv(int reads = 10) {
     return voltage / reads;
 }
 
+// CaccaGotchi: % of the charge left, from this board's 250 mAh cell as measured
+// (tools/battery, run 2026-12-09: wake word always on, ~55 mA, full to 3.5 V in
+// 4h04; the time elapsed at each voltage, at a near-constant load). 0% is 3.5 V,
+// where the battery test stops: below, a few minutes are left at most. The
+// generic curve used before put 3.70 V at 48%, this cell has ~18% left there.
+// Dozing loads the cell less, so it reads a little higher (a few % optimistic).
+static constexpr int kBatteryMah = 250;
+static const int16_t kCellCurve[][2] = {
+    {4050, 100}, {4025, 99}, {4000, 97}, {3975, 93}, {3950, 90}, {3925, 77}, {3900, 72},
+    {3875, 67},  {3850, 63}, {3825, 55}, {3800, 44}, {3775, 34}, {3750, 26}, {3725, 21},
+    {3700, 18},  {3675, 14}, {3650, 11}, {3625, 9},  {3600, 7},  {3575, 5},  {3550, 3},
+    {3525, 1},   {3500, 0},
+};
+
 static int BatteryPercentFromMv(int voltage) {
-    int percent = (-1 * voltage * voltage + 9016 * voltage - 19189000) / 10000;
-    return (percent > 100) ? 100 : (percent < 0) ? 0 : percent;
+    constexpr int n = sizeof(kCellCurve) / sizeof(kCellCurve[0]);
+    if (voltage >= kCellCurve[0][0]) return 100;
+    for (int i = 1; i < n; i++) {
+        if (voltage >= kCellCurve[i][0]) {
+            int v0 = kCellCurve[i][0], v1 = kCellCurve[i - 1][0];
+            int p0 = kCellCurve[i][1], p1 = kCellCurve[i - 1][1];
+            return p0 + (p1 - p0) * (voltage - v0) / (v1 - v0);
+        }
+    }
+    return 0;
 }
 
 // CaccaGotchi (battery): the device's power policy. The LED interface is used
@@ -142,7 +164,10 @@ class PowerPolicy : public Led {
         caccagotchi_dev::battery_hooks.mode_us = [](int64_t out[3]) {
             Account();
             std::lock_guard<std::mutex> lock(stats_mutex_);
-            for (int i = 0; i < kModes; i++) out[i] = mode_us_[i];
+            // the recorder keeps three: busy / listening / resting (dozing counts as resting)
+            out[0] = mode_us_[kBusy];
+            out[1] = mode_us_[kListen];
+            out[2] = mode_us_[kRest] + mode_us_[kDoze];
         };
         caccagotchi_dev::battery_hooks.wifi_connected = [] { return WifiManager::GetInstance().IsConnected(); };
         caccagotchi_dev::battery_hooks.doze_minutes = [] { return PetDisplay::DozeMinutes(); };
@@ -198,7 +223,8 @@ class PowerPolicy : public Led {
 #endif
 
     // ---- power stats for the battery page (Stats screen) ----
-    enum { kBusy, kListen, kRest, kModes };
+    // kRest: wake word off, Wi-Fi on; kDoze: Wi-Fi stopped too (auto listening).
+    enum { kBusy, kListen, kRest, kDoze, kModes };
     static inline std::mutex stats_mutex_;
     static inline int64_t mode_us_[kModes] = {};
     static inline int64_t last_us_ = 0;
@@ -215,7 +241,8 @@ class PowerPolicy : public Led {
         auto& app = Application::GetInstance();
         int mode = app.GetDeviceState() != kDeviceStateIdle      ? kBusy
                    : app.GetAudioService().IsWakeWordRunning() ? kListen
-                                                                : kRest;
+                   : wifi_off_                                   ? kDoze
+                                                                 : kRest;
         std::lock_guard<std::mutex> lock(stats_mutex_);
         int64_t now = esp_timer_get_time();
         mode_us_[last_mode_] += now - last_us_;
@@ -286,19 +313,45 @@ class PowerPolicy : public Led {
             int dir = step >= kJumpMv ? 1 : step <= -kJumpMv ? -1 : 0;
             if (dir != 0 && dir == jump_) {
                 charger_ = dir > 0;  // second sample in a row past the same jump
+                rising_ = charger_;
                 jump_ = 0;
             } else {
                 jump_ = dir;
             }
             if (n_samples_ >= kSlopeSamples) {
                 double slope = SlopeMvPerMin(kSlopeSamples);
-                if (slope >= kRiseMvPerMin) charger_ = true;  // charging
-                else if (slope < kStillRisingMvPerMin && mv < kFullMv) charger_ = false;  // not charging
+                if (slope >= kRiseMvPerMin) charger_ = rising_ = true;  // charging
+                else if (slope < kStillRisingMvPerMin) {
+                    rising_ = false;
+                    if (mv < kFullMv) charger_ = false;  // not charging
+                }
             }
             if (mv >= kFullMv) charger_ = true;  // held full by the charger
+            if (!charger_) rising_ = false;
         }
         last_mv_ = mv;
         ApplyExternalPower();
+        HoldAwakeWhileCharging();
+    }
+
+    // While a charger is filling the cell, the chip stays out of light sleep:
+    // it is on USB power, so being awake costs no battery, and a computer
+    // plugged in sees the board at once (in light sleep its USB port is off:
+    // only UsbProbe's short wake-ups once a minute let a computer find it).
+    // Only on the rising voltage (a jump up, or still climbing), not on the
+    // full-cell reading: a full cell just unplugged reads full for a while,
+    // and staying awake then would cost battery.
+    static inline bool rising_ = false;  // charging seen in the voltage (jump up or climbing)
+    static void HoldAwakeWhileCharging() {
+        static esp_pm_lock_handle_t lock = nullptr;
+        static bool held = false;
+        if (!lock && esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "charging", &lock) != ESP_OK) return;
+        bool want = rising_;
+        if (want == held) return;
+        held = want;
+        if (want) esp_pm_lock_acquire(lock);
+        else esp_pm_lock_release(lock);
+        ESP_LOGI(TAG, "charging: light sleep %s", want ? "off" : "allowed");
     }
 
     static void ApplyExternalPower() {
@@ -331,8 +384,8 @@ class PowerPolicy : public Led {
     // - On USB power: charging, then full. This board's charger stops at full
     //   charge rather than holding the cell at 4.2 V: the reading then falls
     //   ~80 mV from its charging peak and stays flat (the board runs from
-    //   USB). Full: kChargeEndDropMv below the peak seen since plugging in and
-    //   flat, or (plugged in already full: no peak to see) flat for
+    //   USB). Full: two samples in a row kChargeEndDropMv below the peak seen
+    //   since plugging in (1-2 min after the cut-off), or (plugged in already full: no peak to see) flat for
     //   kFullFlatMin minutes, measured over 30 samples to rise above the ADC
     //   noise (a 10-sample slope is noisy enough to flip the state). Once full
     //   it stays full until unplugged, or until the voltage climbs again
@@ -375,8 +428,14 @@ class PowerPolicy : public Led {
             // minute or two) is flattened by the 3-sample mean
             peak_mv = std::max(peak_mv, (int)mv_[(next_sample_ - 1 + kSamples) % kSamples]);
             if (!full) {
-                bool flat10 = n_samples_ >= 10 && std::abs(SlopeMvPerMin(10)) < 0.5;
-                bool ended = peak_mv - mv >= kChargeEndDropMv && flat10;
+                // The charger has stopped once the last two samples are both
+                // kChargeEndDropMv below the peak: a sample is off by ~10 mV at
+                // most, and while charging the cell only rises or holds. (The
+                // cell then keeps settling down for a while.) So 1-2 min after
+                // the cut-off, not after a trend over 10 samples.
+                int last = mv_[(next_sample_ - 1 + kSamples) % kSamples];
+                int before = n_samples_ >= 2 ? mv_[(next_sample_ - 2 + kSamples) % kSamples] : last;
+                bool ended = peak_mv - last >= kChargeEndDropMv && peak_mv - before >= kChargeEndDropMv;
                 bool long_flat = now - usb_since_us >= kFullFlatMin * 60 * 1000000LL && n_samples_ >= 30 &&
                                  SlopeMvPerMin(30) < 0.2;
                 full = mv >= kChargedMinMv && (ended || long_flat);
@@ -403,9 +462,14 @@ class PowerPolicy : public Led {
     static int GetPower(pet_power_t* out) {
         Account();
         int mv = BatteryAverageMv();
+        // On USB power the reading is inflated by the charge: show the top
+        // bar's charging estimate (at most 99 until full), not the raw curve.
+        int icon_pct = 0;
+        int icon_state = GetBatteryIcon(&icon_pct);  // takes stats_mutex_ itself
         std::lock_guard<std::mutex> lock(stats_mutex_);
         out->millivolts = mv;
         out->percent = mv > 0 ? BatteryPercentFromMv(mv) : -1;
+        if (icon_state == PET_BATT_CHARGING || icon_state == PET_BATT_FULL) out->percent = icon_pct;
         // Time left: least-squares slope of the battery % over the last hour.
         out->minutes_left = -1;
         if (mv >= 4150 || external_power_.load()) out->minutes_left = -2;  // charging, full, on USB or no battery
@@ -421,14 +485,20 @@ class PowerPolicy : public Led {
             if (slope > 0.02) out->minutes_left = -2;  // charging
             else if (slope < -0.01) out->minutes_left = (int)(out->percent / -slope);
         }
-        int64_t total = mode_us_[kBusy] + mode_us_[kListen] + mode_us_[kRest];
+        int64_t total = mode_us_[kBusy] + mode_us_[kListen] + mode_us_[kRest] + mode_us_[kDoze];
         if (total <= 0) total = 1;
         out->busy_pct = (int)(mode_us_[kBusy] * 100 / total);
         out->listen_pct = (int)(mode_us_[kListen] * 100 / total);
         out->rest_pct = 100 - out->busy_pct - out->listen_pct;
-        // Rough figures for this board (not measured): busy ~150 mA, listening
-        // for the wake word ~80 mA, resting with the wake word off ~15 mA.
-        out->est_ma = (int)((mode_us_[kBusy] * 150 + mode_us_[kListen] * 80 + mode_us_[kRest] * 15) / total);
+        // Measured (battery tests, 2026-12-09/10): listening for the wake word
+        // ~56 mA, talking ~167 mA (Wi-Fi streaming and the speaker; the listen and
+        // talk runs solved together), dozing ~2 mA (night rest run: Wi-Fi and wake
+        // word off, light sleep). Wake word off with Wi-Fi on (~15 mA) is an estimate.
+        out->est_ma = (int)((mode_us_[kBusy] * 167 + mode_us_[kListen] * 56 + mode_us_[kRest] * 15 +
+                             mode_us_[kDoze] * 2) / total);
+        // Before the last hour's trend is available: the charge left at that draw.
+        if (out->minutes_left == -1 && out->percent >= 0 && out->est_ma > 0)
+            out->minutes_left = out->percent * kBatteryMah * 60 / (100 * out->est_ma);
         return 1;
     }
 #endif
@@ -498,11 +568,17 @@ class PowerPolicy : public Led {
                      PetDisplay::DozeMinutes());
             PetDisplay::voice_ready = false;
             wifi.StopStation();
+            Account();
             wifi_off_ = true;
+            Account();
+            PetDisplay::SetDozing(true);
         } else if (!doze && wifi_off_) {
             ESP_LOGI(TAG, "Auto listening: waking up, Wi-Fi on");
             PetDisplay::hide_network_notices = true;
+            Account();
             wifi_off_ = false;
+            Account();
+            PetDisplay::SetDozing(false);
             resuming_ = true;
             resume_started_us_ = now;
             wifi.StartStation();

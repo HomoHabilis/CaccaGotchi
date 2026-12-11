@@ -59,8 +59,32 @@ spends most of its life). `battery_test.py list` prints every run by profile.
 A 250 mAh Li-ion cell (installed 2026-12-09). Its charger stops at full charge rather than
 holding the cell at 4.2 V: plugged in and full, the reading settles ~80 mV
 below the charging voltage (about 4.07 V on this board's ADC). The firmware
-counts the battery full once, on USB power, the voltage has not risen for 10
-minutes above 4.0 V.
+counts the battery full when, on USB power and above 4.0 V, two samples in a
+row are 40 mV below the charging peak (1-2 minutes after the charger stops),
+or the voltage has stayed flat an hour when plugged in already full.
+
+Wake word always on, it lasts about 4 hours from full to 3.5 V (~61 mA on
+average with 5% of the time talking). Talking nonstop (`talk` profile, 92% of
+the time in conversation) it lasts about 1.5 hours (~158 mA). Solved together:
+listening for the wake word ~56 mA, talking ~167 mA.
+
+Dozing (`rest` profile, untouched overnight: wake word and Wi-Fi off, light
+sleep) it went from 4.03 V to 3.98 V in 7.8 hours, most of it the cell
+settling after the charge: once settled, ~3 mV an hour, about 0.5% an hour
+(~2 mA, between 1 and 4 mA: near full the cell curve is flat and was measured
+under a 56 mA load, so a few mV map to a wide range of charge). At that rate a
+full battery would doze about 5 days. With the screen redrawn only when
+something visible changes and the panel asleep between redraws, a second
+night (11 hours) settled at ~2.4 mV an hour (~1.5 mA): about 25% less, though
+within the noise of one night against one night. For a sharper figure, doze a day or two
+and then drain with `listen` to the cut-off: what the listening part no longer
+finds is what the dozing used.
+
+The firmware's estimated draw (battery page) uses these: 167, 56 and 2 mA, and
+~15 mA (an estimate) for the wake word off with Wi-Fi still on.
+Its voltage curve (charge used, from that run) is the firmware's battery %
+(`kCellCurve`), and `pct()` in `battery_test.py`: 3.90 V 28% used, 3.80 V
+56%, 3.70 V 82%, 3.60 V 93%. Remeasure it once the cell has aged.
 
 ## What the board does
 
@@ -83,10 +107,11 @@ is set by the profile, whatever is saved:
 | `rest` (default) | auto | nothing: the doze floor |
 | `daily` | auto (dozes after the saved doze time) | by day (7-22), a BOOT click every hour (wakes Wi-Fi and the wake word); every third hour a spoken exchange ("Ciao! Come stai oggi?", as the dev `say`) instead |
 | `listen` | wake word always on, never dozes | nothing: the worst case, a few hours |
+| `talk` | wake word always on, never dozes | a story asked ("Raccontami una storia") whenever idle, checked every 10 s: the talking current, ~1.5 hours |
 
 The test ends when USB comes back (`collect`, or seen at the next record: a
 computer, or the voltage jumping up: a charger), at the cutoff (`--cutoff`,
-default 3500 mV, about 10% left, 3 records in a row below it), or on
+default 3500 mV, the cell curve's 0%: minutes left at most, 3 records in a row below it), or on
 `battest stop`. Away from USB the board then turns Wi-Fi on and sends the log
 twice (for `--watch`), and at the cutoff powers off (as holding PWR).
 Unplugged before the battery was full: the run still happens, but the report

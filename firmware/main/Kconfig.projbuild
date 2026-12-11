@@ -854,6 +854,35 @@ config CACCAGOTCHI_AUTO_DOZE_MIN
         and a time chosen there (NVS caccagotchi/doze) wins. Any button brings them
         back (Wi-Fi first, then the wake word).
 
+config CACCAGOTCHI_EPD_CLEAN_MINUTES
+    int "CaccaGotchi: full e-paper refresh at least this often while the screen changes (0 = never)"
+    range 0 1440
+    default 60
+    help
+        Partial refreshes leave a faint trace of the old image (ghosting)
+        that builds up, and Waveshare warns that never doing a full refresh
+        can damage the panel. A full refresh (the panel flashes black and
+        white, about 2 s) cleans it. It happens when a menu opens or closes
+        or the game starts or ends, and otherwise on the first screen change
+        this long after the last full refresh. Nothing moving: no refresh.
+
+config CACCAGOTCHI_EPD_IDLE_CLEAN_HOURS
+    int "CaccaGotchi: full e-paper refresh after this many hours even if nothing moves (0 = never)"
+    range 0 48
+    default 12
+    help
+        Safety net: Waveshare recommends refreshing the panel at least once a
+        day, so the same picture doesn't stay on it for days.
+
+config CACCAGOTCHI_EPD_SLEEP
+    bool "CaccaGotchi: put the e-paper panel in deep sleep between refreshes"
+    default y
+    help
+        3 s after the last refresh the panel controller goes to deep sleep
+        (mode 1, keeps its image memory); the next refresh wakes it with a
+        hardware reset (about 0.15 s more). Saves the controller's standby
+        current while the pet sits still.
+
 config CACCAGOTCHI_IDLE_CPU_MHZ
     int "CaccaGotchi: slowest CPU speed (MHz) while listening for the wake word"
     depends on PM_ENABLE
