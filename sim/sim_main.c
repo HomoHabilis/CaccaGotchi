@@ -309,6 +309,7 @@ static void setup(void)
         .power = plat_power,
         .reset_wifi = plat_reset_wifi,
         .check_update = plat_check_update,
+        .version = SIM_VERSION,
         .battery = plat_battery,
     };
     pet_ui_create(scr, &pf);

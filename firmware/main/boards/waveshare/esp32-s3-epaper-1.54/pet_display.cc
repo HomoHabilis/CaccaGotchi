@@ -6,6 +6,7 @@
 #include "dev/caccagotchi_dev.h"
 #endif
 
+#include <esp_app_desc.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp_random.h>
@@ -408,6 +409,7 @@ void PetDisplay::SetupUI() {
         .acted = PlatformActed,
         .reset_wifi = PlatformResetWifi,
         .check_update = PlatformCheckUpdate,
+        .version = esp_app_get_description()->version,
         .battery = PlatformBattery,
     };
     lv_obj_t* screen = lv_screen_active();
