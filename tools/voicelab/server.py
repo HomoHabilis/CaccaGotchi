@@ -42,6 +42,8 @@ ap.add_argument("--no-smart-turn", action="store_true", help="end turns on silen
 ap.add_argument("--silence-ms", type=int, default=700, help="silence that ends a turn without Smart Turn")
 ap.add_argument("--lead-ms", type=int, default=400, help="how far ahead of playback audio is sent")
 ap.add_argument("--prompt", help="text file with the system prompt (default: built in)")
+ap.add_argument("--level-db", type=float, default=-12.0,
+                help="speech loudness sent to the board (RMS dBFS); Pocket TTS alone is ~-20 to -26")
 ap.add_argument("--name", default="caccagotchi", help="name advertised on the local network (<name>.local)")
 ARGS = ap.parse_args() if __name__ == "__main__" else ap.parse_args([])
 
@@ -51,7 +53,7 @@ except locale.Error:
     pass
 
 SYSTEM = (
-    "Sei CaccaGotchi, un piccolo animale virtuale simpatico e un po' monello che vive su uno schermo e-paper. "
+    "Sei CaccaGòcci, un piccolo animale virtuale simpatico e un po' monello che vive su uno schermo e-paper. "
     "Rispondi sempre in italiano, in una o due frasi brevi, senza emoji, senza elenchi. "
     "L'ora e la data in fondo al messaggio servono solo se te le chiedono: non dirle da solo. "
     "Il tuo corpo e il tuo stato sono gli strumenti self_pet_*: quando ti danno da mangiare o bere, "
@@ -74,6 +76,17 @@ VOICES = [("Marco", "giovanni", 0), ("Bruno", "javert", 0), ("Cucciolo", "cosett
           ("User", "voices/user.wav", 0)]  # the owner's own voice, cloned by clone_voice.sh (never in git)
 FALLBACK_VOICE = "giovanni"  # for a recording that isn't there (no clone set up yet)
 assert [v[0] for v in VOICES] == VOICE_NAMES
+
+
+def soft_limit(x, knee=0.45, ceiling=0.63):  # ceiling -4 dBFS: Opus overshoots peaks by up to ~30% (clipped at -1 and -2 dB)
+    """Leave the signal alone below `knee`, bend it smoothly toward `ceiling` above: no clipping."""
+    a = np.abs(x)
+    over = a > knee
+    if over.any():
+        x = x.copy()
+        room = ceiling - knee
+        x[over] = np.sign(x[over]) * (knee + room * np.tanh((a[over] - knee) / room))
+    return x
 
 
 class PitchUp:
@@ -139,6 +152,7 @@ class Models:
         # A built-in Pocket TTS voice name, or a recording to clone (voices/*.wav, not in git;
         # cloning needs the gated kyutai/pocket-tts weights: accept their terms, hf auth login).
         self.voices = [self._voice(v) for v in VOICES]
+        self.gains = [self._calibrate(i) for i in range(len(VOICES))]
         assert self.tts.sample_rate == OUT_SR, self.tts.sample_rate
         self.prefix = {}  # system + tools -> (ids, cache)
         self.anchor = {}  # tools -> (ids, cache) up to the end of SYSTEM (before the memory)
@@ -152,6 +166,22 @@ class Models:
         for v in self.voices:
             list(self.tts.generate_audio_stream(v, "Ciao."))
         log.info("models loaded in %.1f s", time.time() - t)
+
+    def _calibrate(self, i):
+        """Each voice's gain to reach ARGS.level_db (RMS of the speech, silences left out): Pocket TTS
+        voices come out 4-10 dB quieter than cloud TTS, and up to 6 dB apart from each other."""
+        shift = PitchUp(VOICES[i][2]) if VOICES[i][2] else None
+        out = []
+        for text in ("Ciao! Oggi mi sento proprio bene, e tu come stai?",  # two sentences: one varies by ~3 dB
+                     "Ho un po' di fame. Mi dai una mela, per favore? Poi giochiamo insieme!"):
+            for c in self.tts.generate_audio_stream(self.voices[i], text):
+                a = c.squeeze().numpy().astype(np.float32)
+                out.append(shift.push(a) if shift else a)
+        a = np.concatenate(out); v = a[np.abs(a) > 0.01]
+        rms_db = 20 * np.log10(np.sqrt((v ** 2).mean()) + 1e-9) if len(v) else ARGS.level_db
+        gain_db = min(14.0, max(-6.0, ARGS.level_db - rms_db))
+        log.info("voice %s: %.1f dBFS, gain %+.1f dB", VOICES[i][0], rms_db, gain_db)
+        return 10 ** (gain_db / 20)
 
     def _voice(self, v):
         name, src, _ = v
@@ -304,7 +334,8 @@ class Models:
             if cancel.is_set():
                 break
             a = chunk.squeeze().numpy().astype(np.float32)
-            emit(shift.push(a) if shift else a)
+            a = shift.push(a) if shift else a
+            emit(soft_limit(a * self.gains[v]))
         emit(None)
 
     def speak(self, text, cancel, voice=0):
@@ -396,7 +427,16 @@ def parse_calls(text):
     return calls
 
 
+# The name: written CaccaGotchi, said "CaccaGòcci" in Italian. As in the XiaoZhi role prompt,
+# the LLM and the TTS use the spoken spelling; the firmware shows "CaccaGotchi" on screen
+# (pet_display.cc, kSpoken). What recognition makes of it ("Kakagoci", "cacaguci"...) is
+# written back as CaccaGotchi for the screen and the LLM.
+SAID_NAME = re.compile(r"\bcacca\s?g[oò]tchi\b", re.I)
+HEARD_NAME = re.compile(r"\b[ck]a[ckg]?[ct]?[ck]?a\s?[gk][oòu][ct]?(?:cc|c|ch|tch)i\b", re.I)
+
+
 def clean_for_tts(text):
+    text = SAID_NAME.sub("CaccaGòcci", text)
     return re.sub(r"[*_#`~]|\s+", lambda m: " " if m.group(0).isspace() else "", text).strip()
 
 
@@ -626,7 +666,7 @@ class Session:
         if pcm is not None:
             T["audio_s"] = round(len(pcm) / IN_SR, 2); T["audio_peak"] = round(float(np.abs(pcm).max()), 3)
             T["audio_nan"] = bool(np.isnan(pcm).any())
-            text = await self.m.transcribe(pcm)
+            text = HEARD_NAME.sub("CaccaGotchi", await self.m.transcribe(pcm))
             T["asr_ms"] = round((time.time() - t_dec) * 1000)
             if not text or cancel.is_set():
                 return
