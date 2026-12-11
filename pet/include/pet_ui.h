@@ -96,6 +96,9 @@ typedef struct {
      * at power on); report how it went with pet_ui_update_status. NULL hides
      * the option. */
     void (*check_update)(void);
+    /* optional: the running firmware version, shown on the settings page
+     * under the update check. NULL or "" shows nothing. */
+    const char *version;
     /* optional: battery for the top bar, read at each home screen frame (keep
      * it cheap, and steady: a changing value redraws the e-paper). Returns a
      * pet_batt_state_t and sets *percent (0-100). NULL: no icon. */

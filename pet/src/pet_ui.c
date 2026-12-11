@@ -658,11 +658,16 @@ static void show_settings(void)
 {
     ui.screen = SCR_STATS;
     open_overlay(PET_TR("IMPOSTAZIONI", "SETTINGS"));
-    lv_obj_t *l = mk_label(ui.ov, FONT_S,
-                           ui.pf.check_update
-                               ? PET_TR("Gli aggiornamenti si\ncontrollano da soli\nogni giorno e\nall'accensione.",
-                                        "Updates are checked\nby themselves every\nday and at power on.")
-                               : "");
+    char text[160];
+    int n = snprintf(text, sizeof text, "%s",
+                     ui.pf.check_update
+                         ? PET_TR("Gli aggiornamenti si\ncontrollano da soli\nogni giorno e\nall'accensione.",
+                                  "Updates are checked\nby themselves every\nday and at power on.")
+                         : "");
+    if (ui.pf.version && ui.pf.version[0] && n >= 0 && n < (int)sizeof text)
+        snprintf(text + n, sizeof text - n, PET_TR("%sVersione: %s", "%sVersion: %s"), n ? "\n\n" : "",
+                 ui.pf.version);
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, text);
     lv_obj_set_pos(l, 6, 28);
     int rows = 1 + set_available(SET_VOLUME) + set_available(SET_UPDATE);
     int y = 165 - 20 * (rows - 1);
