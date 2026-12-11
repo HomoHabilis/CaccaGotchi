@@ -18,7 +18,7 @@ tools/voicelab/setup.sh     # once: installs everything and downloads the models
 tools/voicelab/server.sh    # start the server; leave it running
 ```
 
-Then on the pet: Stats → BOOT to the Settings page → **Server: XiaoZhi** → PWR → **Sì, Mac locale**. The pet restarts and finds the Mac by name (`caccagotchi.local`), nothing else to set; if the Mac is off, it goes back to XiaoZhi by itself. With "Mac locale", **Voce** picks the voice (Marco, Bruno, Cucciolo, Giulia), or ask the pet ("parla con la voce di Giulia"). Details and measurements: `tools/voicelab/README.md`.
+Then on the pet: Stats → BOOT to the Settings page → **Server: XiaoZhi** → PWR → **Sì, Mac locale**. The pet restarts and finds the Mac by name (`caccagotchi.local`), nothing else to set; if the Mac is off, it goes back to XiaoZhi by itself. The pet looks for the Mac only when it starts: start the server first, and if the row shows "Server: Mac assente", restart the pet. With "Mac locale", **Voce** picks the voice (Marco, Bruno, Cucciolo, Giulia), or ask the pet ("parla con la voce di Giulia"). Details and measurements: `tools/voicelab/README.md`.
 
 ## Upstream
 
