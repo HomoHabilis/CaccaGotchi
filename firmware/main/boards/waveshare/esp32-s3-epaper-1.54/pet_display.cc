@@ -187,6 +187,22 @@ int PlatformLoadServer() {
     return Ota::ServerInUse() == 2 ? PET_SERVER_LOCAL_MISSING : PET_SERVER_LOCAL;
 }
 
+// The local server's voice (Settings, and self.voice.set when the owner asks the pet). Kept on
+// the board so the menu shows it; the server reads it from self.pet.get_status every turn.
+int VoiceSetting() {
+    Settings settings(NVS_NAMESPACE, false);
+    int v = settings.GetInt("voice", 0);
+    return v >= 0 && v < PET_VOICE_COUNT ? v : 0;
+}
+
+void SetVoiceSetting(int voice) {
+    Settings settings(NVS_NAMESPACE, true);
+    settings.SetInt("voice", voice >= 0 && voice < PET_VOICE_COUNT ? voice : 0);
+}
+
+int PlatformLoadVoice() { return VoiceSetting(); }
+void PlatformSaveVoice(int voice) { SetVoiceSetting(voice); }
+
 // The owner confirmed a switch (pet_ui saved the pet already; UI task, LVGL lock held). The
 // protocol and its server are chosen at power on: save and restart.
 void PlatformSaveServer(int server) {
@@ -438,6 +454,8 @@ void PetDisplay::SetupUI() {
 #if CONFIG_CACCAGOTCHI_LOCAL_SERVER
         .load_server = PlatformLoadServer,
         .save_server = PlatformSaveServer,
+        .load_voice = PlatformLoadVoice,
+        .save_voice = PlatformSaveVoice,
 #endif
     };
     lv_obj_t* screen = lv_screen_active();
@@ -504,6 +522,12 @@ std::string PetDisplay::StatusJson() {
         json += ",\"just_happened\":\"" + g_just_happened + "\"}";
     }
     g_just_happened.clear();
+#if CONFIG_CACCAGOTCHI_LOCAL_SERVER
+    if (json.size() > 1 && json.back() == '}') {
+        json.pop_back();
+        json += ",\"voice\":" + std::to_string(VoiceSetting()) + "}";
+    }
+#endif
     return json;
 }
 
@@ -615,6 +639,20 @@ void PetDisplay::RegisterMcpTools(PetDisplay* display) {
                         return out;
                     });
     }
+#if CONFIG_CACCAGOTCHI_LOCAL_SERVER
+    if (Ota::ServerChoice() == 1) {  // only the local server has these voices
+        static const char* const names[PET_VOICE_COUNT] = PET_VOICE_NAMES;
+        std::string desc = "Change my voice (the CaccaGotchi's), when my owner asks. voice:";
+        for (int i = 0; i < PET_VOICE_COUNT; i++) desc += std::string(" ") + std::to_string(i) + " = " + names[i] + (i + 1 < PET_VOICE_COUNT ? "," : ".");
+        mcp.AddTool("self.voice.set", desc, PropertyList({Property("voice", kPropertyTypeInteger, 0, PET_VOICE_COUNT - 1)}),
+                    [](const PropertyList& properties) -> ReturnValue {
+                        int v = properties["voice"].value<int>();
+                        SetVoiceSetting(v);
+                        static const char* const names[PET_VOICE_COUNT] = PET_VOICE_NAMES;
+                        return std::string("{\"ok\":true,\"voice\":") + std::to_string(v) + ",\"name\":\"" + names[v] + "\"}";
+                    });
+    }
+#endif
     mcp.AddTool("self.pet.get_status",
                 "Get my status (I am the CaccaGotchi): mood, hunger, thirst, health, whether I "
                 "need the potty, and my last poop's Bristol type. Check it before saying how I feel, "

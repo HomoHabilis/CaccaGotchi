@@ -82,7 +82,7 @@ typedef enum {
  * shows it), language, volume and updates are on the settings page, the wake
  * word rows on the listening page, the battery has its own page, then the options page with
  * the two resets. Rows the platform does not offer are skipped. */
-typedef enum { SET_STATS, SET_LANG, SET_VOLUME, SET_UPDATE, SET_SERVER, SET_WAKE, SET_DOZE, SET_POWER, SET_NEW_EGG, SET_WIFI, SET_COUNT } set_item_t;
+typedef enum { SET_STATS, SET_LANG, SET_VOLUME, SET_UPDATE, SET_SERVER, SET_VOICE, SET_WAKE, SET_DOZE, SET_POWER, SET_NEW_EGG, SET_WIFI, SET_COUNT } set_item_t;
 
 typedef enum {
     ANIM_NONE, ANIM_EAT, ANIM_DRINK, ANIM_POTTY, ANIM_POTTY_FAIL, ANIM_FLUSH, ANIM_MEDICINE, ANIM_NO, ANIM_CHEER, ANIM_EAT_POOP,
@@ -140,6 +140,7 @@ static struct {
     int volume;
     int update_status; /* pet_update_status_t */
     int server;        /* pet_server_t, read when the Stats screen opens */
+    int voice;         /* local server voice, read when the Stats screen opens */
 
     /* menu action waiting for its animation to end before pf.acted */
     bool via_tool; /* inside pet_ui_do: not the owner's own menu action */
@@ -517,6 +518,8 @@ static bool set_available(int item)
     case SET_VOLUME: return ui.pf.load_volume != NULL && ui.pf.save_volume != NULL;
     case SET_UPDATE: return ui.pf.check_update != NULL;
     case SET_SERVER: return ui.pf.load_server != NULL && ui.pf.save_server != NULL;
+    case SET_VOICE:
+        return ui.pf.load_voice != NULL && ui.pf.save_voice != NULL && ui.server == PET_SERVER_LOCAL;
     case SET_WAKE: return ui.pf.load_wake_mode != NULL;
     case SET_DOZE:
         return ui.pf.load_wake_mode != NULL && ui.pf.load_doze_min != NULL &&
@@ -671,7 +674,8 @@ static void show_settings(void)
                  ui.pf.version);
     lv_obj_t *l = mk_label(ui.ov, FONT_S, text);
     lv_obj_set_pos(l, 6, 28);
-    int rows = 1 + set_available(SET_VOLUME) + set_available(SET_UPDATE) + set_available(SET_SERVER);
+    int rows = 1 + set_available(SET_VOLUME) + set_available(SET_UPDATE) + set_available(SET_SERVER) +
+               set_available(SET_VOICE);
     int y = 165 - 20 * (rows - 1);
     char buf[40];
     set_row(y, PET_TR("Lingua: Italiano", "Language: English"), ui.set_sel == SET_LANG);
@@ -695,6 +699,13 @@ static void show_settings(void)
             {"Server: XiaoZhi", "Server: local Mac", "Server: Mac not found"},
         };
         set_row(y, srv[pet_lang][ui.server >= 0 && ui.server <= 2 ? ui.server : 0], ui.set_sel == SET_SERVER);
+        y += 20;
+    }
+    if (set_available(SET_VOICE)) {
+        static const char *const names[PET_VOICE_COUNT] = PET_VOICE_NAMES;
+        snprintf(buf, sizeof buf, PET_TR("Voce: %s", "Voice: %s"),
+                 names[ui.voice >= 0 && ui.voice < PET_VOICE_COUNT ? ui.voice : 0]);
+        set_row(y, buf, ui.set_sel == SET_VOICE);
     }
     hint(PET_TR("BOOT avanti PWR cambia", "BOOT next  PWR change"));
 }
@@ -702,7 +713,8 @@ static void show_settings(void)
 static void show_stats(void)
 {
     if (!set_available(ui.set_sel)) ui.set_sel = SET_STATS;
-    if (ui.set_sel == SET_LANG || ui.set_sel == SET_VOLUME || ui.set_sel == SET_UPDATE || ui.set_sel == SET_SERVER) {
+    if (ui.set_sel == SET_LANG || ui.set_sel == SET_VOLUME || ui.set_sel == SET_UPDATE || ui.set_sel == SET_SERVER ||
+        ui.set_sel == SET_VOICE) {
         show_settings();
         return;
     }
@@ -1134,6 +1146,7 @@ static void activate(int item)
         /* re-read: the volume may have been changed by voice */
         if (ui.pf.load_volume) ui.volume = ui.pf.load_volume();
         if (ui.pf.load_server) ui.server = ui.pf.load_server();
+        if (ui.pf.load_voice) ui.voice = ui.pf.load_voice(); /* may have been changed by voice */
         /* the last check's result is old news; a running one stays shown */
         if (ui.update_status != PET_UPDATE_CHECKING) ui.update_status = PET_UPDATE_IDLE;
         show_stats();
@@ -1260,6 +1273,11 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         case SET_DOZE:
             ui.doze_min = next_doze_min(ui.doze_min);
             if (ui.pf.save_doze_min) ui.pf.save_doze_min(ui.doze_min);
+            show_stats();
+            break;
+        case SET_VOICE:
+            ui.voice = (ui.voice + 1) % PET_VOICE_COUNT;
+            ui.pf.save_voice(ui.voice);
             show_stats();
             break;
         case SET_SERVER:

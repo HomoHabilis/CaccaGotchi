@@ -225,7 +225,20 @@ VIRTUAL_ENV=.venv uv pip install aiohttp opuslib onnxruntime && VIRTUAL_ENV=.ven
 
 **On the real board** (2026-12-11, conversation in Italian): the wake-word greeting in 0.57–0.93 s, "Come stai?" in 0.85 s from the status snapshot, the name saved and used in the next conversation. Found and fixed there: a lone "Mm." (the pet's echo tail) answered as a question (fillers and short quiet snippets are now ignored); "Mangi un po' di verdure" missed by the matcher (the LLM called the tool itself: 2.4 s, and the tool takes ~0.5 s on the board against 50 ms on the fake one); the pet inventing what it doesn't remember, or promising to remember without saving; reading out the date and time unasked; the first turn after a restart slower (the LLM is now warmed up at start).
 
-**Voices:** Pocket TTS's Italian model has 27 built-in voices (male and female; `results/voices/` has samples), each 35–55 ms to first audio; a voice is one line in `server.py` (`get_state_for_audio_prompt`). Voice cloning from a ~10 s recording needs the gated `kyutai/pocket-tts` weights (accept the terms on Hugging Face, `hf auth login`).
+**Voices:** four, from Pocket TTS's 27 built-in Italian ones (`VOICES` in `server.py`, the same order as the firmware's `PET_VOICE_NAMES`):
+
+| Name on the pet | Pocket TTS voice | |
+|---|---|---|
+| Marco | giovanni | calm male (the default) |
+| Bruno | javert | deep male |
+| Cucciolo | cosette, raised 4 semitones | a cartoon pet: higher and a bit faster |
+| Giulia | vera | female |
+
+- **Choose it on the pet:** Settings → **Voce** (under Server, shown only with "Mac locale"), PWR goes to the next one; it applies from the pet's next sentence.
+- **Or ask the pet:** "Parla con la voce di Giulia", "Usa una voce da cucciolo", "Fammi sentire una voce profonda", "Cambia voce" (the next one). `intents.match_voice` catches these without the LLM and calls the board's `self.voice.set`, so the menu shows the new voice; the answer is already spoken with it. "Che voce hai?" is answered from the status line.
+- The board keeps the choice (NVS) and reports it in `self.pet.get_status`; the server reads it at connection and every turn. All four stay loaded: switching costs nothing (35–55 ms to first audio, as before). Cucciolo is pitched up as it streams (`PitchUp`: a low-pass, then resampling, with state carried across chunks), no added delay.
+- Tested with the fake board: the four commands switched the voice and the menu value, 1.0–1.2 s per turn.
+- Voice cloning from a ~10 s recording needs the gated `kyutai/pocket-tts` weights (accept the terms on Hugging Face, `hf auth login`).
 
 **Known limits:** answers are a 4B model's (weak jokes, no weather, small slips like the wrong age); with no content moderation it repeats whatever it's told, slogans included; one board at a time is what was tested.
 
@@ -233,5 +246,5 @@ VIRTUAL_ENV=.venv uv pip install aiohttp opuslib onnxruntime && VIRTUAL_ENV=.ven
 
 - **An English room session**, to test the English models on your real voice.
 - **The server on the real board in the room**: latency with `roomtest.py`, barge-in with the real echo, the menu reactions.
-- **Voice choice** by voice command ("cambia voce"), and cloning.
+- **Voice cloning** (needs the gated weights, above).
 - **Natural pauses** mid-question, to check Smart Turn doesn't end turns early (the merge covers it when the pet hasn't spoken yet).

@@ -29,7 +29,7 @@ import numpy as np
 import onnxruntime as ort
 import opuslib
 from aiohttp import web, WSMsgType
-from intents import match as match_command, status_line
+from intents import match as match_command, match_voice, status_line, VOICE_NAMES
 from memory import Memory, match_memory
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -68,6 +68,39 @@ if ARGS.prompt:
 
 IN_SR, OUT_SR, FRAME_MS = 16000, 24000, 60
 
+# The pet's voices, in the firmware's order (PET_VOICE_NAMES in pet/include/pet_ui.h):
+# (name, Pocket TTS Italian voice, pitch shift in semitones).
+VOICES = [("Marco", "giovanni", 0), ("Bruno", "javert", 0), ("Cucciolo", "cosette", 4), ("Giulia", "vera", 0)]
+assert [v[0] for v in VOICES] == VOICE_NAMES
+
+
+class PitchUp:
+    """Raise a voice by resampling as it streams (higher and a bit faster, like a cartoon):
+    a low-pass first (no aliasing), then linear interpolation, both carrying their state
+    across chunks, so it adds no delay and no clicks between chunks."""
+
+    def __init__(self, semitones):
+        import scipy.signal as ss
+        self.r = 2 ** (semitones / 12)
+        self.b = ss.firwin(31, 0.95 / self.r)
+        self.zi = np.zeros(len(self.b) - 1)
+        self.lfilter = ss.lfilter
+        self.buf = np.zeros(0, np.float32); self.pos = 0.0
+
+    def push(self, x):
+        y, self.zi = self.lfilter(self.b, [1.0], x, zi=self.zi)
+        self.buf = np.concatenate([self.buf, y.astype(np.float32)])
+        last = len(self.buf) - 1
+        if last < self.pos:
+            return np.zeros(0, np.float32)
+        n = int((last - self.pos) // self.r) + 1
+        idx = self.pos + self.r * np.arange(n)
+        out = np.interp(idx, np.arange(len(self.buf)), self.buf).astype(np.float32)
+        self.pos += self.r * n
+        drop = max(0, int(self.pos) - 1)
+        self.buf = self.buf[drop:]; self.pos -= drop
+        return out
+
 SKIP_TOOLS = {"self.disp.network"}
 FILLERS = {"mm", "mmm", "mh", "hmm", "eh", "ehm", "ah", "oh", "uh", "uhm", "ok", "boh", "si", "no", "grazie"} - {"si", "no", "grazie"}
 
@@ -101,7 +134,7 @@ class Models:
         self.asr = self.mlx.submit(lambda: from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")).result()
         self.llm, self.tok = self.mlx.submit(lambda: load("mlx-community/Qwen3.5-4B-MLX-4bit")).result()
         self.tts = TTSModel.load_model(language="italian")
-        self.voice = self.tts.get_state_for_audio_prompt("giovanni")
+        self.voices = [self.tts.get_state_for_audio_prompt(v[1]) for v in VOICES]
         assert self.tts.sample_rate == OUT_SR, self.tts.sample_rate
         self.prefix = {}  # system + tools -> (ids, cache)
         self.anchor = {}  # tools -> (ids, cache) up to the end of SYSTEM (before the memory)
@@ -112,7 +145,8 @@ class Models:
         self.mlx.submit(self._asr, np.zeros(IN_SR, np.float32)).result()
         # The first generation also sets up GPU kernels (~0.4 s): do it now, not on the first turn.
         self.mlx.submit(lambda: list(self.stream_generate(self.llm, self.tok, "Ciao", max_tokens=2))).result()
-        list(self.tts.generate_audio_stream(self.voice, "Ciao."))
+        for v in self.voices:
+            list(self.tts.generate_audio_stream(v, "Ciao."))
         log.info("models loaded in %.1f s", time.time() - t)
 
     # --- speech recognition
@@ -242,17 +276,20 @@ class Models:
         return it()
 
     # --- TTS
-    def _speak(self, text, emit, cancel):
-        for chunk in self.tts.generate_audio_stream(self.voice, text):
+    def _speak(self, text, emit, cancel, voice):
+        v = voice if 0 <= voice < len(VOICES) else 0
+        shift = PitchUp(VOICES[v][2]) if VOICES[v][2] else None
+        for chunk in self.tts.generate_audio_stream(self.voices[v], text):
             if cancel.is_set():
                 break
-            emit(chunk.squeeze().numpy().astype(np.float32))
+            a = chunk.squeeze().numpy().astype(np.float32)
+            emit(shift.push(a) if shift else a)
         emit(None)
 
-    def speak(self, text, cancel):
+    def speak(self, text, cancel, voice=0):
         loop = asyncio.get_running_loop(); q = asyncio.Queue()
         emit = lambda x: loop.call_soon_threadsafe(q.put_nowait, x)
-        loop.run_in_executor(self.tts_pool, self._speak, text, emit, cancel)
+        loop.run_in_executor(self.tts_pool, self._speak, text, emit, cancel, voice)
 
         async def it():
             while (x := await q.get()) is not None:
@@ -350,6 +387,7 @@ class Session:
     def __init__(self, ws, models, vad, smart, peer, device_id):
         self.ws, self.m, self.vad, self.smart, self.peer = ws, models, vad, smart, peer
         self.memory = Memory(device_id)  # memory/<MAC>.json
+        self.voice = 0  # index in VOICES; the board keeps it (Settings, self.voice.set), read from its status
         self.system = SYSTEM + self.memory.prompt_block(); self.memory_changed = False
         self.system_in_use = self.system  # changes between turns only, so caches stay valid
         self.session_id = str(uuid.uuid4())
@@ -414,6 +452,8 @@ class Session:
                 "parameters": t.get("inputSchema", {"type": "object", "properties": {}})}})
         log.info("%s: %d device tools: %s", self.peer, len(self.tools), ", ".join(t["name"] for t in tools))
         self.tools += MEMORY_TOOLS
+        if "self_pet_get_status" in self.tool_names:  # the voice chosen on the board
+            self.read_voice(await self.call_tool("self_pet_get_status", {}))
         await self.m.warm_prefix(self.tools, self.system)
 
     def remember(self, op, what, kind=None):
@@ -435,6 +475,8 @@ class Session:
         name = self.tool_names.get(llm_name)
         if not name:
             return json.dumps({"error": f"unknown tool {llm_name}"})
+        if llm_name == "self_voice_set" and isinstance(args.get("voice"), int) and 0 <= args["voice"] < len(VOICES):
+            self.voice = args["voice"]  # from the next sentence on
         try:
             res = await self.mcp("tools/call", {"name": name, "arguments": args})
         except asyncio.TimeoutError:
@@ -443,6 +485,14 @@ class Session:
         if "error" in res:
             return json.dumps({"error": res["error"].get("message", "error")})
         return " ".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text") or json.dumps(r)
+
+    def read_voice(self, status):
+        try:
+            v = json.loads(status).get("voice")
+        except (ValueError, TypeError, AttributeError):
+            return
+        if isinstance(v, int) and 0 <= v < len(VOICES):
+            self.voice = v
 
     def prefetch_status(self):
         if "self_pet_get_status" in self.tool_names and (self.status_task is None or self.status_task.done()):
@@ -569,9 +619,18 @@ class Session:
             await self.send({"type": "stt", "text": text})
         T["heard"] = text
         done = None  # a clear command, run before the LLM (memory.py, intents.py)
-        mem = match_memory(text)
-        cmd = None if mem else match_command(text)
-        if mem:
+        vc = match_voice(text, self.voice)
+        mem = None if vc is not None else match_memory(text)
+        cmd = None if (mem or vc is not None) else match_command(text)
+        if vc is not None:
+            if "self_voice_set" in self.tool_names:  # the board keeps it, so its menu shows it
+                res = await self.call_tool("self_voice_set", {"voice": vc})
+            else:
+                res = json.dumps({"ok": True, "voice": vc, "name": VOICES[vc][0]})
+            self.voice = vc  # this answer already speaks with the new voice
+            done = ("self_voice_set", {"voice": vc, "nome": VOICES[vc][0]}, res)
+            T["voice"] = VOICES[vc][0]
+        elif mem:
             res = self.remember(mem[0], mem[1], mem[2])
             done = ("memoria_salva" if mem[0] == "save" else "memoria_dimentica", {"fatto": mem[1]}, res)
             T["memory"] = {"op": mem[0], "fact": mem[1], "result": res}
@@ -588,8 +647,11 @@ class Session:
             except (asyncio.TimeoutError, Exception):  # noqa: BLE001
                 status = None
             self.status_task = None  # never reuse it for a later turn
+            self.read_voice(status)
         user = (f"[Il tuo stato adesso: {status_line(status)}]\n" if status else "") + \
-               (f"[Hai appena fatto: {done[0]} {json.dumps(done[1], ensure_ascii=False)} -> {done[2]}]\n" if done else "") + \
+               (f"[Hai appena cambiato la TUA voce: ora parli con la voce \"{done[1]['nome']}\" (è il nome della voce, "
+                f"non del padrone)]\n" if done and done[0] == "self_voice_set" else
+                f"[Hai appena fatto: {done[0]} {json.dumps(done[1], ensure_ascii=False)} -> {done[2]}]\n" if done else "") + \
                text + f"\n(Ora: {time.strftime('%H:%M, %A %d %B %Y')})"
         msgs = [{"role": "system", "content": self.system_in_use}] + self.history + [{"role": "user", "content": user}]
         spoken_all, tools_used = "", []
@@ -657,7 +719,7 @@ class Session:
             if not text or cancel.is_set():
                 continue
             first_chunk = True
-            async for chunk in self.m.speak(text, cancel):
+            async for chunk in self.m.speak(text, cancel, self.voice):
                 if cancel.is_set():
                     break
                 if t_start is None:

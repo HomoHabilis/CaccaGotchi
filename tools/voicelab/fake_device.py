@@ -41,6 +41,11 @@ async def main():
     mcp_tools = [{"name": t["function"]["name"].replace("self_pet_", "self.pet."),
                   "description": t["function"]["description"], "inputSchema": t["function"]["parameters"]}
                  for t in pet.tools()]
+    # Like the board with Settings > Server = Mac: the voice setting and its tool.
+    voice = {"v": 0}
+    mcp_tools.append({"name": "self.voice.set", "description": "Change my voice. voice: 0 = Marco, 1 = Bruno, 2 = Cucciolo, 3 = Giulia.",
+                      "inputSchema": {"type": "object", "properties": {"voice": {"type": "integer", "minimum": 0, "maximum": 3}},
+                                      "required": ["voice"]}})
     enc = opuslib.Encoder(IN_SR, 1, opuslib.APPLICATION_VOIP)
     dec = opuslib.Decoder(24000, 1)
     async with aiohttp.ClientSession() as http:
@@ -82,7 +87,13 @@ async def main():
                         elif meth == "tools/call":
                             await asyncio.sleep(0.05)  # Wi-Fi hop to the board and back
                             name = p["params"]["name"].replace("self.pet.", "self_pet_")
-                            out = pet.call(name, p["params"].get("arguments", {}))
+                            if name == "self.voice.set":
+                                voice["v"] = int(p["params"]["arguments"]["voice"])
+                                out = json.dumps({"ok": True, "voice": voice["v"]})
+                            elif name == "self_pet_get_status":
+                                out = json.dumps({**json.loads(pet.status()), "voice": voice["v"]})
+                            else:
+                                out = pet.call(name, p["params"].get("arguments", {}))
                             res = {"content": [{"type": "text", "text": out}], "isError": False}
                         if res is not None and "id" in p:
                             await ws.send_str(json.dumps({"session_id": sid, "type": "mcp",

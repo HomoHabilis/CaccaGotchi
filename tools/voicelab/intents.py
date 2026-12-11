@@ -57,6 +57,31 @@ def match(text):
     return None
 
 
+VOICE_NAMES = ["Marco", "Bruno", "Cucciolo", "Giulia"]  # firmware PET_VOICE_NAMES, same order
+VOICE_WORDS = [  # what the owner may say for each voice
+    r"marco|uomo|maschil\w*|normale",
+    r"bruno|profond\w*|grav\w*|bass[ao]|orco",
+    r"cucciol\w*|acut\w*|buff\w*|bambin\w*|piccol\w*|stridul\w*|cartone",
+    r"giulia|donna|femminil\w*|ragazza",
+]
+
+
+def match_voice(text, current=0):
+    """The voice index asked for ("cambia voce", "parla con la voce di Giulia", "usa una voce
+    da cucciolo"), or None. Questions ("che voce hai?") are left to the LLM."""
+    t = _norm(text).strip()
+    if t.endswith("?") or "voce" not in t and "voci" not in t:
+        return None
+    if not re.search(r"\b(cambia\w*|usa|metti|parla|prendi|fammi|voglio|passa|prova)\b", t):
+        return None
+    for i, words in enumerate(VOICE_WORDS):
+        if re.search(r"\b(" + words + r")\b", t):
+            return i
+    if re.search(r"\b(cambia\w*|un altra|un'altra|altra|nuova|prossima)\b", t):
+        return (current + 1) % len(VOICE_NAMES)
+    return None
+
+
 MOOD = {"happy": "felice", "ok": "tranquillo", "sad": "triste", "hungry": "affamato", "thirsty": "assetato",
         "needs_potty": "scappa la cacca", "sick": "malato", "sleeping": "addormentato"}  # pet.c pet_status_json
 STAGE = {"egg": "uovo", "baby": "neonato", "kid": "piccolo", "teen": "ragazzo", "adult": "adulto", "gone": "andato via"}
@@ -81,6 +106,8 @@ def status_line(status_json):
     parts.append("devi andare in bagno" if s.get("needs_potty") else "non devi andare in bagno")
     if s.get("floor_poops"):
         parts.append(f"{s['floor_poops']} cacche per terra")
+    if isinstance(s.get("voice"), int) and 0 <= s["voice"] < len(VOICE_NAMES):
+        parts.append(f"la tua voce: {VOICE_NAMES[s['voice']]}")
     if s.get("just_happened"):
         parts.append(f"è appena successo: {s['just_happened']}")
     return ", ".join(parts)
