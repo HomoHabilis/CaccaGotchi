@@ -115,6 +115,7 @@ def main():
         sf.write(os.path.join(HERE, "results", f"{a.name}_q{qi}.wav"),
                  pcm[int(max(start - 0.3, 0) * 16000): int((user_end + 0.1) * 16000)], 16000)
         rows.append({"q": qi, "question": q, "found": True, "heard": " ".join(s[2] for s in sents[i:j]),
+                     "you_start_s": round(start, 2),
                      "match": round(score, 2), "you_stop_s": round(user_end, 2),
                      "pet_starts_s": pet_start, "gap_ms": round((pet_start - user_end) * 1000) if pet_start else None,
                      "pet_said": nxt[2] if nxt else None,
@@ -125,9 +126,25 @@ def main():
         used_until = pet_start or end
 
     gaps = [r["speech_gap_ms"] if r.get("check") else r["gap_ms"] for r in rows if r.get("gap_ms")]
+
+    # Loudness as heard: the pet's speech against your own voice in the same recording, so the
+    # phone's gain and distance cancel out (compare sessions by this difference).
+    def level(parts):
+        x = np.concatenate(parts) if parts else np.zeros(1, np.float32)
+        v = x[np.abs(x) > 0.003]
+        return round(float(20 * np.log10(np.sqrt((v ** 2).mean()) + 1e-9)), 1) if len(v) else None
+    yours = [(r["you_start_s"], r["you_stop_s"]) for r in rows if r.get("found")]
+    you_parts, pet_parts = [], []
+    for st, en, _t in sents:
+        seg = pcm[int(st * 16000):int(en * 16000)]
+        mine = any(a - 0.3 <= st <= b + 0.3 for a, b in yours)
+        (you_parts if mine else pet_parts).append(seg)
+    pet_db, you_db = level(pet_parts), level(you_parts)
     summary = {"name": a.name, "questions_found": sum(r["found"] for r in rows), "of": len(SCRIPT),
                "median_gap_ms": int(np.median(gaps)) if gaps else None,
-               "min_gap_ms": min(gaps, default=None), "max_gap_ms": max(gaps, default=None)}
+               "min_gap_ms": min(gaps, default=None), "max_gap_ms": max(gaps, default=None),
+               "pet_speech_db": pet_db, "your_voice_db": you_db,
+               "pet_vs_you_db": round(pet_db - you_db, 1) if pet_db is not None and you_db is not None else None}
     for r in rows:
         print(json.dumps(r, ensure_ascii=False))
     print(json.dumps(summary))

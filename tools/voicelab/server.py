@@ -42,7 +42,7 @@ ap.add_argument("--no-smart-turn", action="store_true", help="end turns on silen
 ap.add_argument("--silence-ms", type=int, default=700, help="silence that ends a turn without Smart Turn")
 ap.add_argument("--lead-ms", type=int, default=400, help="how far ahead of playback audio is sent")
 ap.add_argument("--prompt", help="text file with the system prompt (default: built in)")
-ap.add_argument("--level-db", type=float, default=-12.0,
+ap.add_argument("--level-db", type=float, default=-11.0,
                 help="speech loudness sent to the board (RMS dBFS); Pocket TTS alone is ~-20 to -26")
 ap.add_argument("--name", default="caccagotchi", help="name advertised on the local network (<name>.local)")
 ARGS = ap.parse_args() if __name__ == "__main__" else ap.parse_args([])
