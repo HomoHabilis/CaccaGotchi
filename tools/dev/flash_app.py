@@ -20,6 +20,7 @@ NVS (Wi-Fi, pet state) and otadata are never written.
 import argparse
 import datetime
 import glob
+import importlib.util
 import os
 import struct
 import subprocess
@@ -122,6 +123,11 @@ def main():
     ap.add_argument("--backup-only", action="store_true")
     ap.add_argument("--restore", metavar="BACKUP.bin", help="write a full backup back (everything, as it was)")
     a = ap.parse_args()
+    # CaccaGotchi: run directly, this is the system Python, which has no esptool; every
+    # attempt then fails and the wait below reads like a sleeping board. Say so at once.
+    if importlib.util.find_spec("esptool") is None:
+        sys.exit(f"esptool is not installed for {sys.executable}. "
+                 "Run `. tools/dev/env.sh` first (loads ESP-IDF and its Python), then this again.")
     for _ in range(30):  # a sleeping board's port comes and goes
         if a.port:
             break
