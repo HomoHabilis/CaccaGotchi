@@ -25,6 +25,7 @@ private:
     void OnCommand(uint8_t cmd);
     void OnData(uint8_t value);
     void Refresh();
+    void Present();
 
     esp_lcd_panel_handle_t panel_ = nullptr;
     uint16_t* fb_ = nullptr;
