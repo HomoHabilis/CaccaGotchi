@@ -5,3 +5,4 @@ rec/
 petsim/*.dylib
 __pycache__/
 memory/
+voices/

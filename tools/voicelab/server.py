@@ -70,7 +70,9 @@ IN_SR, OUT_SR, FRAME_MS = 16000, 24000, 60
 
 # The pet's voices, in the firmware's order (PET_VOICE_NAMES in pet/include/pet_ui.h):
 # (name, Pocket TTS Italian voice, pitch shift in semitones).
-VOICES = [("Marco", "giovanni", 0), ("Bruno", "javert", 0), ("Cucciolo", "cosette", 4), ("Giulia", "vera", 0)]
+VOICES = [("Marco", "giovanni", 0), ("Bruno", "javert", 0), ("Cucciolo", "cosette", 4), ("Giulia", "vera", 0),
+          ("User", "voices/user.wav", 0)]  # the owner's own voice, cloned by clone_voice.sh (never in git)
+FALLBACK_VOICE = "giovanni"  # for a recording that isn't there (no clone set up yet)
 assert [v[0] for v in VOICES] == VOICE_NAMES
 
 
@@ -134,7 +136,9 @@ class Models:
         self.asr = self.mlx.submit(lambda: from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")).result()
         self.llm, self.tok = self.mlx.submit(lambda: load("mlx-community/Qwen3.5-4B-MLX-4bit")).result()
         self.tts = TTSModel.load_model(language="italian")
-        self.voices = [self.tts.get_state_for_audio_prompt(v[1]) for v in VOICES]
+        # A built-in Pocket TTS voice name, or a recording to clone (voices/*.wav, not in git;
+        # cloning needs the gated kyutai/pocket-tts weights: accept their terms, hf auth login).
+        self.voices = [self._voice(v) for v in VOICES]
         assert self.tts.sample_rate == OUT_SR, self.tts.sample_rate
         self.prefix = {}  # system + tools -> (ids, cache)
         self.anchor = {}  # tools -> (ids, cache) up to the end of SYSTEM (before the memory)
@@ -148,6 +152,23 @@ class Models:
         for v in self.voices:
             list(self.tts.generate_audio_stream(v, "Ciao."))
         log.info("models loaded in %.1f s", time.time() - t)
+
+    def _voice(self, v):
+        name, src, _ = v
+        if not src.endswith((".wav", ".mp3", ".flac")):
+            return self.tts.get_state_for_audio_prompt(src)
+        path = os.path.join(HERE, src)
+        if not os.path.exists(path):
+            log.info("voice %s: no recording at %s (clone_voice.sh sets it up): %s's voice until then",
+                     name, src, FALLBACK_VOICE)
+            return self.tts.get_state_for_audio_prompt(FALLBACK_VOICE)
+        try:
+            state = self.tts.get_state_for_audio_prompt(path)
+            log.info("voice %s: cloned from %s", name, src)
+            return state
+        except Exception as e:  # noqa: BLE001  (no access to the cloning weights, unreadable file...)
+            log.warning("voice %s: can't clone %s (%s): %s's voice instead", name, src, e, FALLBACK_VOICE)
+            return self.tts.get_state_for_audio_prompt(FALLBACK_VOICE)
 
     # --- speech recognition
     def _asr(self, pcm):
@@ -649,7 +670,9 @@ class Session:
             self.status_task = None  # never reuse it for a later turn
             self.read_voice(status)
         user = (f"[Il tuo stato adesso: {status_line(status)}]\n" if status else "") + \
-               (f"[Hai appena cambiato la TUA voce: ora parli con la voce \"{done[1]['nome']}\" (è il nome della voce, "
+               ("[Hai appena cambiato la TUA voce: ora parli con la voce del tuo padrone, copiata da una sua "
+                "registrazione]\n" if done and done[0] == "self_voice_set" and done[1]["nome"] == "User" else
+                f"[Hai appena cambiato la TUA voce: ora parli con la voce \"{done[1]['nome']}\" (è il nome della voce, "
                 f"non del padrone)]\n" if done and done[0] == "self_voice_set" else
                 f"[Hai appena fatto: {done[0]} {json.dumps(done[1], ensure_ascii=False)} -> {done[2]}]\n" if done else "") + \
                text + f"\n(Ora: {time.strftime('%H:%M, %A %d %B %Y')})"

@@ -74,8 +74,8 @@ typedef enum {
 } pet_server_t;
 /* The local server's voices (Settings page, under Server, and by asking the pet). Same
  * order as VOICES in tools/voicelab/server.py. */
-#define PET_VOICE_COUNT 4
-#define PET_VOICE_NAMES {"Marco", "Bruno", "Cucciolo", "Giulia"}
+#define PET_VOICE_COUNT 5
+#define PET_VOICE_NAMES {"Marco", "Bruno", "Cucciolo", "Giulia", "User"}
 
 typedef struct {
     int64_t (*now)(void);           /* unix seconds (wall clock, from RTC/SNTP) */

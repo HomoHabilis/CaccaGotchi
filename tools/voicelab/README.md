@@ -224,7 +224,7 @@ tools/voicelab/server.sh                            # start it; advertises cacca
 
 **On the real board** (2026-12-11, conversation in Italian): the wake-word greeting in 0.57–0.93 s, "Come stai?" in 0.85 s from the status snapshot, the name saved and used in the next conversation. Found and fixed there: a lone "Mm." (the pet's echo tail) answered as a question (fillers and short quiet snippets are now ignored); "Mangi un po' di verdure" missed by the matcher (the LLM called the tool itself: 2.4 s, and the tool takes ~0.5 s on the board against 50 ms on the fake one); the pet inventing what it doesn't remember, or promising to remember without saving; reading out the date and time unasked; the first turn after a restart slower (the LLM is now warmed up at start).
 
-**Voices:** four, from Pocket TTS's 27 built-in Italian ones (`VOICES` in `server.py`, the same order as the firmware's `PET_VOICE_NAMES`):
+**Voices:** four from Pocket TTS's 27 built-in Italian ones, and the owner's own (`VOICES` in `server.py`, the same order as the firmware's `PET_VOICE_NAMES`):
 
 | Name on the pet | Pocket TTS voice | |
 |---|---|---|
@@ -232,12 +232,18 @@ tools/voicelab/server.sh                            # start it; advertises cacca
 | Bruno | javert | deep male |
 | Cucciolo | cosette, raised 4 semitones | a cartoon pet: higher and a bit faster |
 | Giulia | vera | female |
+| User | `voices/user.wav`, cloned | the owner's own voice (`clone_voice.sh`); Marco's until one is set up |
 
 - **Choose it on the pet:** Settings → **Voce** (under Server, shown only with "Mac locale"), PWR goes to the next one; it applies from the pet's next sentence.
 - **Or ask the pet:** "Parla con la voce di Giulia", "Usa una voce da cucciolo", "Fammi sentire una voce profonda", "Cambia voce" (the next one). `intents.match_voice` catches these without the LLM and calls the board's `self.voice.set`, so the menu shows the new voice; the answer is already spoken with it. "Che voce hai?" is answered from the status line.
 - The board keeps the choice (NVS) and reports it in `self.pet.get_status`; the server reads it at connection and every turn. All four stay loaded: switching costs nothing (35–55 ms to first audio, as before). Cucciolo is pitched up as it streams (`PitchUp`: a low-pass, then resampling, with state carried across chunks), no added delay.
 - Tested with the fake board: the four commands switched the voice and the menu value, 1.0–1.2 s per turn.
-- Voice cloning from a ~10 s recording needs the gated `kyutai/pocket-tts` weights (accept the terms on Hugging Face, `hf auth login`).
+- **Your own voice:** record 10–20 s of yourself speaking Italian (one person, close to the mic, quiet room, in the tone the pet should have; only a voice you have the right to use), then
+  ```bash
+  tools/voicelab/clone_voice.sh ~/Downloads/my-voice.m4a   # any format macOS reads
+  tools/voicelab/server.sh                                 # restart, so it loads it
+  ```
+  It converts the recording to `voices/user.wav` (never in git: `voices/` and `results/` are ignored), checks access to the cloning weights, makes a sample (`results/voices/user_sample.wav`) and plays it. The cloning weights are gated: once, accept the terms at https://huggingface.co/kyutai/pocket-tts and log in with `tools/voicelab/.venv/bin/hf auth login`; the script says so if that's missing. Then Voce → User on the pet, or "parla con la mia voce". Cloning takes ~0.5 s at server start; speaking starts as fast as with the built-in voices (~36 ms).
 
 **Known limits:** answers are a 4B model's (weak jokes, no weather, small slips like the wrong age); with no content moderation it repeats whatever it's told, slogans included; one board at a time is what was tested.
 

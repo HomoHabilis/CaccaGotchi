@@ -57,12 +57,13 @@ def match(text):
     return None
 
 
-VOICE_NAMES = ["Marco", "Bruno", "Cucciolo", "Giulia"]  # firmware PET_VOICE_NAMES, same order
+VOICE_NAMES = ["Marco", "Bruno", "Cucciolo", "Giulia", "User"]  # firmware PET_VOICE_NAMES, same order
 VOICE_WORDS = [  # what the owner may say for each voice
     r"marco|uomo|maschil\w*|normale",
     r"bruno|profond\w*|grav\w*|bass[ao]|orco",
     r"cucciol\w*|acut\w*|buff\w*|bambin\w*|piccol\w*|stridul\w*|cartone",
     r"giulia|donna|femminil\w*|ragazza",
+    r"user|utente|(la )?mia voce|voce mia|come me|clonat\w*",  # the owner's own voice (clone_voice.sh)
 ]
 
 
@@ -107,7 +108,8 @@ def status_line(status_json):
     if s.get("floor_poops"):
         parts.append(f"{s['floor_poops']} cacche per terra")
     if isinstance(s.get("voice"), int) and 0 <= s["voice"] < len(VOICE_NAMES):
-        parts.append(f"la tua voce: {VOICE_NAMES[s['voice']]}")
+        parts.append("la tua voce: quella del padrone (copiata)" if VOICE_NAMES[s["voice"]] == "User"
+                     else f"la tua voce: {VOICE_NAMES[s['voice']]}")
     if s.get("just_happened"):
         parts.append(f"è appena successo: {s['just_happened']}")
     return ", ".join(parts)
