@@ -66,6 +66,12 @@ typedef enum {
     PET_BATT_FULL           /* on USB power, charged */
 } pet_batt_state_t;
 typedef enum { PET_BEEP_ATTENTION, PET_BEEP_HAPPY, PET_BEEP_SAD, PET_BEEP_CLICK } pet_beep_t;
+/* Voice server (Settings page), pet_platform_t.load_server / save_server. */
+typedef enum {
+    PET_SERVER_XIAOZHI,       /* xiaozhi.me (the cloud) */
+    PET_SERVER_LOCAL,         /* the local server on a Mac (tools/voicelab) */
+    PET_SERVER_LOCAL_MISSING, /* local chosen, not found at power on: XiaoZhi is used */
+} pet_server_t;
 
 typedef struct {
     int64_t (*now)(void);           /* unix seconds (wall clock, from RTC/SNTP) */
@@ -103,6 +109,10 @@ typedef struct {
      * it cheap, and steady: a changing value redraws the e-paper). Returns a
      * pet_batt_state_t and sets *percent (0-100). NULL: no icon. */
     int (*battery)(int *percent);
+    /* optional: the voice server (pet_server_t), and switching it: the device
+     * saves the choice and restarts (the pet is saved first). NULL hides it. */
+    int (*load_server)(void);
+    void (*save_server)(int server); /* PET_SERVER_XIAOZHI or PET_SERVER_LOCAL */
 } pet_platform_t;
 
 /* "Updates" row on the settings page, set by the platform after check_update. */

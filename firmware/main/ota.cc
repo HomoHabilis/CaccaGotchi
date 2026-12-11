@@ -88,6 +88,70 @@ Ota::Ota() {
 Ota::~Ota() {
 }
 
+#if CONFIG_CACCAGOTCHI_LOCAL_SERVER
+// CaccaGotchi: the voice server choice (Settings page), in our NVS namespace.
+static int s_server_in_use = -1;
+
+int Ota::ServerChoice() {
+    Settings settings("caccagotchi", false);
+    return settings.GetInt("server", 0) == 1 ? 1 : 0;
+}
+
+void Ota::SetServerChoice(int choice) {
+    Settings settings("caccagotchi", true);
+    settings.SetInt("server", choice == 1 ? 1 : 0);
+}
+
+int Ota::ServerInUse() { return s_server_in_use; }
+
+std::string Ota::GetCheckVersionUrl() {
+    if (!used_url_.empty()) return used_url_;
+    return ServerChoice() == 1 ? std::string(CONFIG_CACCAGOTCHI_LOCAL_SERVER_URL) : CloudUrl();
+}
+
+// Try the local server first when chosen; if it can't be reached, xiaozhi.me in the same
+// boot. The firmware update check and MarkCurrentVersionValid() run after a successful
+// answer (Application::CheckNewVersion), so a Mac that is off must not hold them back.
+NetworkResult<> Ota::CheckVersion() {
+    if (used_url_.empty() && ServerChoice() == 1) {
+        std::string local = CONFIG_CACCAGOTCHI_LOCAL_SERVER_URL;
+        auto r = CheckVersionAt(local);
+        if (r) {
+            used_url_ = local;
+            s_server_in_use = 1;
+            return r;
+        }
+        ESP_LOGW(TAG, "Local voice server not reachable (%s): using XiaoZhi", local.c_str());
+        std::string cloud = CloudUrl();
+        r = CheckVersionAt(cloud);
+        if (r) {
+            used_url_ = cloud;
+            s_server_in_use = 2;
+        }
+        return r;
+    }
+    std::string url = GetCheckVersionUrl();
+    auto r = CheckVersionAt(url);
+    if (r) {
+        used_url_ = url;
+        s_server_in_use = url == CONFIG_CACCAGOTCHI_LOCAL_SERVER_URL ? 1 : 0;
+    }
+    return r;
+}
+
+std::string Ota::CloudUrl() {
+    Settings settings("wifi", false);
+    std::string url = settings.GetString("ota_url");
+    if (!IsValidUrl(url)) {
+        ESP_LOGW(TAG, "Ignoring invalid saved OTA URL; using the default");
+        url.clear();
+    }
+    if (url.empty()) {
+        url = CONFIG_OTA_URL;
+    }
+    return url;
+}
+#else
 std::string Ota::GetCheckVersionUrl() {
     Settings settings("wifi", false);
     std::string url = settings.GetString("ota_url");
@@ -100,6 +164,7 @@ std::string Ota::GetCheckVersionUrl() {
     }
     return url;
 }
+#endif
 
 std::unique_ptr<Http> Ota::SetupHttp() {
     auto& board = Board::GetInstance();
@@ -121,7 +186,11 @@ std::unique_ptr<Http> Ota::SetupHttp() {
 }
 
 // Device-facing OTA contract: docs/ota.md.
+#if CONFIG_CACCAGOTCHI_LOCAL_SERVER
+NetworkResult<> Ota::CheckVersionAt(const std::string& url) {
+#else
 NetworkResult<> Ota::CheckVersion() {
+#endif
     auto& board = Board::GetInstance();
     auto app_desc = esp_app_get_description();
 
@@ -129,7 +198,9 @@ NetworkResult<> Ota::CheckVersion() {
     current_version_ = app_desc->version;
     ESP_LOGI(TAG, "Current version: %s", current_version_.c_str());
 
+#if !CONFIG_CACCAGOTCHI_LOCAL_SERVER
     std::string url = GetCheckVersionUrl();
+#endif
     if (url.empty() || !IsValidUrl(url)) {
         ESP_LOGE(TAG, "Check version URL is not properly set");
         return std::unexpected(NetworkError::InvalidArgument());

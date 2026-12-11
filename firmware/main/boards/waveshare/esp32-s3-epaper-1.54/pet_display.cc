@@ -26,6 +26,7 @@
 #include "audio/codecs/es8311_audio_codec.h"
 #include "assets/lang_config.h"
 #include "mcp_server.h"
+#include "ota.h"
 #include "system_strings_it.h"
 
 #define TAG "PetDisplay"
@@ -178,6 +179,29 @@ void PlatformResetWifi() {
                          "Wi-Fi forgotten.\nRestarting into the\nsetup hotspot..."));
     if (PetDisplay::reset_wifi) PetDisplay::reset_wifi();
 }
+
+#if CONFIG_CACCAGOTCHI_LOCAL_SERVER
+// Settings > Server: what is chosen, and whether the local one was found at power on.
+int PlatformLoadServer() {
+    if (Ota::ServerChoice() == 0) return PET_SERVER_XIAOZHI;
+    return Ota::ServerInUse() == 2 ? PET_SERVER_LOCAL_MISSING : PET_SERVER_LOCAL;
+}
+
+// The owner confirmed a switch (pet_ui saved the pet already; UI task, LVGL lock held). The
+// protocol and its server are chosen at power on: save and restart.
+void PlatformSaveServer(int server) {
+    Ota::SetServerChoice(server == PET_SERVER_LOCAL ? 1 : 0);
+    pet_ui_notice(server == PET_SERVER_LOCAL
+                      ? PET_TR("Server: Mac locale.\nMi riavvio...", "Server: local Mac.\nRestarting...")
+                      : PET_TR("Server: XiaoZhi.\nMi riavvio...", "Server: XiaoZhi.\nRestarting..."));
+    xTaskCreate([](void*) {
+        vTaskDelay(pdMS_TO_TICKS(2500));  // let the e-paper show the notice
+        auto& app = Application::GetInstance();
+        app.Schedule([&app]() { app.Reboot(); });
+        vTaskDelete(NULL);
+    }, "server_switch", 4096, nullptr, 2, nullptr);
+}
+#endif
 
 // "Updates: check now" (UI task, LVGL lock held): the board does it.
 void PlatformCheckUpdate() {
@@ -411,6 +435,10 @@ void PetDisplay::SetupUI() {
         .check_update = PlatformCheckUpdate,
         .version = esp_app_get_description()->version,
         .battery = PlatformBattery,
+#if CONFIG_CACCAGOTCHI_LOCAL_SERVER
+        .load_server = PlatformLoadServer,
+        .save_server = PlatformSaveServer,
+#endif
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);

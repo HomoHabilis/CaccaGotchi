@@ -909,6 +909,28 @@ config CACCAGOTCHI_FIRMWARE_MANIFEST_URL
     default "http://10.0.2.2:8070/caccagotchi/manifest.json" if CACCAGOTCHI_QEMU
     default "https://homohabilis.github.io/CaccaGotchi/firmware/manifest.json"
 
+config CACCAGOTCHI_LOCAL_SERVER
+    bool "CaccaGotchi: offer a local voice server (Settings > Server)"
+    depends on CACCAGOTCHI_PET
+    default y
+    help
+        The Settings page gets "Server: XiaoZhi / Mac locale". On "Mac", the
+        AI connection settings are asked from CACCAGOTCHI_LOCAL_SERVER_URL (the
+        voice server in tools/voicelab, found by name on the home network)
+        instead of xiaozhi.me. If it can't be reached at power on, xiaozhi.me is
+        asked in the same boot, so the board always talks to someone, and the
+        firmware update check (our own manifest) and the new-firmware
+        confirmation, which come after that answer, still run.
+
+config CACCAGOTCHI_LOCAL_SERVER_URL
+    string "CaccaGotchi: local voice server OTA URL"
+    depends on CACCAGOTCHI_LOCAL_SERVER
+    default "http://caccagotchi.local:8000/xiaozhi/ota/"
+    help
+        A name on the home network (mDNS, resolved by lwIP:
+        LWIP_DNS_SUPPORT_MDNS_QUERIES), so any Mac running the server is found
+        without setting an IP on the board.
+
 config CACCAGOTCHI_UPDATE_MIN_BATTERY
     int "CaccaGotchi: lowest battery level (%) to install an update"
     depends on CACCAGOTCHI_OWN_UPDATES
