@@ -26,8 +26,7 @@ in Chrome and choose "Add to Home screen" / "Install app".
   firmware default is 97%). Unlike the board there is no echo cancellation.
 - The pet is saved in the browser (localStorage), including fast-forwarded time.
   Closing the page is like switching the device off: the pet's time stops
-  (gaps over 15 minutes are skipped). Holding PWR switches it off, tapping PWR
-  on again.
+  meanwhile. Holding PWR switches it off, tapping PWR on again.
 
 ## Build locally
 

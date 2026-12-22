@@ -38,8 +38,8 @@ long gaps are caught up in 1-minute steps).
 - Joy matters: below 20 the pet says it is bored and may refuse meals and
   veggies (never snacks, and never when it is really hungry); below 10 it
   slowly loses health, if nothing else is wrong already.
-- While the device is off, time stands still: a gap of more than 15 minutes
-  after a load is skipped, and the pet does not get older either. The same goes
+- While the device is off, time stands still: the gap since the last
+  save is skipped at a load, and the pet does not get older either. The same goes
   for a clock that jumps (`pet_clock_jumped()`).
 - Holiday (`pet_set_holiday()`): the pet is at grandma's, nothing changes
   until it comes back. The owner's diary still works.

@@ -11,7 +11,6 @@
 #define ADULT_DAYS        3
 #define STEP_SECS         60      /* simulation granularity */
 #define MAX_CATCHUP_SECS  (14 * 86400)
-#define OFF_GRACE_SECS    (15 * 60) /* off for less (a restart, an update): lived as usual */
 #define BACK_EVENT_SECS   3600      /* off for longer: the pet says it is back */
 
 #define FULLNESS_DECAY    6.0f
@@ -520,7 +519,7 @@ void pet_update(pet_t *p, int64_t now)
     bool skip = p->holiday || gap < -120;
     bool back = false;
     if (off.check) {
-        if (gap > OFF_GRACE_SECS && !p->holiday) {
+        if (gap > STEP_SECS && !p->holiday) {
             skip = true;
             back = off.booted && gap > BACK_EVENT_SECS;
         }

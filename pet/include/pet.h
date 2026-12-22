@@ -177,7 +177,7 @@ size_t pet_unpack(uint32_t kind, const void *buf, size_t len, void *out, size_t 
 size_t pet_save(const pet_t *p, void *buf, size_t cap); /* bytes written, 0 = too small */
 /* Also reads version 1 saves (the bare struct); their owner entries go to the
  * diary when that is empty, so load the diary first. After a load, the time
- * since the save is time switched off: beyond 15 minutes the pet skips it. */
+ * since the save is time switched off: the pet skips it. */
 bool pet_load(pet_t *p, const void *data, size_t len);
 /* The clock was just corrected: a big step is not time the pet lived. */
 void pet_clock_jumped(void);

@@ -410,10 +410,10 @@ static void test_time_off_is_skipped(void)
     pet_update(&q, t + 10 * HOUR);
     CHECK(q.asleep);
 
-    /* a restart (an update) is lived as usual */
+    /* off for a few minutes: skipped too, and nothing to say about it */
     CHECK(reload(&q, &p));
     pet_update(&q, t + 600);
-    CHECK(q.fullness < fullness && pet_next_event(&q) == PET_EV_NONE);
+    CHECK(q.fullness > fullness - 0.2f && pet_age_days(&q, t + 600) == age && pet_next_event(&q) == PET_EV_NONE);
 
     /* the clock corrected while running, forward and back */
     q = p;
