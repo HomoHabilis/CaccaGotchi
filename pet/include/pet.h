@@ -24,7 +24,9 @@ extern "C" {
 #define PET_SAVE_MAGIC   0x43414343u /* "CACC" */
 #define PET_SAVE_VERSION 1
 #define PET_NAME_LEN     12
-#define PET_LOG_LEN      16
+#define PET_LOG_LEN      16  /* the pet's own poops; the owner's are in the diary */
+#define PET_DIARY_LEN    180 /* about six months at one a day */
+#define PET_SAVE_MAX     2048 /* a buffer this big holds any of our saves */
 #define PET_MAX_FLOOR    4
 #define PET_EVENT_QUEUE  8
 #define PET_POOP_MAX_HG  10 /* 1 kg */
@@ -67,7 +69,7 @@ typedef enum {
 typedef enum {
     PET_POOP_TOILET,
     PET_POOP_FLOOR,
-    PET_POOP_OWNER, /* logged by the human, not the pet */
+    PET_POOP_OWNER, /* logged by the human: only in version 1 saves, now in the diary */
 } pet_poop_where_t;
 
 typedef struct {
@@ -75,6 +77,7 @@ typedef struct {
     uint8_t bristol;   /* 1..7 */
     uint8_t where;     /* pet_poop_where_t */
     uint8_t weight_hg; /* weight in 100 g steps, 0 = not given (fits in old padding) */
+    uint8_t golden;    /* a golden one (same padding) */
 } pet_poop_t;
 
 typedef enum {
@@ -89,8 +92,12 @@ typedef enum {
     PET_EV_FELL_ASLEEP,
     PET_EV_WOKE_UP,
     PET_EV_GONE,
+    PET_EV_BORED,
+    PET_EV_BACK, /* switched on again after a while off (pet_away_secs) */
 } pet_event_t;
 
+/* The saved pet. Append only: new fields go in `reserved` or after it, with 0
+ * as the value an older save gets (pet_save / pet_load). */
 typedef struct {
     uint32_t magic;
     uint16_t version;
@@ -132,7 +139,27 @@ typedef struct {
     /* not meaningful across saves, but harmless */
     uint8_t ev_head, ev_count;
     uint8_t events[PET_EVENT_QUEUE];
+
+    /* since 0.9 (these bytes were padding in version 1 saves) */
+    uint8_t holiday;     /* at grandma's: time stands still */
+    uint8_t perfect_run; /* perfect poops since the last golden one */
+    uint8_t reserved[4];
 } pet_t;
+
+/* The owner's own poops. Kept apart from the pet, so they survive a new egg. */
+typedef struct {
+    uint32_t time;     /* unix seconds, 0 = clock not set */
+    uint8_t bristol;   /* 1..7 */
+    uint8_t weight_hg; /* 100 g steps, 0 = not given */
+    uint8_t reserved[2];
+} pet_diary_entry_t;
+
+typedef struct {
+    int count;            /* entries in the period */
+    int by_type[8];       /* index 1..7 */
+    int avg_type_x10;     /* 38 = 3.8, 0 when count is 0 */
+    int64_t last;         /* time of the newest entry of all, 0 = none */
+} pet_diary_stats_t;
 
 /* ---- lifecycle ---- */
 void pet_init(pet_t *p, const char *name, int64_t now, uint32_t seed);
@@ -140,7 +167,39 @@ void pet_init(pet_t *p, const char *name, int64_t now, uint32_t seed);
 void pet_update(pet_t *p, int64_t now);
 /* Pop the next event for the UI, PET_EV_NONE when empty. */
 pet_event_t pet_next_event(pet_t *p);
+
+/* ---- saving ----
+ * A save is a small header (kind, length, CRC32) and the data. A damaged one is
+ * refused; one from an older or newer version loads the fields both know. */
+size_t pet_pack(uint32_t kind, const void *data, size_t data_len, void *buf, size_t cap);
+/* Bytes copied to `out` (the rest of it is zeroed), 0 if not a good save. */
+size_t pet_unpack(uint32_t kind, const void *buf, size_t len, void *out, size_t out_len);
+size_t pet_save(const pet_t *p, void *buf, size_t cap); /* bytes written, 0 = too small */
+/* Also reads version 1 saves (the bare struct); their owner entries go to the
+ * diary when that is empty, so load the diary first. After a load, the time
+ * since the save is time switched off: beyond 15 minutes the pet skips it. */
 bool pet_load(pet_t *p, const void *data, size_t len);
+/* The clock was just corrected: a big step is not time the pet lived. */
+void pet_clock_jumped(void);
+/* How long the pet was off, for PET_EV_BACK. */
+int64_t pet_away_secs(void);
+
+/* ---- holiday: the pet stays at grandma's and nothing changes ---- */
+void pet_set_holiday(pet_t *p, bool on, int64_t now);
+
+/* Local calendar date and time of a unix time. */
+void pet_local_date(int64_t t, int utc_offset_min, int *year, int *month, int *day, int *hour, int *minute);
+
+/* ---- the owner's diary (one per program, like the pet) ---- */
+void pet_diary_clear(void);
+void pet_diary_add(int64_t t, int bristol, int weight_hg);
+int pet_diary_count(void);
+const pet_diary_entry_t *pet_diary_get(int i); /* 0 = newest, NULL past the end */
+void pet_diary_stats(int64_t now, int days, pet_diary_stats_t *out);
+/* For the MCP "get_diary" tool: totals of the last `days` and the latest entries. */
+int pet_diary_json(int64_t now, int utc_offset_min, int days, char *buf, size_t len);
+size_t pet_diary_save(void *buf, size_t cap);
+bool pet_diary_load(const void *data, size_t len);
 
 pet_mood_t pet_mood(const pet_t *p);
 uint32_t pet_age_days(const pet_t *p, int64_t now);
