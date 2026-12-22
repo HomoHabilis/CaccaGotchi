@@ -13,6 +13,7 @@
 #include <nvs.h>
 #include <sys/time.h>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <cstring>
@@ -644,10 +645,11 @@ void PetDisplay::RegisterMcpTools(PetDisplay* display) {
                 PropertyList({Property("days", kPropertyTypeInteger, 7, 1, 180)}),
                 [display](const PropertyList& properties) -> ReturnValue {
                     DisplayLockGuard lock(display);
-                    char buf[1536];
-                    pet_diary_json(PlatformNow(), PlatformUtcOffset(), properties["days"].value<int>(), buf,
-                                   sizeof buf);
-                    return std::string(buf);
+                    std::string json(1536, '\0');  // too large for the task's stack
+                    int n = pet_diary_json(PlatformNow(), PlatformUtcOffset(), properties["days"].value<int>(),
+                                           json.data(), json.size());
+                    json.resize(n > 0 ? std::min<size_t>(n, json.size() - 1) : 0);
+                    return json;
                 });
     mcp.AddTool("self.pet.holiday",
                 "Send me on holiday to grandma's (on=true) when my owner leaves or cannot look after me: time "
