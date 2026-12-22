@@ -15,8 +15,9 @@ in Chrome and choose "Add to Home screen" / "Install app".
   On the home screen, holding BOOT talks to the assistant (on the device).
   Keyboard: left arrow or B, right arrow or P.
 - **Developer tools** under the device: fast-forward time, call actions the
-  way voice/MCP tools would, cheats (needs potty, sick, floor poops), and the
-  live `get_status` JSON.
+  way voice/MCP tools would, cheats (needs potty, sick, floor poops), the AI's
+  emotions and the talking mouth, battery level, switching off, the gift card,
+  and the live `get_status` and `get_diary` JSON.
 - **Wake word test**: tap "Start listening" and say "Ciao CaccaGotchi". The
   firmware's own detector (`firmware/main/audio/wake_words/micro_wake_word.cc`,
   compiled unchanged with TensorFlow Lite Micro) and the same model listen to
@@ -24,6 +25,9 @@ in Chrome and choose "Add to Home screen" / "Install app".
   lower bar is the model's score, the red line the cutoff (adjustable, the
   firmware default is 97%). Unlike the board there is no echo cancellation.
 - The pet is saved in the browser (localStorage), including fast-forwarded time.
+  Closing the page is like switching the device off: the pet's time stops
+  (gaps over 15 minutes are skipped). Holding PWR switches it off, tapping PWR
+  on again.
 
 ## Build locally
 
@@ -40,6 +44,8 @@ python3 -m http.server -d sim/web 8000
 
 A native build (`cmake -S sim -B build-native -DLVGL_DIR=...`) gives a
 headless runner for CI: `./caccagotchi out.pbm "hhpbp"` presses buttons
-(b/p click, B/P hold, h = skip an hour) and saves the screen. With the wake
+(b/p click, B/P hold, h = skip an hour; the full list is at the top of
+`sim_main.c`) and saves the screen. `SIM_SAVES=<prefix>` keeps the saves in
+files, to try a restart. With the wake
 word libraries it also builds `mww_sim model.tflite audio.raw` (16 kHz mono
 s16le), which runs the detector over a recording and prints the detections.
