@@ -72,6 +72,20 @@
   requestAnimationFrame(frame);
 
   // ---- hardware buttons: click, or hold for a long press ----
+  let off = false; // switched off: PWR starts it again, like the device
+  function press(pwr, long) {
+    if (off) {
+      if (pwr) location.reload();
+    } else if (pwr && long) {
+      switchOff(0);
+    } else {
+      M._sim_button(pwr, long);
+    }
+  }
+  function switchOff(battery) {
+    M._sim_power_off(battery);
+    off = true;
+  }
   function wire(el, pwr, key) {
     let timer = null, longFired = false, active = false;
     const down = (e) => {
@@ -80,7 +94,7 @@
       active = true;
       longFired = false;
       el.classList.add("down");
-      timer = setTimeout(() => { longFired = true; M._sim_button(pwr, 1); if (navigator.vibrate) navigator.vibrate(30); }, LONG_MS);
+      timer = setTimeout(() => { longFired = true; press(pwr, 1); if (navigator.vibrate) navigator.vibrate(30); }, LONG_MS);
     };
     const up = (e) => {
       if (!active) return;
@@ -88,7 +102,7 @@
       active = false;
       el.classList.remove("down");
       clearTimeout(timer);
-      if (!longFired) { M._sim_button(pwr, 0); if (navigator.vibrate) navigator.vibrate(8); }
+      if (!longFired) { press(pwr, 0); if (navigator.vibrate) navigator.vibrate(8); }
     };
     const cancel = () => { active = false; el.classList.remove("down"); clearTimeout(timer); };
     el.addEventListener("pointerdown", down);
@@ -121,11 +135,26 @@
     if (confirm("Start over with a new egg?")) M._sim_new_egg();
   };
 
+  const speaking = document.getElementById("speaking");
+  let emotion = "neutral";
+  const voice = () => M.ccall("sim_voice", null, ["string", "number"], [emotion, speaking.checked ? 1 : 0]);
+  document.querySelectorAll("[data-emotion]").forEach((b) => b.onclick = () => { emotion = b.dataset.emotion; voice(); });
+  speaking.onchange = voice;
+  document.querySelectorAll("[data-battery]").forEach((b) => b.onclick = () => M._sim_set_battery(Number(b.dataset.battery)));
+  document.querySelectorAll("[data-off]").forEach((b) => b.onclick = () => switchOff(Number(b.dataset.off)));
+  document.getElementById("card").onclick = () => {
+    const message = prompt("Message (up to 100 characters)");
+    if (message === null) return;
+    M.ccall("sim_gift_card", null, ["string", "string"], [message, prompt("From (up to 20 characters)") || ""]);
+  };
+
   const vclock = document.getElementById("vclock"), status = document.getElementById("status");
+  const diary = document.getElementById("diary");
   setInterval(() => {
     const t = new Date(M._sim_time() * 1000);
     vclock.textContent = t.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
     status.textContent = JSON.stringify(JSON.parse(M.UTF8ToString(M._sim_status_json())), null, 1);
+    diary.textContent = JSON.stringify(JSON.parse(M.UTF8ToString(M._sim_diary_json(30))), null, 1);
   }, 500);
 
   // ---- wake word test: the firmware's detector on the browser microphone ----
