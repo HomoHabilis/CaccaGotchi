@@ -1393,7 +1393,7 @@ static const char *event_text(pet_event_t e)
 {
     static char buf[48];
     switch (e) {
-    case PET_EV_HATCHED: snprintf(buf, sizeof buf, PET_TR("Ciao mondo!\nSono %s!", "Hello world!\nI'm %s!"), ui.pet.name); return buf;
+    case PET_EV_HATCHED: return PET_TR("Ciao mondo!\nSono CaccaGotchi!", "Hello world!\nI'm CaccaGotchi!");
     case PET_EV_GREW: snprintf(buf, sizeof buf, PET_TR("Sono cresciuto!\nOra sono un %s.", "I grew!\nNow I'm a %s."), pet_stage_label((pet_stage_t)ui.pet.stage)); return buf;
     case PET_EV_NEEDS_POTTY: return PET_TR("Mi scappa!!", "I need to go!!");
     case PET_EV_ACCIDENT: return PET_TR("Ops... troppo tardi.", "Oops... too late.");
