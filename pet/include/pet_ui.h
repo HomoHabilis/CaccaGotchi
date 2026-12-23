@@ -136,7 +136,8 @@ void pet_ui_button(pet_button_t btn, pet_press_t press);
  * tools and voice commands. PET_ACT_PLAY skips the game: arg = rounds won.
  * arg2 is the optional second argument (log_poop: weight in 100 g). */
 pet_result_t pet_ui_do(pet_action_t action, int arg, int arg2);
-/* Show a speech bubble, e.g. the assistant's reply. */
+/* Show a speech bubble, e.g. the assistant's reply. An open menu or game stays
+ * open: the bubble is seen only if the menu is closed in time. */
 void pet_ui_say(const char *text, uint32_t ms);
 /* Full-screen system message (Wi-Fi setup, activation code, power off).
  * NULL or "" removes it. Any button also dismisses it. */

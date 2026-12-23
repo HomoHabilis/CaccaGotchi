@@ -1797,7 +1797,9 @@ pet_result_t pet_ui_do(pet_action_t action, int arg, int arg2)
 void pet_ui_say(const char *text, uint32_t ms)
 {
     if (ui.gift.wrapped || ui.screen == SCR_OFF) return;
-    if (ui.screen != SCR_HOME) go_home();
+    if (ui.screen == SCR_GAME) return; /* it would cover the game */
+    /* menus and pages stay open: the bubble waits behind them */
+    if (ui.screen == SCR_ANIM || ui.screen == SCR_NOTICE) go_home();
     say(text, ms);
 }
 
@@ -1883,6 +1885,8 @@ void pet_ui_gift_set(const char *message, const char *from)
     utf8_trim(ui.gift.message);
     utf8_trim(ui.gift.from);
     save_gift();
+    /* dictated while looking at the old text */
+    if (ui.screen == SCR_CONFIRM && ui.confirm_what == SET_GIFT) show_confirm();
 }
 
 bool pet_ui_gift_active(void) { return ui.gift.wrapped; }

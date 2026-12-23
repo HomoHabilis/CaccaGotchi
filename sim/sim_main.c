@@ -7,9 +7,10 @@
  *
  * Native: a headless smoke test. `caccagotchi out.pbm "b p b P ..."` presses
  * buttons (b/p = BOOT/PWR click, B/P = long, w = wait 1 s, h = skip 1 h, d = log
- * an owner's poop, s = start/stop speaking, {happy} = an emotion of the AI, n/N =
- * a system notice comes / goes, o/O = power off / battery empty) and writes the
- * final screen as a PBM image.
+ * an owner's poop, s = start/stop speaking, {happy} = an emotion of the AI, t = the
+ * voice says something, c = it writes a gift card, n/N = a system notice comes /
+ * goes, o/O = power off / battery empty) and writes the final screen as a PBM
+ * image.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -386,6 +387,8 @@ int main(int argc, char **argv)
         case 'w': break;
         case 'd': pet_ui_do(PET_ACT_LOG_POOP, 1 + rand() % 7, rand() % 6); break;
         case 's': pet_ui_set_speaking(speaking = !speaking); break;
+        case 't': pet_ui_say("Bla bla bla!", 6000); break;
+        case 'c': pet_ui_gift_set("Un altro biglietto", "Voce"); break;
         case 'n': pet_ui_notice("Wi-Fi setup"); break;
         case 'N': pet_ui_notice(NULL); break;
         case 'o': pet_ui_power_off(false); break;
