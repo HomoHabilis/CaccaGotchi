@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <esp_err.h>
+#include <sys/time.h>
 #include <sdkconfig.h>
 #include "board.h"
 #include "network_error.h"
@@ -27,6 +28,11 @@ public:
     ~Ota();
 
     NetworkResult<> CheckVersion();
+    // CaccaGotchi: ask the server again, only for its time (nothing else in the answer is
+    // used). Sets the clock as CheckVersion() does; false when there was no time.
+    bool SyncClock();
+    // CaccaGotchi: how the clock is set to the server's time; settimeofday if null.
+    static void (*set_clock)(const struct timeval& tv);
     esp_err_t Activate();
     bool HasActivationChallenge() { return has_activation_challenge_; }
     bool HasNewVersion() { return has_new_version_; }
@@ -36,7 +42,7 @@ public:
     // True when the battery is too low to start an update safely (below
     // CONFIG_CACCAGOTCHI_UPDATE_MIN_BATTERY and not charging). Logs why.
     static bool BatteryTooLowToUpdate();
-    // Later checks while running (the AI server is not asked again): reads only our
+    // Later checks while running (the AI server is not asked): reads only our
     // manifest, then HasNewVersion() / HasAssetsUpdate() as after CheckVersion().
     // False when the manifest could not be read.
     bool CheckOwnUpdates();
@@ -85,6 +91,8 @@ private:
 #endif
     std::string GetActivationPayload();
     std::unique_ptr<Http> SetupHttp();
+    NetworkResult<std::string> RequestConfig();
+    bool ApplyServerTime(cJSON* root);
 };
 
 #endif // _OTA_H

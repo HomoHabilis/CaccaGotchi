@@ -6,8 +6,9 @@
  * for the BOOT/PWR buttons and the developer controls (time speed, skip).
  *
  * Native: a headless smoke test. `caccagotchi out.pbm "b p b P ..."` presses
- * buttons (b/p = BOOT/PWR click, B/P = long, w = wait 1 s, h = skip 1 h) and
- * writes the final screen as a PBM image.
+ * buttons (b/p = BOOT/PWR click, B/P = long, w = wait 1 s, h = skip 1 h, d = log
+ * an owner's poop, s = start/stop speaking, {happy} = an emotion of the AI, o/O =
+ * power off / battery empty) and writes the final screen as a PBM image.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,19 +73,19 @@ static double epoch_ms(void) { return emscripten_date_now(); }
 
 EM_JS(int, js_utc_offset, (void), { return -new Date().getTimezoneOffset(); });
 
-EM_JS(int, js_load, (void *buf, int len), {
-    const s = localStorage.getItem("caccagotchi.pet");
+EM_JS(int, js_load, (const char *key, void *buf, int len), {
+    const s = localStorage.getItem("caccagotchi." + UTF8ToString(key));
     if (!s) return 0;
     const bin = atob(s);
-    if (bin.length !== len) return 0;
-    for (let i = 0; i < len; i++) HEAPU8[buf + i] = bin.charCodeAt(i);
-    return len;
+    if (bin.length > len) return 0;
+    for (let i = 0; i < bin.length; i++) HEAPU8[buf + i] = bin.charCodeAt(i);
+    return bin.length;
 });
 
-EM_JS(void, js_save, (const void *buf, int len), {
+EM_JS(void, js_save, (const char *key, const void *buf, int len), {
     let bin = "";
     for (let i = 0; i < len; i++) bin += String.fromCharCode(HEAPU8[buf + i]);
-    localStorage.setItem("caccagotchi.pet", btoa(bin));
+    localStorage.setItem("caccagotchi." + UTF8ToString(key), btoa(bin));
     if (Module.onSave) Module.onSave();
 });
 
@@ -99,10 +100,10 @@ EM_JS(void, js_store_time_offset, (double off), {
 });
 
 static int plat_utc_offset(void) { return js_utc_offset(); }
-static size_t plat_load(void *buf, size_t len) { return (size_t)js_load(buf, (int)len); }
-static void plat_save(const void *buf, size_t len)
+static size_t plat_load(const char *key, void *buf, size_t len) { return (size_t)js_load(key, buf, (int)len); }
+static void plat_save(const char *key, const void *buf, size_t len)
 {
-    js_save(buf, (int)len);
+    js_save(key, buf, (int)len);
     js_store_time_offset(v_epoch_ms - epoch_ms());
 }
 static void plat_beep(pet_beep_t k) { js_beep((int)k); }
@@ -121,8 +122,29 @@ static double fake_ms; /* advanced by the script */
 static double real_ms(void) { return fake_ms; }
 static double epoch_ms(void) { return 1764979200000.0; /* 2025-12-06 00:00 UTC */ }
 static int plat_utc_offset(void) { return 60; }
-static size_t plat_load(void *buf, size_t len) { (void)buf; (void)len; return 0; }
-static void plat_save(const void *buf, size_t len) { (void)buf; (void)len; }
+/* SIM_SAVES=<prefix> keeps the saves in files, to try a restart */
+static FILE *save_file(const char *key, const char *mode)
+{
+    char path[256];
+    const char *prefix = getenv("SIM_SAVES");
+    if (!prefix) return NULL;
+    snprintf(path, sizeof path, "%s%s", prefix, key);
+    return fopen(path, mode);
+}
+static size_t plat_load(const char *key, void *buf, size_t len)
+{
+    FILE *f = save_file(key, "rb");
+    size_t n = f ? fread(buf, 1, len, f) : 0;
+    if (f) fclose(f);
+    return n;
+}
+static void plat_save(const char *key, const void *buf, size_t len)
+{
+    FILE *f = save_file(key, "wb");
+    if (!f) return;
+    fwrite(buf, 1, len, f);
+    fclose(f);
+}
 static void plat_beep(pet_beep_t k) { (void)k; }
 /* CACCAGOTCHI_LANG=en renders the English screens */
 static int plat_load_lang(void)
@@ -168,10 +190,12 @@ static int plat_power(pet_power_t *out)
     return 1;
 }
 
-/* Top bar battery icon: the same sample level as the battery page. */
+/* Top bar battery icon: the same sample level as the battery page, or the one
+ * set with sim_set_battery. */
+static int sim_batt_pct = 78;
 static int plat_battery(int *percent)
 {
-    *percent = 78;
+    *percent = sim_batt_pct;
 #ifndef __EMSCRIPTEN__
     /* native screenshots: SIM_BATT=d<pct> (on battery), c<pct> (charging), f (full) */
     const char *e = getenv("SIM_BATT");
@@ -241,6 +265,24 @@ EMSCRIPTEN_KEEPALIVE const char *sim_status_json(void)
 {
     static char buf[512];
     pet_status_json(pet_ui_pet(), plat_now(), buf, sizeof buf);
+    return buf;
+}
+
+/* The voice, as the device would report it: an emotion name of the AI server
+ * ("" = neutral) and whether it is speaking. */
+EMSCRIPTEN_KEEPALIVE void sim_voice(const char *emotion, int speaking)
+{
+    pet_ui_set_emotion(emotion);
+    pet_ui_set_speaking(speaking);
+}
+
+EMSCRIPTEN_KEEPALIVE void sim_set_battery(int percent) { sim_batt_pct = percent; }
+EMSCRIPTEN_KEEPALIVE void sim_power_off(int battery) { pet_ui_power_off(battery); }
+EMSCRIPTEN_KEEPALIVE void sim_gift_card(const char *message, const char *from) { pet_ui_gift_set(message, from); }
+EMSCRIPTEN_KEEPALIVE const char *sim_diary_json(int days)
+{
+    static char buf[1536];
+    pet_diary_json(plat_now(), plat_utc_offset(), days, buf, sizeof buf);
     return buf;
 }
 
@@ -328,7 +370,10 @@ int main(void)
 
 int main(int argc, char **argv)
 {
+    bool speaking = false;
     setup();
+    if (getenv("SIM_CARD")) pet_ui_gift_set(getenv("SIM_CARD"), getenv("SIM_FROM"));
+    if (getenv("SIM_JOY")) pet_ui_pet()->happiness = (float)atoi(getenv("SIM_JOY"));
     const char *script = argc > 2 ? argv[2] : "";
     for (const char *c = script; *c; c++) {
         switch (*c) {
@@ -338,6 +383,19 @@ int main(int argc, char **argv)
         case 'P': sim_button(1, 1); break;
         case 'h': sim_skip(3600); break;
         case 'w': break;
+        case 'd': pet_ui_do(PET_ACT_LOG_POOP, 1 + rand() % 7, rand() % 6); break;
+        case 's': pet_ui_set_speaking(speaking = !speaking); break;
+        case 'o': pet_ui_power_off(false); break;
+        case 'O': pet_ui_power_off(true); break;
+        case '{': {
+            char name[16] = "";
+            size_t n = strcspn(++c, "}");
+            if (n < sizeof name) memcpy(name, c, n);
+            c += n;
+            if (!*c) c--;
+            pet_ui_set_emotion(name);
+            break;
+        }
         default: continue;
         }
         /* let a simulated second pass so animations advance */

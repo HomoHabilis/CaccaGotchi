@@ -15,6 +15,9 @@
 #include "lvgl.h"
 #if CONFIG_CACCAGOTCHI_PET
 #include "pet_display.h"
+#include "rtc_pcf85063.h"
+#include <driver/rtc_io.h>
+#include <esp_sleep.h>
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
 #include "dev/caccagotchi_dev.h"
 #endif
@@ -187,6 +190,7 @@ class PowerPolicy : public Led {
         args.callback = [](void*) {
             Account();
             SampleBattery();
+            CheckBatteryEmpty();
             ScheduleApply();
             UsbProbe();
         };
@@ -354,6 +358,30 @@ class PowerPolicy : public Led {
         ESP_LOGI(TAG, "charging: light sleep %s", want ? "off" : "allowed");
     }
 
+    // Timer task, after each sample. Below 3.5 V only minutes are left: stop
+    // while there is enough to save the pet and draw the "battery empty"
+    // picture, instead of freezing on the last screen. Three samples in a row,
+    // so that a dip while the speaker plays does not count, and not climbing
+    // (just plugged in: a charger is only recognised after a while).
+    static constexpr int kEmptyMv = 3500;
+    static constexpr int kEmptySamples = 3;
+    static void CheckBatteryEmpty() {
+#if !CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST  // the battery test decides when to stop
+        static int count = 0;
+        static int first_mv = 0;
+        int mv = last_mv_.load();
+        if (mv < 3000 || mv >= kEmptyMv || external_power_.load() || (count > 0 && mv > first_mv + 10)) {
+            count = 0;
+            return;
+        }
+        if (count++ == 0) first_mv = mv;
+        if (count < kEmptySamples || Application::GetInstance().GetDeviceState() == kDeviceStateUpgrading) return;
+        count = 0;
+        ESP_LOGW(TAG, "Battery empty (%d mV): switching off", mv);
+        if (on_battery_empty) on_battery_empty();
+#endif
+    }
+
     static void ApplyExternalPower() {
         int mv = last_mv_.load();
         int override = -1;
@@ -371,6 +399,9 @@ class PowerPolicy : public Led {
     }
 
   public:
+    // The battery is empty: the board shows it and switches off (timer task).
+    static inline void (*on_battery_empty)() = nullptr;
+
     // Battery is charging or the board runs from USB (GetBatteryLevel).
     static bool OnExternalPower() { return external_power_.load(); }
 
@@ -796,7 +827,7 @@ class CustomBoard : public WifiBoard {
         // anywhere), back in its menus. The wake word works too.
         boot_button_.OnClick([this]() {
             auto &app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting) {
+            if (app.GetDeviceState() == kDeviceStateStarting && !PetDisplay::GiftActive()) {
                 EnterWifiConfigMode();
                 return;
             }
@@ -836,6 +867,9 @@ class CustomBoard : public WifiBoard {
         });
 #endif
 
+#if CONFIG_CACCAGOTCHI_PET
+        pwr_button_.OnLongPress([this]() { SwitchOff(false); });
+#else
         pwr_button_.OnLongPress([this]() {
             GetDisplay()->SetChatMessage("system", "OFF");
             vTaskDelay(pdMS_TO_TICKS(1000));
@@ -843,6 +877,7 @@ class CustomBoard : public WifiBoard {
             power_->PowerEpdOff();
             power_->VbatPowerOff();
         });
+#endif
 #if CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST
         static CustomBoard* board = this;
         caccagotchi_dev::battery_hooks.power_off = [] {
@@ -856,8 +891,40 @@ class CustomBoard : public WifiBoard {
     }
 
 #if CONFIG_CACCAGOTCHI_PET
-    // Keep the Wi-Fi setup / activation / update notices on screen.
+    // CaccaGotchi: draw the last picture, then cut the power. Any task.
+    void SwitchOff(bool battery) {
+        static std::atomic<bool> started{false};
+        if (display_ == nullptr || started.exchange(true)) return;
+        static bool empty;
+        empty = battery;
+        auto task = [](void* p) {
+            auto* self = static_cast<CustomBoard*>(p);
+            ESP_LOGI(TAG, "Switching off");
+            self->display_->PowerOff(empty);
+            vTaskDelay(pdMS_TO_TICKS(4000));  // a full e-paper refresh takes about 2 s
+            self->power_->PowerAudioOff();
+            self->power_->PowerEpdOff();
+            self->power_->VbatPowerOff();
+            // Only on USB power is the chip still running here: sleep until PWR
+            // is pressed, which starts it again as from off.
+            vTaskDelay(pdMS_TO_TICKS(500));
+            while (!gpio_get_level(VBAT_PWR_GPIO)) vTaskDelay(pdMS_TO_TICKS(50));  // still held
+            vTaskDelay(pdMS_TO_TICKS(100));
+            ESP_LOGI(TAG, "Still powered (USB): sleeping until PWR is pressed");
+            esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);  // keeps the pull-up
+            rtc_gpio_pullup_en(VBAT_PWR_GPIO);
+            rtc_gpio_pulldown_dis(VBAT_PWR_GPIO);
+            esp_sleep_enable_ext0_wakeup(VBAT_PWR_GPIO, 0);
+            esp_deep_sleep_start();
+        };
+        if (xTaskCreate(task, "switch_off", 4096, this, 5, nullptr) != pdPASS) started = false;
+    }
+
+    // Keep the Wi-Fi setup / activation / update notices on screen. While the
+    // device is wrapped as a gift they wait behind the parcel, which any button
+    // opens.
     bool PetButtonsActive() {
+        if (PetDisplay::GiftActive()) return true;
         auto state = Application::GetInstance().GetDeviceState();
         return display_ && state != kDeviceStateWifiConfiguring && state != kDeviceStateActivating &&
                state != kDeviceStateUpgrading;
@@ -899,6 +966,16 @@ class CustomBoard : public WifiBoard {
                 vTaskDelete(NULL);
             }, "wifi_reset", 4096, nullptr, 2, nullptr);
         };
+        // Options > wrap as a gift: whoever opens it sets up their own Wi-Fi.
+        static CustomBoard* self = this;
+        PetDisplay::gift_wrapped = [] {
+            ESP_LOGI(TAG, "Wrapped as a gift: forgetting the Wi-Fi");
+            // UI task: the flash write and the power-off go elsewhere
+            Application::GetInstance().Schedule([] { SsidManager::GetInstance().Clear(); });
+            self->SwitchOff(false);
+        };
+        PowerPolicy::on_battery_empty = [] { self->SwitchOff(true); };
+        PetDisplay::on_clock_set = RtcStore;
 #else
         display_                      = new CustomLcdDisplay(NULL, NULL, EXAMPLE_LCD_WIDTH, EXAMPLE_LCD_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY, lcd_spi_data);
 #endif
@@ -934,6 +1011,9 @@ class CustomBoard : public WifiBoard {
         Power_Init();
         InitializePowerManagement();
         InitializeI2c();
+#if CONFIG_CACCAGOTCHI_PET
+        RtcLoad(i2c_bus_);  // before the pet's screen: it needs to know the time
+#endif
         InitializeButtons();
         InitializeTools();
         InitializeLcdDisplay();

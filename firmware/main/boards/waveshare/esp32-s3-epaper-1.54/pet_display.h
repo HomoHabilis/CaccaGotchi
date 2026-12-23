@@ -12,6 +12,7 @@
 #include "pet_ui.h"
 
 #include <atomic>
+#include <sys/time.h>
 
 class PetDisplay : public CustomLcdDisplay {
 public:
@@ -30,6 +31,7 @@ public:
     void SetTheme(Theme* theme) override {}
     void SetHideSubtitle(bool hide) override {}
     bool IsMonochrome() const override { return true; }
+    bool AlertsMuted() const override { return GiftActive(); }
     // e-paper driver: a full refresh when the kind of screen changes.
     int ScreenKind() override;
 
@@ -38,6 +40,16 @@ public:
     // Runs a pet action as a voice/MCP tool would; returns the pet's answer.
     pet_result_t Do(pet_action_t action, int arg, int arg2 = 0);
     std::string StatusJson();
+    // Leaves the "switched off" (or "battery empty") picture and saves the pet;
+    // the board cuts the power once the panel has drawn it.
+    void PowerOff(bool battery);
+    // Wrapped as a gift and not opened yet: the parcel covers everything.
+    static bool GiftActive();
+    // Sets the system clock (Ota::set_clock): tells the pet when it jumps, so
+    // that a correction does not count as time it lived.
+    static void SetClock(const struct timeval& tv);
+    // After SetClock: the board writes the new time to its clock chip.
+    static void (*on_clock_set)();
 
     static void RegisterMcpTools(PetDisplay* display);
     // Wake word setting from the Stats screen (pet_wake_mode_t); the board
@@ -65,6 +77,9 @@ public:
     // ReportUpdateStatus(pet_update_status_t); a new version installs and
     // restarts. nullptr: the check reports a failure.
     static void (*check_update)();
+    // The owner wrapped the device as a gift: the board forgets the Wi-Fi and
+    // switches off with the parcel on screen.
+    static void (*gift_wrapped)();
     static void ReportUpdateStatus(int status);  // any task
     // Auto listening (PET_WAKE_AUTO / AUTO_NIGHT_OFF), driven by the board's power policy:
     // a button press counts as activity; voice_ready is false while the

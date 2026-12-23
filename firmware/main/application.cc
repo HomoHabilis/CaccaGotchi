@@ -838,7 +838,7 @@ void Application::Alert(const char* status, const char* message, const char* emo
     display->SetStatus(status);
     display->SetEmotion(emotion);
     display->SetChatMessage("system", message);
-    if (!sound.empty()) {
+    if (!sound.empty() && !display->AlertsMuted()) {
         audio_service_.PlaySound(sound);
     }
 }
@@ -1395,6 +1395,7 @@ bool Application::StartUpdateCheck(std::function<void(bool ok)> done) {
         bool ok = false;
         {
             Ota ota;
+            ota.SyncClock();  // CaccaGotchi: the clock drifts; the check goes on if this fails
             ok = ota.CheckOwnUpdates();
             // Only from idle: a conversation started meanwhile wins, the next check retries.
             bool idle = app.GetDeviceState() == kDeviceStateIdle;
