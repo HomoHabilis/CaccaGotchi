@@ -596,6 +596,32 @@ class PowerPolicy : public Led {
         return PetDisplay::AutoListening();
     }
 
+    // Main task, device idle. After a gift is opened and online for the first
+    // time: greet the new owner, a few seconds later so that the "ready" sound
+    // and the version are over. Not now (busy)? The next idle tries again.
+    static void ApplyGreeting() {
+        if (!PetDisplay::GreetingDue() || !WifiManager::GetInstance().IsConnected()) return;
+        static esp_timer_handle_t timer = nullptr;
+        if (timer == nullptr) {
+            esp_timer_create_args_t args = {};
+            args.callback = [](void*) {
+                Application::GetInstance().Schedule([] {
+                    if (Application::GetInstance().GetDeviceState() == kDeviceStateIdle &&
+                        WifiManager::GetInstance().IsConnected()) {
+                        // They have just set it up: listen, also at night
+                        last_activity_us_ = esp_timer_get_time();
+                        PetDisplay::listen_tonight = true;
+                        PetDisplay::GreetNewOwner();
+                        Apply();
+                    }
+                });
+            };
+            args.name = "greeting";
+            if (esp_timer_create(&args, &timer) != ESP_OK) return;
+        }
+        if (!esp_timer_is_active(timer)) esp_timer_start_once(timer, 6 * 1000000LL);
+    }
+
     // Main task, device idle. Stops or restarts Wi-Fi for auto listening.
     static void ApplyDoze() {
         int64_t now = esp_timer_get_time();
@@ -782,6 +808,7 @@ class PowerPolicy : public Led {
         }
         ApplyDoze();
         ApplyUpdateCheck();
+        ApplyGreeting();
         bool want = PetDisplay::VoiceAllowedNow();
         auto& audio = app.GetAudioService();
         if (audio.IsWakeWordRunning() != want) {

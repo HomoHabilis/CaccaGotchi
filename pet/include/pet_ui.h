@@ -136,7 +136,8 @@ void pet_ui_button(pet_button_t btn, pet_press_t press);
  * tools and voice commands. PET_ACT_PLAY skips the game: arg = rounds won.
  * arg2 is the optional second argument (log_poop: weight in 100 g). */
 pet_result_t pet_ui_do(pet_action_t action, int arg, int arg2);
-/* Show a speech bubble, e.g. the assistant's reply. */
+/* Show a speech bubble, e.g. the assistant's reply. An open menu or game stays
+ * open: the bubble is seen only if the menu is closed in time. */
 void pet_ui_say(const char *text, uint32_t ms);
 /* Full-screen system message (Wi-Fi setup, activation code, power off).
  * NULL or "" removes it. Any button also dismisses it. */
@@ -165,6 +166,10 @@ void pet_ui_power_off(bool battery);
  * everything, notices wait behind it and nothing speaks. */
 void pet_ui_gift_set(const char *message, const char *from);
 bool pet_ui_gift_active(void);
+/* After a gift was opened (kept over a restart): due until the device is online
+ * and calls pet_ui_welcome, which shows the new owner how to talk to the pet. */
+bool pet_ui_welcome_due(void);
+void pet_ui_welcome(void);
 pet_t *pet_ui_pet(void);
 void pet_ui_save(void);
 
