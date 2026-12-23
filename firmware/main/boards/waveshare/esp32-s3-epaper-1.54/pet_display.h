@@ -87,6 +87,10 @@ public:
     // reactions); hide_network_notices drops the reconnection bubbles.
     static void (*on_user_activity)();
     static std::atomic<bool> voice_ready;
+    // Night exception for "auto, off at night": the owner has just switched the
+    // device on or opened the gift, so it listens until left alone for the doze
+    // time. Driven by the board; the pet's own beeps stay silent at night.
+    static std::atomic<bool> listen_tonight;
     static std::atomic<bool> hide_network_notices;
     // The board's power policy: the device dozes (Wi-Fi and wake word off).
     // The pet stops its idle animation, hides the clock and redraws only

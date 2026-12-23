@@ -355,6 +355,7 @@ void PetDisplay::ReportUpdateStatus(int status) {
 }
 void (*PetDisplay::on_user_activity)() = nullptr;
 std::atomic<bool> PetDisplay::voice_ready{true};
+std::atomic<bool> PetDisplay::listen_tonight{false};
 std::atomic<bool> PetDisplay::hide_network_notices{false};
 
 int PetDisplay::WakeMode() { return g_wake_mode; }
@@ -378,7 +379,7 @@ bool PetDisplay::VoiceAllowedNow() {
         case PET_WAKE_NIGHT_OFF: {
             if (WakeMode() == PET_WAKE_AUTO_NIGHT_OFF && !voice_ready) return false;
             // XiaoZhi sets the system clock to local time
-            return !NightNow();
+            return !NightNow() || listen_tonight;
         }
         default: return true;
     }

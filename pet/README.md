@@ -89,8 +89,9 @@ the menu.
 
 Options > "Wrap as a gift": new egg, empty diary, Wi-Fi forgotten, and the
 device switches off with a parcel on the e-paper. Whoever switches it on
-presses a button to open it, reads the card, and gets the egg. Notices (Wi-Fi
-setup) wait until then.
+presses a button to open it, reads the card, and gets the egg, which hatches a
+few seconds later. Notices (Wi-Fi setup) wait until the baby has said hello. Any
+other egg takes two minutes, and never hatches behind a notice.
 
 `pet_ui_set_emotion()` takes the emotion names XiaoZhi's server sends with each
 sentence and shows them on the face; `pet_ui_set_speaking()` moves the mouth.

@@ -151,7 +151,11 @@ static struct {
     gift_t gift;
     int opening;
     uint32_t opening_next;
-    char waiting_notice[320]; /* came while the parcel was on screen */
+    char waiting_notice[320]; /* came while the parcel was on screen, or the egg hatching */
+    /* after the card the egg hatches at once: the new owner is looking now, and
+     * the Wi-Fi setup is next */
+    enum { HATCH_NO, HATCH_EGG, HATCH_HELLO } hatching;
+    uint32_t hatch_next;
 
     /* battery warnings: the last level warned about, 0 = none */
     int batt_warned;
@@ -314,6 +318,7 @@ static void draw_scene(void)
     s.night = is_night();
     s.crown = ui.pet.golden_poops >= 5;
     s.away = ui.pet.holiday;
+    s.sparkle = ui.hatching == HATCH_HELLO;
 
     pet_t shown = ui.pet;
     if (ui.screen == SCR_ANIM) {
@@ -1094,6 +1099,8 @@ static void show_off(bool battery)
 
 #define OPENING_STEPS 6
 #define OPENING_MS    700
+#define HATCH_EGG_MS   6000 /* the egg shakes */
+#define HATCH_HELLO_MS 7000 /* the baby says hello */
 
 static void show_gift(void)
 {
@@ -1460,6 +1467,20 @@ static void check_battery(void)
  * arrives it continues from there. */
 #define CLOCK_WAIT_MS 60000
 
+static void check_hatching(void)
+{
+    if (!ui.hatching || (int32_t)(ui.now_ms - ui.hatch_next) < 0) return;
+    if (ui.hatching == HATCH_EGG) {
+        ui.hatching = HATCH_HELLO;
+        ui.hatch_next = ui.now_ms + HATCH_HELLO_MS;
+        pet_hatch(&ui.pet, now_s());
+        save();
+        return;
+    }
+    ui.hatching = HATCH_NO;
+    if (ui.waiting_notice[0]) pet_ui_notice(ui.waiting_notice);
+}
+
 static void check_clock(void)
 {
     if (clock_ok()) {
@@ -1478,7 +1499,7 @@ static void check_clock(void)
 
 void pet_ui_button(pet_button_t btn, pet_press_t press)
 {
-    if (ui.screen == SCR_OFF) return;
+    if (ui.screen == SCR_OFF || ui.hatching) return;
     ui.last_input_ms = ui.now_ms;
     /* a button wakes the device (the platform clears dozing too) */
     if (ui.dozing) pet_ui_set_dozing(false);
@@ -1607,7 +1628,9 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         ui.gift.wrapped = 0;
         save_gift();
         pet_ui_new_egg(); /* laid now, not when it was wrapped */
-        if (ui.waiting_notice[0]) pet_ui_notice(ui.waiting_notice);
+        say(PET_TR("Un uovo!\nSi muove...", "An egg!\nIt's moving..."), HATCH_EGG_MS);
+        ui.hatching = HATCH_EGG;
+        ui.hatch_next = ui.now_ms + HATCH_EGG_MS;
         break;
     case SCR_RESULT:
     default:
@@ -1702,6 +1725,10 @@ void pet_ui_tick(uint32_t ms)
     check_battery();
     int64_t t = now_s();
     if (ui.pf.utc_offset_min) ui.pet.utc_offset_min = (int16_t)ui.pf.utc_offset_min();
+    check_hatching();
+    /* never hatch behind the Wi-Fi setup or another notice: the two minutes
+     * start again once it is gone */
+    if (ui.pet.stage == PET_STAGE_EGG && ui.screen == SCR_NOTICE) ui.pet.born = t;
     pet_update(&ui.pet, t);
     handle_events();
 
@@ -1720,7 +1747,7 @@ void pet_ui_tick(uint32_t ms)
     }
 
     uint32_t period = ui.pf.idle_frame_ms ? ui.pf.idle_frame_ms : 1000;
-    if (ui.speaking && ui.screen == SCR_HOME) period = TALK_FRAME_MS;
+    if ((ui.speaking || ui.hatching) && ui.screen == SCR_HOME) period = TALK_FRAME_MS;
     bool active = ui.screen != SCR_HOME || ui.status[0] || ui.bubble_until || !last_active_ms;
     if (active) last_active_ms = ms ? ms : 1;
     /* Quiet QUIET_AFTER_MS after the last activity or button, not after both
@@ -1777,7 +1804,7 @@ void pet_ui_say(const char *text, uint32_t ms)
 void pet_ui_notice(const char *text)
 {
     if (ui.screen == SCR_OFF) return;
-    if (ui.gift.wrapped) { /* after the parcel and the card */
+    if (ui.gift.wrapped || ui.hatching) { /* after the parcel, the card and the hatching */
         snprintf(ui.waiting_notice, sizeof ui.waiting_notice, "%s", text ? text : "");
         utf8_trim(ui.waiting_notice);
         return;

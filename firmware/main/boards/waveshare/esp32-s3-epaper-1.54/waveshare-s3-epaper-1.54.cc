@@ -18,6 +18,7 @@
 #include "rtc_pcf85063.h"
 #include <driver/rtc_io.h>
 #include <esp_sleep.h>
+#include <esp_system.h>
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
 #include "dev/caccagotchi_dev.h"
 #endif
@@ -146,8 +147,15 @@ class PowerPolicy : public Led {
         PetDisplay::on_wake_mode_changed = [] { ScheduleApply(); };
         PetDisplay::on_user_activity = [] {
             last_activity_us_ = esp_timer_get_time();
+            if (PetDisplay::GiftActive()) PetDisplay::listen_tonight = true;  // being opened
             if (wifi_off_ || resuming_) ScheduleApply();
         };
+        {
+            // Switched on by hand: from off, or with PWR from the sleep that is
+            // "off" on USB power (SwitchOff). Not after an update or a crash.
+            esp_reset_reason_t reason = esp_reset_reason();
+            PetDisplay::listen_tonight = reason == ESP_RST_POWERON || reason == ESP_RST_DEEPSLEEP;
+        }
         esp_timer_create_args_t poll = {};
         poll.callback = [](void*) { ScheduleApply(); };
         poll.name = "doze_resume";
@@ -766,6 +774,11 @@ class PowerPolicy : public Led {
             logged = true;
             ESP_LOGI(TAG, "Listening setting %d (0 always on, 2 off, 3 auto, 4 auto night off), doze after %d min",
                      PetDisplay::WakeMode(), PetDisplay::DozeMinutes());
+        }
+        // Also on USB power, where it never dozes: not listening all night.
+        if (PetDisplay::listen_tonight && esp_timer_get_time() - last_activity_us_.load() >= DozeAfterUs()) {
+            ESP_LOGI(TAG, "Left alone since it was switched on: back to the night setting");
+            PetDisplay::listen_tonight = false;
         }
         ApplyDoze();
         ApplyUpdateCheck();
