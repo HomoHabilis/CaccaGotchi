@@ -92,11 +92,50 @@
       <label class="check"><input type="checkbox" id="ghost"> E-paper refresh flash</label>
     </section>
     <section>
+      <h3>Talking face (emotions the AI sends)</h3>
+      <div class="row">
+        <button data-emotion="happy">happy</button>
+        <button data-emotion="laughing">laughing</button>
+        <button data-emotion="sad">sad</button>
+        <button data-emotion="crying">crying</button>
+        <button data-emotion="angry">angry</button>
+        <button data-emotion="loving">loving</button>
+        <button data-emotion="surprised">surprised</button>
+        <button data-emotion="thinking">thinking</button>
+        <button data-emotion="winking">winking</button>
+        <button data-emotion="cool">cool</button>
+        <button data-emotion="sleepy">sleepy</button>
+        <button data-emotion="silly">silly</button>
+        <button data-emotion="neutral">neutral</button>
+      </div>
+      <label class="check"><input type="checkbox" id="speaking"> Speaking</label>
+    </section>
+    <section>
+      <h3>Battery and power</h3>
+      <div class="row">
+        <button data-battery="78">78%</button>
+        <button data-battery="14">14%</button>
+        <button data-battery="4">4%</button>
+        <button data-off="1">Battery empty</button>
+        <button data-off="0">Switch off</button>
+      </div>
+      <p>Once off, PWR switches it on again. Closing this page counts as switched off too: the pet's time stops.</p>
+    </section>
+    <section>
+      <h3>Gift card</h3>
+      <div class="row">
+        <button id="card">Write the card</button>
+      </div>
+      <p>Then wrap it: Stats, options, "Incarta come regalo".</p>
+    </section>
+    <section>
       <h3>Status (get_status)</h3>
       <pre id="status">{}</pre>
+      <h3>Owner's diary (get_diary)</h3>
+      <pre id="diary">{}</pre>
     </section>
   </details>
-  <p class="foot">Simulator of the <a href="https://github.com/HomoHabilis/CaccaGotchi">CaccaGotchi</a> firmware UI &middot; same C code as the device &middot; <span id="build">build e6375d4</span></p>
+  <p class="foot">Simulator of the <a href="https://github.com/HomoHabilis/CaccaGotchi">CaccaGotchi</a> firmware UI &middot; same C code as the device &middot; <span id="build">build f66d0c2</span></p>
 </main>
 <script src="caccagotchi.js"></script>
 <script src="mww.js"></script>
