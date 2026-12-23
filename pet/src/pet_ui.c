@@ -76,7 +76,7 @@ static gimg_t scene_img, icon_img[ICON_COUNT][2], big_img, item_img[3], pet_img;
 
 typedef enum {
     SCR_HOME, SCR_FOOD, SCR_STATS, SCR_LOG, SCR_BRISTOL, SCR_GAME, SCR_ANIM, SCR_RESULT, SCR_GONE, SCR_NOTICE, SCR_WEIGHT, SCR_CONFIRM,
-    SCR_GIFT, SCR_CARD, SCR_OFF,
+    SCR_GIFT, SCR_CARD, SCR_OFF, SCR_WELCOME,
 } screen_t;
 
 /* Rows of the Stats screen, in BOOT order. The stats page has none (SET_STATS
@@ -102,6 +102,7 @@ typedef struct {
     uint8_t wrapped;
     char message[GIFT_MESSAGE_LEN + 1];
     char from[GIFT_FROM_LEN + 1];
+    uint8_t greet; /* opened, the new owner not yet greeted (pet_ui_welcome) */
 } gift_t;
 #define KIND_GIFT 0x31544647u /* "GFT1" */
 
@@ -154,7 +155,7 @@ static struct {
     char waiting_notice[320]; /* came while the parcel was on screen, or the egg hatching */
     /* after the card the egg hatches at once: the new owner is looking now, and
      * the Wi-Fi setup is next */
-    enum { HATCH_NO, HATCH_EGG, HATCH_HELLO } hatching;
+    enum { HATCH_NO, HATCH_EGG, HATCH_HELLO, HATCH_WIFI } hatching;
     uint32_t hatch_next;
 
     /* battery warnings: the last level warned about, 0 = none */
@@ -1101,6 +1102,8 @@ static void show_off(bool battery)
 #define OPENING_MS    700
 #define HATCH_EGG_MS   6000 /* the egg shakes */
 #define HATCH_HELLO_MS 7000 /* the baby says hello */
+#define HATCH_WIFI_MS  7000 /* it says why the Wi-Fi setup is next */
+#define WELCOME_MS     120000 /* how to talk to it, unless a button closes it */
 
 static void show_gift(void)
 {
@@ -1154,6 +1157,7 @@ static void wrap_gift(void)
     pet_diary_clear();
     save_diary();
     ui.gift.wrapped = 1;
+    ui.gift.greet = 0;
     save_gift();
     ui.opening = 0;
     show_gift();
@@ -1477,8 +1481,15 @@ static void check_hatching(void)
         save();
         return;
     }
+    if (ui.hatching == HATCH_HELLO && ui.waiting_notice[0]) {
+        ui.hatching = HATCH_WIFI;
+        ui.hatch_next = ui.now_ms + HATCH_WIFI_MS;
+        say(PET_TR("Per parlare mi\nserve il Wi-Fi.\nMe lo colleghi?", "I need Wi-Fi to\ntalk. Will you\nconnect me?"), HATCH_WIFI_MS);
+        return;
+    }
     ui.hatching = HATCH_NO;
     if (ui.waiting_notice[0]) pet_ui_notice(ui.waiting_notice);
+    ui.waiting_notice[0] = '\0';
 }
 
 static void check_clock(void)
@@ -1626,11 +1637,16 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         break;
     case SCR_CARD:
         ui.gift.wrapped = 0;
+        ui.gift.greet = 1;
         save_gift();
         pet_ui_new_egg(); /* laid now, not when it was wrapped */
         say(PET_TR("Un uovo!\nSi muove...", "An egg!\nIt's moving..."), HATCH_EGG_MS);
         ui.hatching = HATCH_EGG;
         ui.hatch_next = ui.now_ms + HATCH_EGG_MS;
+        break;
+    case SCR_WELCOME:
+        go_home();
+        if (boot && !click && ui.pf.talk) ui.pf.talk(); /* as it says */
         break;
     case SCR_RESULT:
     default:
@@ -1741,6 +1757,9 @@ void pet_ui_tick(uint32_t ms)
         if (ui.screen == SCR_GAME && ms - ui.last_input_ms > MENU_IDLE_MS) go_home();
         break;
     case SCR_HOME: break;
+    case SCR_WELCOME:
+        if (ms - ui.last_input_ms > WELCOME_MS) go_home();
+        break;
     default:
         if (ms - ui.last_input_ms > MENU_IDLE_MS && ui.screen != SCR_GONE && ui.screen != SCR_NOTICE) go_home();
         break;
@@ -1887,6 +1906,34 @@ void pet_ui_gift_set(const char *message, const char *from)
     save_gift();
     /* dictated while looking at the old text */
     if (ui.screen == SCR_CONFIRM && ui.confirm_what == SET_GIFT) show_confirm();
+}
+
+bool pet_ui_welcome_due(void)
+{
+    return ui.gift.greet && !ui.gift.wrapped && !ui.hatching && ui.screen != SCR_OFF && ui.pet.stage != PET_STAGE_GONE;
+}
+
+void pet_ui_welcome(void)
+{
+    if (!pet_ui_welcome_due()) return;
+    ui.gift.greet = 0;
+    save_gift();
+    ui.screen = SCR_WELCOME;
+    ui.last_input_ms = ui.now_ms;
+    open_overlay(PET_TR("PARLIAMO!", "LET'S TALK!"));
+    lv_obj_t *l = mk_label(ui.ov, FONT_S,
+                           ui.wake_mode == PET_WAKE_OFF
+                               ? PET_TR("Ora ti sento e parlo!\n\nTieni premuto BOOT e\nraccontami qualcosa.\n\n"
+                                        "Prova con:\n\"Come stai?\"\n\"Ho fatto la cacca!\"",
+                                        "Now I hear you and\nI can talk!\n\nHold BOOT and tell me\nsomething.\n\n"
+                                        "Try:\n\"How are you?\"\n\"I did a poop!\"")
+                               : PET_TR("Ora ti sento e parlo!\n\nDi' \"Ciao CaccaGotchi\"\noppure tieni premuto\nBOOT, e raccontami\n"
+                                        "qualcosa.\n\nProva con:\n\"Come stai?\"\n\"Ho fatto la cacca!\"",
+                                        "Now I hear you and\nI can talk!\n\nSay \"Ciao CaccaGotchi\"\nor hold BOOT, and tell\n"
+                                        "me something.\n\nTry:\n\"How are you?\"\n\"I did a poop!\""));
+    lv_obj_set_style_text_line_space(l, 3, 0);
+    lv_obj_set_pos(l, 8, 32);
+    hint(PET_TR("un tasto: ok", "any button: ok"));
 }
 
 bool pet_ui_gift_active(void) { return ui.gift.wrapped; }

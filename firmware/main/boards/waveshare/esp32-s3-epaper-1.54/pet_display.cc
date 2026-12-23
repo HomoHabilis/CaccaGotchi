@@ -264,6 +264,12 @@ std::mutex g_just_mutex;
 std::string g_just_happened;
 int64_t g_just_at_us = 0;
 
+void SetJustHappened(const std::string& text) {
+    std::lock_guard<std::mutex> lock(g_just_mutex);
+    g_just_happened = text;
+    g_just_at_us = esp_timer_get_time();
+}
+
 // The owner did something from the menu: let the pet comment on it out loud,
 // when the wake word setting allows talking now and nothing else is going on.
 // xiaozhi.me only accepts a wake-word-sized opener ("Detect is only for wake
@@ -315,11 +321,7 @@ void PlatformActed(pet_action_t action, int arg, int arg2, const pet_result_t* r
     for (auto& c : text) {
         if (c == '"' || c == '\\' || (unsigned char)c < 0x20) c = '\'';
     }
-    {
-        std::lock_guard<std::mutex> lock(g_just_mutex);
-        g_just_happened = text;
-        g_just_at_us = esp_timer_get_time();
-    }
+    SetJustHappened(text);
     ESP_LOGI(TAG, "Voice reaction (%s): %s", cue, text.c_str());
     app.TextInvoke(cue);
 }
@@ -502,6 +504,23 @@ void PetDisplay::PowerOff(bool battery) {
 }
 
 bool PetDisplay::GiftActive() { return instance_ != nullptr && pet_ui_gift_active(); }
+
+bool PetDisplay::GreetingDue() { return instance_ != nullptr && pet_ui_welcome_due(); }
+
+void PetDisplay::GreetNewOwner() {
+    if (!GreetingDue()) return;
+    {
+        DisplayLockGuard lock(instance_);
+        instance_->TickFast();
+        pet_ui_welcome();
+    }
+    ESP_LOGI(TAG, "Greeting the new owner");
+    if (!VoiceAllowedNow()) return;
+    // As for the menu actions: a short opener, the rest in get_status.
+    SetJustHappened("Sono appena nato! Un nuovo padrone mi ha ricevuto in regalo, ha aperto il pacco e mi ha "
+                    "collegato al Wi-Fi. Lo saluto, mi presento in una o due frasi e lo invito a parlarmi.");
+    Application::GetInstance().TextInvoke("Ciao!");
+}
 
 void PetDisplay::SetClock(const struct timeval& tv) {
     {
