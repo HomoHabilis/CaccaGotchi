@@ -119,6 +119,17 @@ static const char *const EYE_DROOPY[] = {"#######", "#######", "#.###.#", " ####
 static const char *const EYE_STRAIN[] = {"##    ", " ###  ", "  ### ", " ###  ", "##    ", NULL};
 static const char *const EYE_BIG[] = {"  ###  ", " #...# ", "#.....#", "#..##.#", "#..##.#", " #...# ", "  ###  ", NULL};
 
+static const char *const EYE_ANGRY_L[] = {"##     ", "####   ", " ######", " ##..##", " ######", "  #### ", NULL};
+static const char *const EYE_HEART[] = {" ## ## ", "#######", "#######", " ##### ", "  ###  ", "   #   ", NULL};
+static const char *const EYE_UP[] = {" #### ", "#..###", "#..###", "######", " #### ", NULL};
+static const char *const SHADES[] = {
+    "###########################",
+    " ###########   ########### ",
+    " ##..#######   ##..####### ",
+    " ###..######   ###..###### ",
+    "  #########     #########  ",
+    "   #######       #######   ", NULL};
+
 static const char *const MOUTH_SMILE[] = {"#       #", "##     ##", " ####### ", NULL};
 static const char *const MOUTH_GRIN[] = {"###########", "#.........#", " #.......# ", "  ##...##  ", "    ###    ", NULL};
 static const char *const MOUTH_FROWN[] = {"  #####  ", " ##   ## ", "##     ##", NULL};
@@ -128,6 +139,10 @@ static const char *const MOUTH_CHEW[] = {"#         #", " ######### ", NULL};
 static const char *const MOUTH_WAVY[] = {" ##   ##   ", "#  # #  # #", "    #    # ", NULL};
 static const char *const MOUTH_TONGUE[] = {"#########", " #.....# ", "  ##.##  ", "   #.#   ", "   ###   ", NULL};
 static const char *const MOUTH_TEETH[] = {"###########", "#.#.#.#.#.#", "#.#.#.#.#.#", "###########", NULL};
+
+static const char *const MOUTH_LAUGH[] = {"#############", "#...........#", " #.........# ", " #...###...# ", "  #.#####.#  ", "   #######   ", NULL};
+static const char *const MOUTH_SIDE[] = {"     ###", "#####   ", NULL};
+static const char *const MOUTH_TALK[] = {" ####### ", "#.......#", "#.......#", "#..###..#", " #.###.# ", "  #####  ", NULL};
 
 static const char *const SWEAT[] = {"  #  ", " #.# ", "#...#", "#...#", " ### ", NULL};
 static const char *const TEAR[] = {" # ", "#.#", "#.#", " # ", NULL};
@@ -422,7 +437,7 @@ static void sprite_c(gfx_t *g, const char *const *rows, int cx, int y, bool mirr
 }
 
 /* Poop-swirl body: three stacked tiers and a curl on top. */
-int gfx_draw_pet(gfx_t *g, int cx, int base_y, int squash, gfx_face_t face, int look, int stage)
+int gfx_draw_pet(gfx_t *g, int cx, int base_y, int squash, gfx_face_t face, bool talk, int look, int stage)
 {
     /* size by stage: baby 70%, kid 85%, adult 100% */
     int pct = stage <= PET_STAGE_BABY ? 70 : (stage == PET_STAGE_KID ? 85 : 100);
@@ -455,7 +470,8 @@ int gfx_draw_pet(gfx_t *g, int cx, int base_y, int squash, gfx_face_t face, int 
     int ex = SZ(10), ey = cy2 - 2, my = cy1 - 2;
     int lx = look * 3;
     const char *const *eye = EYE_DOT, *const *mouth = MOUTH_SMILE;
-    bool sweat = false, tear = false, blush = false, mirror_eye2 = true;
+    const char *const *eye2 = NULL; /* when not the same as the first */
+    bool shades = false, sweat = false, tear = false, tear2 = false, blush = false, mirror_eye2 = true;
 
     switch (face) {
     case FACE_HAPPY: eye = EYE_HAPPY; mouth = MOUTH_GRIN; blush = true; break;
@@ -472,17 +488,31 @@ int gfx_draw_pet(gfx_t *g, int cx, int base_y, int squash, gfx_face_t face, int 
     case FACE_BLEH: eye = EYE_STRAIN; mouth = MOUTH_TONGUE; break;
     case FACE_PROUD: eye = EYE_HAPPY; mouth = MOUTH_GRIN; blush = true; break;
     case FACE_SURPRISED: eye = EYE_BIG; mouth = MOUTH_O; break;
+    case FACE_LAUGH: eye = EYE_HAPPY; mouth = MOUTH_LAUGH; blush = true; break;
+    case FACE_CRY: eye = EYE_CLOSED; mouth = MOUTH_FROWN; tear = tear2 = true; break;
+    case FACE_ANGRY: eye = EYE_ANGRY_L; mouth = MOUTH_TEETH; break;
+    case FACE_LOVE: eye = EYE_HEART; mouth = MOUTH_GRIN; blush = true; break;
+    case FACE_THINK: eye = EYE_UP; mouth = MOUTH_SIDE; mirror_eye2 = false; break;
+    case FACE_WINK: eye2 = EYE_HAPPY; mouth = MOUTH_GRIN; break;
+    case FACE_COOL: mouth = MOUTH_SIDE; shades = true; break;
+    case FACE_SLEEPY: eye = EYE_DROOPY; mouth = MOUTH_O; break;
     default: break;
     }
-    int eh = gfx_sprite_h(eye);
-    sprite_c(g, eye, cx - ex + lx, ey - eh / 2, false);
-    sprite_c(g, eye, cx + ex + lx, ey - eh / 2, mirror_eye2);
+    if (talk) mouth = MOUTH_TALK;
+    if (!eye2) eye2 = eye;
+    if (shades) {
+        sprite_c(g, SHADES, cx + lx, ey - 3, false);
+    } else {
+        sprite_c(g, eye, cx - ex + lx, ey - gfx_sprite_h(eye) / 2, false);
+        sprite_c(g, eye2, cx + ex + lx, ey - gfx_sprite_h(eye2) / 2, mirror_eye2);
+    }
     sprite_c(g, mouth, cx + lx, my - gfx_sprite_h(mouth) / 2 + 1, false);
     if (blush) {
         sprite_c(g, BLUSH, cx - ex - SZ(6) + lx, ey + 6, false);
         sprite_c(g, BLUSH, cx + ex + SZ(6) + lx, ey + 6, false);
     }
     if (tear) sprite_c(g, TEAR, cx - ex - 2 + lx, ey + 5, false);
+    if (tear2) sprite_c(g, TEAR, cx + ex + 2 + lx, ey + 5, false);
     if (sweat) {
         sprite_c(g, SWEAT, cx - rx2 - 2, cy2 - 6, false);
         sprite_c(g, SWEAT, cx + rx3 + 6, cy3 - 4, false);
@@ -506,6 +536,31 @@ void gfx_draw_egg(gfx_t *g, int cx, int base_y, int wobble)
     gfx_ellipse_fill(g, x - 5, base_y - 12, 3, 2, GFX_BLACK);
     gfx_ellipse_fill(g, x + 6, base_y - 44, 2, 2, GFX_BLACK);
     for (int i = -26; i <= 26; i += 2) gfx_px(g, cx + i, base_y + 1, GFX_BLACK);
+}
+
+void gfx_draw_parcel(gfx_t *g, int cx, int base_y, int lean, int lid)
+{
+    enum { W = 76, H = 50, LID_W = 86, LID_H = 16 };
+    int x = cx - W / 2, y = base_y - H;
+    for (int i = -48; i <= 48; i += 2) gfx_px(g, cx + i, base_y + 1, GFX_BLACK);
+    gfx_rect(g, x, y, W, H, GFX_BLACK);
+    gfx_rect(g, x + 2, y, W - 4, H - 2, GFX_WHITE);
+    /* paper with small poops, and the ribbon */
+    static const char *const DOT[] = {"  #  ", " ### ", "#####", NULL};
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 4; i++)
+            if (i != 1 || !(j & 1)) gfx_sprite(g, DOT, x + 6 + i * 19 + (j & 1) * 9, y + 5 + j * 11, 1, false);
+    gfx_rect(g, cx - 7, y, 14, H - 2, GFX_WHITE);
+    gfx_rect(g, cx - 5, y, 10, H, GFX_BLACK);
+    /* the lid, with a bow; it tilts while the parcel shakes */
+    int ly = y - LID_H + 4 - lid, lx = cx - LID_W / 2 + lean * 5;
+    gfx_rect(g, lx, ly, LID_W, LID_H, GFX_BLACK);
+    gfx_rect(g, lx + 2, ly + 2, LID_W - 4, LID_H - 4, GFX_WHITE);
+    int bx = cx + lean * 5;
+    gfx_rect(g, bx - 5, ly, 10, LID_H, GFX_BLACK);
+    gfx_blob(g, bx - 13, ly - 8, 11, 7, 3);
+    gfx_blob(g, bx + 13, ly - 8, 11, 7, 3);
+    gfx_ellipse_fill(g, bx, ly - 6, 5, 5, GFX_BLACK);
 }
 
 static void draw_toilet(gfx_t *g, int x, int floor_y)
@@ -560,6 +615,14 @@ static gfx_face_t face_for_mood(pet_mood_t m)
     }
 }
 
+void gfx_draw_sparkles(gfx_t *g)
+{
+    gfx_sprite(g, SPARKLE, 20, 60, 1, false);
+    gfx_sprite(g, SPARKLE, 60, 84, 1, false);
+    gfx_sprite(g, SPARKLE, 140, 50, 1, false);
+    gfx_sprite(g, SPARKLE, 118, 92, 1, false);
+}
+
 void gfx_draw_scene(gfx_t *g, const pet_t *p, const gfx_scene_t *s)
 {
     const int floor_y = GFX_FLOOR_Y;
@@ -588,7 +651,7 @@ void gfx_draw_scene(gfx_t *g, const pet_t *p, const gfx_scene_t *s)
 
     /* floor poops and flies */
     static const int px[PET_MAX_FLOOR] = {2, 22, 42, 128};
-    for (int i = 0; i < p->floor_poops && i < PET_MAX_FLOOR; i++) {
+    for (int i = 0; !s->away && i < p->floor_poops && i < PET_MAX_FLOOR; i++) {
         int x = px[i], y = floor_y + 4 - gfx_sprite_h(gfx_poop_small);
         gfx_sprite(g, gfx_poop_small, x, y, 1, i & 1);
         int f = (s->frame + i) & 3;
@@ -597,13 +660,15 @@ void gfx_draw_scene(gfx_t *g, const pet_t *p, const gfx_scene_t *s)
         gfx_sprite(g, (s->frame & 1) ? FLY_B : FLY_A, x + fx[(f + 2) & 3], y + fy[(f + 2) & 3] - 4, 1, false);
     }
 
-    if (!s->hide_pet) {
+    if (!s->hide_pet && !s->away) {
         int cx = s->pet_x ? s->pet_x : 96;
         int base = floor_y + 2;
         if (p->stage == PET_STAGE_EGG) {
             gfx_draw_egg(g, cx, base, (s->frame & 1) ? 2 : -2);
         } else if (p->stage != PET_STAGE_GONE) {
             gfx_face_t face = s->face == FACE_AUTO ? face_for_mood(pet_mood(p)) : s->face;
+            /* talking in its sleep would look odd: it is up, barely */
+            if (face == FACE_SLEEP && s->talk) face = FACE_SLEEPY;
             int squash = 0;
             if (s->on_toilet) {
                 cx = 176;
@@ -612,7 +677,7 @@ void gfx_draw_scene(gfx_t *g, const pet_t *p, const gfx_scene_t *s)
             } else if (face != FACE_SLEEP && face != FACE_SICK) {
                 squash = (s->frame & 1) ? 2 : -1;
             }
-            int top = gfx_draw_pet(g, cx, base, squash, face, s->look, p->stage);
+            int top = gfx_draw_pet(g, cx, base, squash, face, s->talk, s->look, p->stage);
             if (s->on_toilet) draw_toilet_front(g, 158, floor_y + 4);
             if (s->crown && !s->on_toilet) gfx_sprite(g, CROWN, cx - 3, top - 2, 1, false);
             if (face == FACE_SLEEP) {
@@ -626,10 +691,5 @@ void gfx_draw_scene(gfx_t *g, const pet_t *p, const gfx_scene_t *s)
 
     if (s->broom_x > 0) gfx_sprite(g, gfx_icons[ICON_CLEAN], s->broom_x, floor_y + 4 - 28, 2, true);
 
-    if (s->sparkle) {
-        gfx_sprite(g, SPARKLE, 20, 60, 1, false);
-        gfx_sprite(g, SPARKLE, 60, 84, 1, false);
-        gfx_sprite(g, SPARKLE, 140, 50, 1, false);
-        gfx_sprite(g, SPARKLE, 118, 92, 1, false);
-    }
+    if (s->sparkle) gfx_draw_sparkles(g);
 }

@@ -185,22 +185,58 @@ std::unique_ptr<Http> Ota::SetupHttp() {
     return http;
 }
 
-// Device-facing OTA contract: docs/ota.md.
-#if CONFIG_CACCAGOTCHI_LOCAL_SERVER
-NetworkResult<> Ota::CheckVersionAt(const std::string& url) {
-#else
-NetworkResult<> Ota::CheckVersion() {
-#endif
+void (*Ota::set_clock)(const struct timeval& tv) = nullptr;
+
+bool Ota::ApplyServerTime(cJSON* root) {
+    cJSON *server_time = cJSON_GetObjectItem(root, "server_time");
+    if (cJSON_IsObject(server_time)) {
+        cJSON *timestamp = cJSON_GetObjectItem(server_time, "timestamp");
+        cJSON *timezone_offset = cJSON_GetObjectItem(server_time, "timezone_offset");
+        
+        if (cJSON_IsNumber(timestamp)) {
+            // 设置系统时间
+            struct timeval tv;
+            double ts = timestamp->valuedouble;
+            
+            // 如果有时区偏移，计算本地时间
+            if (cJSON_IsNumber(timezone_offset)) {
+                ts += (timezone_offset->valueint * 60 * 1000); // 转换分钟为毫秒
+            }
+            
+            tv.tv_sec = (time_t)(ts / 1000);  // 转换毫秒为秒
+            tv.tv_usec = (suseconds_t)((long long)ts % 1000) * 1000;  // 剩余的毫秒转换为微秒
+            if (set_clock) {
+                set_clock(tv);
+            } else {
+                settimeofday(&tv, NULL);
+            }
+            return true;
+        }
+    } else {
+        ESP_LOGW(TAG, "No server_time section found!");
+    }
+    return false;
+}
+
+bool Ota::SyncClock() {
+    auto response = RequestConfig();
+    if (!response) {
+        return false;
+    }
+    cJSON* root = cJSON_Parse(response->c_str());
+    if (root == nullptr) {
+        return false;
+    }
+    bool ok = ApplyServerTime(root);
+    cJSON_Delete(root);
+    return ok;
+}
+
+// CaccaGotchi: the request, shared by CheckVersion() and SyncClock(). Returns the JSON text.
+// With no URL, the server that answered at boot (GetCheckVersionUrl: the Mac, or XiaoZhi).
+NetworkResult<std::string> Ota::RequestConfig(const std::string& to) {
     auto& board = Board::GetInstance();
-    auto app_desc = esp_app_get_description();
-
-    // Check if there is a new firmware version available
-    current_version_ = app_desc->version;
-    ESP_LOGI(TAG, "Current version: %s", current_version_.c_str());
-
-#if !CONFIG_CACCAGOTCHI_LOCAL_SERVER
-    std::string url = GetCheckVersionUrl();
-#endif
+    std::string url = to.empty() ? GetCheckVersionUrl() : to;
     if (url.empty() || !IsValidUrl(url)) {
         ESP_LOGE(TAG, "Check version URL is not properly set");
         return std::unexpected(NetworkError::InvalidArgument());
@@ -232,7 +268,7 @@ NetworkResult<> Ota::CheckVersion() {
 
     if (auto opened = http->Open(method, url); !opened) {
         ESP_LOGE(TAG, "Failed to open HTTP connection: %s", opened.error().ToString().c_str());
-        return opened;
+        return std::unexpected(opened.error());
     }
 
     auto status_code = http->GetStatusCode();
@@ -247,6 +283,30 @@ NetworkResult<> Ota::CheckVersion() {
 
     data = http->ReadAll();
     http->Close();
+    return data;
+}
+
+// Device-facing OTA contract: docs/ota.md.
+#if CONFIG_CACCAGOTCHI_LOCAL_SERVER
+NetworkResult<> Ota::CheckVersionAt(const std::string& url) {
+#else
+NetworkResult<> Ota::CheckVersion() {
+#endif
+    auto app_desc = esp_app_get_description();
+
+    // Check if there is a new firmware version available
+    current_version_ = app_desc->version;
+    ESP_LOGI(TAG, "Current version: %s", current_version_.c_str());
+
+#if CONFIG_CACCAGOTCHI_LOCAL_SERVER
+    auto response = RequestConfig(url);
+#else
+    auto response = RequestConfig();
+#endif
+    if (!response) {
+        return std::unexpected(response.error());
+    }
+    const std::string& data = *response;
 
     // Response: { "firmware": { "version": "1.0.0", "url": "http://" } }
     // Parse the JSON response and check if the version is newer
@@ -324,30 +384,7 @@ NetworkResult<> Ota::CheckVersion() {
         ESP_LOGI(TAG, "No websocket section found!");
     }
 
-    has_server_time_ = false;
-    cJSON *server_time = cJSON_GetObjectItem(root, "server_time");
-    if (cJSON_IsObject(server_time)) {
-        cJSON *timestamp = cJSON_GetObjectItem(server_time, "timestamp");
-        cJSON *timezone_offset = cJSON_GetObjectItem(server_time, "timezone_offset");
-        
-        if (cJSON_IsNumber(timestamp)) {
-            // 设置系统时间
-            struct timeval tv;
-            double ts = timestamp->valuedouble;
-            
-            // 如果有时区偏移，计算本地时间
-            if (cJSON_IsNumber(timezone_offset)) {
-                ts += (timezone_offset->valueint * 60 * 1000); // 转换分钟为毫秒
-            }
-            
-            tv.tv_sec = (time_t)(ts / 1000);  // 转换毫秒为秒
-            tv.tv_usec = (suseconds_t)((long long)ts % 1000) * 1000;  // 剩余的毫秒转换为微秒
-            settimeofday(&tv, NULL);
-            has_server_time_ = true;
-        }
-    } else {
-        ESP_LOGW(TAG, "No server_time section found!");
-    }
+    has_server_time_ = ApplyServerTime(root);
 
     has_new_version_ = false;
     cJSON *firmware = cJSON_GetObjectItem(root, "firmware");

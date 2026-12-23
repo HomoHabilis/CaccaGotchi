@@ -65,7 +65,7 @@ typedef enum {
     PET_BATT_CHARGING,      /* on USB power, charging: the top bar shows the progress */
     PET_BATT_FULL           /* on USB power, charged */
 } pet_batt_state_t;
-typedef enum { PET_BEEP_ATTENTION, PET_BEEP_HAPPY, PET_BEEP_SAD, PET_BEEP_CLICK } pet_beep_t;
+typedef enum { PET_BEEP_ATTENTION, PET_BEEP_HAPPY, PET_BEEP_SAD, PET_BEEP_CLICK, PET_BEEP_LOW_BATTERY } pet_beep_t;
 /* Voice server (Settings page), pet_platform_t.load_server / save_server. */
 typedef enum {
     PET_SERVER_XIAOZHI,       /* xiaozhi.me (the cloud) */
@@ -80,8 +80,11 @@ typedef enum {
 typedef struct {
     int64_t (*now)(void);           /* unix seconds (wall clock, from RTC/SNTP) */
     int (*utc_offset_min)(void);    /* local time = now + offset */
-    size_t (*load)(void *buf, size_t len); /* bytes read, 0 if none */
-    void (*save)(const void *buf, size_t len);
+    /* Small saves by name ("pet2", "diary", "gift"; "pet" is only read: it is what
+     * releases up to 0.8 wrote, left alone so that going back to one still
+     * finds its pet). load returns the bytes read, 0 if none. */
+    size_t (*load)(const char *key, void *buf, size_t len);
+    void (*save)(const char *key, const void *buf, size_t len);
     void (*beep)(pet_beep_t kind);  /* optional */
     uint32_t (*random)(void);
     uint32_t idle_frame_ms;         /* idle animation period, 0 = 1000 */
@@ -113,6 +116,9 @@ typedef struct {
      * it cheap, and steady: a changing value redraws the e-paper). Returns a
      * pet_batt_state_t and sets *percent (0-100). NULL: no icon. */
     int (*battery)(int *percent);
+    /* optional: the owner wrapped the device as a gift; the parcel is on the
+     * screen. The device forgets the Wi-Fi and switches itself off. */
+    void (*gift_wrapped)(void);
     /* optional: the voice server (pet_server_t), and switching it: the device
      * saves the choice and restarts (the pet is saved first). NULL hides it. */
     int (*load_server)(void);
@@ -160,6 +166,23 @@ void pet_ui_set_status(const char *text);
  * When a new version is found the platform installs it and restarts instead. */
 void pet_ui_update_status(int status);
 void pet_ui_new_egg(void);
+/* The AI's emotion for what it is saying ("happy", "sad", "surprised"...), shown
+ * on the pet's face on the home screen. "neutral", unknown or NULL: its own mood. */
+void pet_ui_set_emotion(const char *emotion);
+/* While the voice is speaking, the mouth moves. */
+void pet_ui_set_speaking(bool speaking);
+/* Holiday mode, as from the options page. */
+void pet_ui_set_holiday(bool on);
+/* The clock was just set or corrected: a big step is not time the pet lived. */
+void pet_ui_clock_jumped(void);
+/* About to lose power: saves the pet and leaves a picture on the e-paper that
+ * says so (battery: because it is empty). Nothing changes on screen after. */
+void pet_ui_power_off(bool battery);
+/* Gift mode. set: the card's text, used when the owner wraps the device from the
+ * options page. active: wrapped and not opened yet: the parcel covers
+ * everything, notices wait behind it and nothing speaks. */
+void pet_ui_gift_set(const char *message, const char *from);
+bool pet_ui_gift_active(void);
 pet_t *pet_ui_pet(void);
 void pet_ui_save(void);
 

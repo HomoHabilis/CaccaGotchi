@@ -13,6 +13,7 @@
 #include <nvs.h>
 #include <sys/time.h>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <cstring>
@@ -31,7 +32,6 @@
 
 #define TAG "PetDisplay"
 #define NVS_NAMESPACE "caccagotchi"
-#define NVS_KEY "pet"
 // Wake word "off at night" hours (local time).
 #define CACCAGOTCHI_NIGHT_FROM_H 22
 #define CACCAGOTCHI_NIGHT_TO_H 7
@@ -45,23 +45,26 @@ int PlatformUtcOffset() { return 0; }
 uint32_t PlatformRandom() { return esp_random(); }
 void PlatformTalk() { Application::GetInstance().ToggleChatState(); }  // only sets an event bit
 
-size_t PlatformLoad(void* buf, size_t len) {
+// One NVS blob per key: "pet2", "diary", "gift" (and "pet", up to 0.8, only read).
+size_t PlatformLoad(const char* key, void* buf, size_t len) {
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return 0;
     size_t n = len;
-    esp_err_t err = nvs_get_blob(h, NVS_KEY, buf, &n);
+    esp_err_t err = nvs_get_blob(h, key, buf, &n);
     nvs_close(h);
     return err == ESP_OK ? n : 0;
 }
 
-void PlatformSave(const void* buf, size_t len) {
+void PlatformSave(const char* key, const void* buf, size_t len) {
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_blob(h, NVS_KEY, buf, len) == ESP_OK) nvs_commit(h);
+    esp_err_t err = nvs_set_blob(h, key, buf, len);
+    if (err == ESP_OK) err = nvs_commit(h);
+    if (err != ESP_OK) ESP_LOGE(TAG, "Saving \"%s\" (%u bytes): %s", key, (unsigned)len, esp_err_to_name(err));
     nvs_close(h);
 }
 
-// Screen language, kept apart from the pet blob (whose size is its format check).
+// Screen language, kept apart from the pet blob .
 int PlatformLoadLang() {
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return -1;
@@ -160,13 +163,15 @@ bool NightNow() {
 // Attention sound: the pet just started needing the owner (hungry, thirsty,
 // potty, sick, accident). pet_ui already skips it while the pet sleeps; here
 // it also stays quiet in the night hours and never plays over a conversation
-// or an update. Only this sound: button clicks and game sounds stay silent.
+// or an update. The low battery sound follows the same rules. Only these:
+// button clicks and game sounds stay silent.
 void PlatformBeep(pet_beep_t kind) {
-    if (kind != PET_BEEP_ATTENTION || NightNow()) return;
+    if ((kind != PET_BEEP_ATTENTION && kind != PET_BEEP_LOW_BATTERY) || NightNow()) return;
     auto& app = Application::GetInstance();
     if (app.GetDeviceState() != kDeviceStateIdle) return;
-    ESP_LOGI(TAG, "Attention beep");
-    app.GetAudioService().PlaySound(Lang::Sounds::OGG_EXCLAMATION);
+    bool battery = kind == PET_BEEP_LOW_BATTERY;
+    ESP_LOGI(TAG, "%s beep", battery ? "Low battery" : "Attention");
+    app.GetAudioService().PlaySound(battery ? Lang::Sounds::OGG_LOW_BATTERY : Lang::Sounds::OGG_EXCLAMATION);
 }
 
 int PlatformPower(pet_power_t* out) { return PetDisplay::get_power ? PetDisplay::get_power(out) : 0; }
@@ -223,6 +228,10 @@ void PlatformSaveServer(int server) {
 void PlatformCheckUpdate() {
     if (PetDisplay::check_update) PetDisplay::check_update();
     else pet_ui_update_status(PET_UPDATE_FAILED);
+}
+
+void PlatformGiftWrapped() {
+    if (PetDisplay::gift_wrapped) PetDisplay::gift_wrapped();
 }
 
 // Match `text` against an English template whose only placeholders are %s / %d, and on a
@@ -374,6 +383,8 @@ int (*PetDisplay::get_power)(pet_power_t* out) = nullptr;
 int (*PetDisplay::get_battery)(int* percent) = nullptr;
 void (*PetDisplay::reset_wifi)() = nullptr;
 void (*PetDisplay::check_update)() = nullptr;
+void (*PetDisplay::gift_wrapped)() = nullptr;
+void (*PetDisplay::on_clock_set)() = nullptr;
 PetDisplay* PetDisplay::instance_ = nullptr;
 
 void PetDisplay::ReportUpdateStatus(int status) {
@@ -394,6 +405,7 @@ bool PetDisplay::AutoListening() {
 }
 
 bool PetDisplay::VoiceAllowedNow() {
+    if (GiftActive()) return false;  // parcels do not listen
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
     if (caccagotchi_dev::WakeOverride() == 2) return voice_ready;
     if (caccagotchi_dev::WakeOverride() >= 0) return caccagotchi_dev::WakeOverride() == 1;
@@ -451,6 +463,7 @@ void PetDisplay::SetupUI() {
         .check_update = PlatformCheckUpdate,
         .version = esp_app_get_description()->version,
         .battery = PlatformBattery,
+        .gift_wrapped = PlatformGiftWrapped,
 #if CONFIG_CACCAGOTCHI_LOCAL_SERVER
         .load_server = PlatformLoadServer,
         .save_server = PlatformSaveServer,
@@ -462,6 +475,7 @@ void PetDisplay::SetupUI() {
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);
     lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
     pet_ui_create(screen, &platform);
+    Ota::set_clock = SetClock;
     tick_timer_ = lv_timer_create(TickCb, kTickMs, this);
 }
 
@@ -511,7 +525,7 @@ pet_result_t PetDisplay::Do(pet_action_t action, int arg, int arg2) {
 
 std::string PetDisplay::StatusJson() {
     DisplayLockGuard lock(this);
-    char buf[512];
+    char buf[640];
     pet_status_json(pet_ui_pet(), PlatformNow(), buf, sizeof buf);
     std::string json(buf);
     // Add what the owner just did from the menu, once, if it is recent.
@@ -531,8 +545,32 @@ std::string PetDisplay::StatusJson() {
     return json;
 }
 
+void PetDisplay::PowerOff(bool battery) {
+    DisplayLockGuard lock(this);
+    TickFast();
+    pet_ui_power_off(battery);
+}
+
+bool PetDisplay::GiftActive() { return instance_ != nullptr && pet_ui_gift_active(); }
+
+void PetDisplay::SetClock(const struct timeval& tv) {
+    {
+        // The lock keeps the pet from seeing the new time before it knows why.
+        DisplayLockGuard lock(instance_);
+        time_t before = time(nullptr);
+        settimeofday(&tv, nullptr);
+        long long step = (long long)tv.tv_sec - before;
+        ESP_LOGI(TAG, "Clock set, %+lld s", step);
+        // Daylight saving, a trip, or a clock chip that was off. (The first
+        // time after a start without a clock is already handled by the pet.)
+        if (before > 1577836800 && (step > 120 || step < -120)) pet_ui_clock_jumped();
+    }
+    if (on_clock_set) on_clock_set();
+}
+
 void PetDisplay::SetStatus(const char* status) {
     DisplayLockGuard lock(this);
+    pet_ui_set_speaking(status != nullptr && strcmp(status, Lang::Strings::SPEAKING) == 0);
     // "Standby" is the normal state: show the pet's name instead
     bool idle = status == nullptr || strcmp(status, Lang::Strings::STANDBY) == 0;
     TickFast();
@@ -557,7 +595,11 @@ void PetDisplay::ShowNotification(const std::string& notification, int duration_
 }
 
 bool PetDisplay::SetEmotion(const char* emotion) {
-    // The pet shows its own mood; XiaoZhi's emotions are not used yet.
+    // What the AI feels about what it says. Icon names ("gear", "download"...)
+    // and "neutral" leave the pet its own mood.
+    DisplayLockGuard lock(this);
+    TickFast();
+    pet_ui_set_emotion(emotion);
     return true;
 }
 
@@ -660,6 +702,41 @@ void PetDisplay::RegisterMcpTools(PetDisplay* display) {
                 "to me from the menu, so react to it.",
                 PropertyList(), [display](const PropertyList&) -> ReturnValue {
                     return display->StatusJson();
+                });
+    mcp.AddTool("self.pet.get_diary",
+                "Read my owner's poop diary (THEIR poops, not mine): how many in the last days, average "
+                "Bristol type and weight, and the latest entries with date and time. Use it when my owner "
+                "asks how their poops are going, this week or this month. Not medical advice.",
+                PropertyList({Property("days", kPropertyTypeInteger, 7, 1, 180)}),
+                [display](const PropertyList& properties) -> ReturnValue {
+                    DisplayLockGuard lock(display);
+                    std::string json(1536, '\0');  // too large for the task's stack
+                    int n = pet_diary_json(PlatformNow(), PlatformUtcOffset(), properties["days"].value<int>(),
+                                           json.data(), json.size());
+                    json.resize(n > 0 ? std::min<size_t>(n, json.size() - 1) : 0);
+                    return json;
+                });
+    mcp.AddTool("self.pet.holiday",
+                "Send me on holiday to grandma's (on=true) when my owner leaves or cannot look after me: time "
+                "stops for me, no hunger and no poops. on=false brings me home. Only when my owner asks.",
+                PropertyList({Property("on", kPropertyTypeBoolean)}),
+                [display](const PropertyList& properties) -> ReturnValue {
+                    DisplayLockGuard lock(display);
+                    display->TickFast();
+                    pet_ui_set_holiday(properties["on"].value<bool>());
+                    return std::string(pet_ui_pet()->holiday ? "{\"on_holiday\":true}" : "{\"on_holiday\":false}");
+                });
+    mcp.AddTool("self.gift.set_message",
+                "Write the card for when my owner gives me away as a gift (\"write the card...\"). It is shown "
+                "when the parcel is opened. message: at most 100 characters; from: who it is from, at most 20. "
+                "This does not wrap me: the owner does that on the options page.",
+                PropertyList({Property("message", kPropertyTypeString),
+                              Property("from", kPropertyTypeString, std::string())}),
+                [display](const PropertyList& properties) -> ReturnValue {
+                    DisplayLockGuard lock(display);
+                    pet_ui_gift_set(properties["message"].value<std::string>().c_str(),
+                                    properties["from"].value<std::string>().c_str());
+                    return std::string("{\"ok\":true,\"next\":\"options page, wrap as a gift\"}");
                 });
 }
 

@@ -76,13 +76,14 @@ static gimg_t scene_img, icon_img[ICON_COUNT][2], big_img, item_img[3], pet_img;
 
 typedef enum {
     SCR_HOME, SCR_FOOD, SCR_STATS, SCR_LOG, SCR_BRISTOL, SCR_GAME, SCR_ANIM, SCR_RESULT, SCR_GONE, SCR_NOTICE, SCR_WEIGHT, SCR_CONFIRM,
+    SCR_GIFT, SCR_CARD, SCR_OFF,
 } screen_t;
 
 /* Rows of the Stats screen, in BOOT order. The stats page has none (SET_STATS
  * shows it), language, volume and updates are on the settings page, the wake
- * word rows on the listening page, the battery has its own page, then the options page with
- * the two resets. Rows the platform does not offer are skipped. */
-typedef enum { SET_STATS, SET_LANG, SET_VOLUME, SET_UPDATE, SET_SERVER, SET_VOICE, SET_WAKE, SET_DOZE, SET_POWER, SET_NEW_EGG, SET_WIFI, SET_COUNT } set_item_t;
+ * word rows on the listening page, the battery has its own page, then the options page (holiday,
+ * new egg, gift, Wi-Fi reset). Rows the platform does not offer are skipped. */
+typedef enum { SET_STATS, SET_LANG, SET_VOLUME, SET_UPDATE, SET_SERVER, SET_VOICE, SET_WAKE, SET_DOZE, SET_POWER, SET_HOLIDAY, SET_NEW_EGG, SET_GIFT, SET_WIFI, SET_COUNT } set_item_t;
 
 typedef enum {
     ANIM_NONE, ANIM_EAT, ANIM_DRINK, ANIM_POTTY, ANIM_POTTY_FAIL, ANIM_FLUSH, ANIM_MEDICINE, ANIM_NO, ANIM_CHEER, ANIM_EAT_POOP,
@@ -93,11 +94,22 @@ static const char *const MENU_LABELS[PET_LANG_COUNT][ICON_COUNT] = {
     {"Feed", "Drink", "Potty", "Clean", "Play", "Medicine", "Stats", "Poop log"},
 };
 
+#define GIFT_MESSAGE_LEN 100
+#define GIFT_FROM_LEN    20
+
+/* Saved as "gift". Append only, like pet_t. */
+typedef struct {
+    uint8_t wrapped;
+    char message[GIFT_MESSAGE_LEN + 1];
+    char from[GIFT_FROM_LEN + 1];
+} gift_t;
+#define KIND_GIFT 0x31544647u /* "GFT1" */
+
 static struct {
     pet_platform_t pf;
     pet_t pet;
 
-    lv_obj_t *root, *top_left, *top_right, *attn, *batt, *batt_fill, *scene, *bubble, *bubble_label, *sel_label;
+    lv_obj_t *root, *top_left, *top_right, *attn, *batt, *batt_fill, *scene, *bubble, *bubble_label, *sel_label, *away, *away_label;
     lv_obj_t *cells[ICON_COUNT], *icons[ICON_COUNT];
     lv_obj_t *ov; /* full-screen overlay for menus */
     lv_obj_t *ov_rows[8];
@@ -131,10 +143,37 @@ static struct {
 
     char status[32];
 
+    /* the voice */
+    gfx_face_t emotion; /* FACE_AUTO: its own mood */
+    bool speaking;
+
+    /* gift: opening is the step of the unwrapping animation, 0 = not started */
+    gift_t gift;
+    int opening;
+    uint32_t opening_next;
+    char waiting_notice[320]; /* came while the parcel was on screen */
+
+    /* battery warnings: the last level warned about, 0 = none */
+    int batt_warned;
+    uint32_t batt_next;
+    bool batt_low;
+
+    /* no clock since power on: the pet lives on by the uptime */
+    bool guessing_time;
+    uint32_t guess_ms;
+    int64_t guess_from;
+    uint32_t start_ms; /* the first tick */
+    bool started;
+
+    /* diary page */
+    bool log_pet; /* the pet's poops instead of the owner's */
+    int log_page;
+
     /* Stats screen: the selected setting (set_item_t) and, on the confirm
      * screen, which reset is asked */
     int set_sel;
     int confirm_what;
+    bool confirm_home; /* asked from the home screen: go back there */
     int wake_mode;
     int doze_min;
     int volume;
@@ -151,7 +190,17 @@ static struct {
 
 /* ---------------------------------------------------------------- helpers */
 
-static int64_t now_s(void) { return ui.pf.now ? ui.pf.now() : 0; }
+static int64_t clock_s(void) { return ui.pf.now ? ui.pf.now() : 0; }
+
+static bool clock_ok(void) { return clock_s() >= PET_MIN_VALID_TIME; }
+
+/* The pet's time: the clock, or without one the time it last knew plus the time
+ * since then (see check_clock). */
+static int64_t now_s(void)
+{
+    if (ui.guessing_time) return ui.guess_from + (ui.now_ms - ui.guess_ms) / 1000;
+    return clock_s();
+}
 
 static uint32_t rnd(void) { return ui.pf.random ? ui.pf.random() : (uint32_t)lv_rand(0, 0x7FFFFFFF); }
 
@@ -201,10 +250,25 @@ static void invert_box(lv_obj_t *o, bool inv)
     }
 }
 
+static uint8_t save_buf[PET_SAVE_MAX];
+
 static void save(void)
 {
-    if (ui.pf.save) ui.pf.save(&ui.pet, sizeof(ui.pet));
+    size_t n = pet_save(&ui.pet, save_buf, sizeof save_buf);
+    if (ui.pf.save && n) ui.pf.save("pet2", save_buf, n);
     ui.last_save_ms = ui.now_ms;
+}
+
+static void save_diary(void)
+{
+    size_t n = pet_diary_save(save_buf, sizeof save_buf);
+    if (ui.pf.save && n) ui.pf.save("diary", save_buf, n);
+}
+
+static void save_gift(void)
+{
+    size_t n = pet_pack(KIND_GIFT, &ui.gift, sizeof ui.gift, save_buf, sizeof save_buf);
+    if (ui.pf.save && n) ui.pf.save("gift", save_buf, n);
 }
 
 /* Drop a multi-byte character that snprintf cut in half (Italian accents are 2 bytes). */
@@ -251,6 +315,7 @@ static void draw_scene(void)
     s.frame = ui.frame;
     s.night = is_night();
     s.crown = ui.pet.golden_poops >= 5;
+    s.away = ui.pet.holiday;
 
     pet_t shown = ui.pet;
     if (ui.screen == SCR_ANIM) {
@@ -305,6 +370,9 @@ static void draw_scene(void)
         s.look = ui.reveal ? ui.dir : 0;
         s.pet_x = 100;
         shown.floor_poops = 0;
+    } else {
+        s.face = ui.emotion;
+        s.talk = ui.speaking && (ui.frame & 1);
     }
     gfx_draw_scene(&scene_img.g, &shown, &s);
     gimg_changed(&scene_img, ui.scene);
@@ -315,10 +383,10 @@ static void draw_scene(void)
 static bool needs_attention(void)
 {
     const pet_t *p = &ui.pet;
-    if (p->stage == PET_STAGE_EGG || p->stage == PET_STAGE_GONE) return false;
+    if (p->stage == PET_STAGE_EGG || p->stage == PET_STAGE_GONE || p->holiday) return false;
     pet_mood_t m = pet_mood(p);
     return m == PET_MOOD_URGENT || m == PET_MOOD_SICK || m == PET_MOOD_HUNGRY || m == PET_MOOD_THIRSTY ||
-           p->floor_poops > 0;
+           p->floor_poops > 0 || (p->happiness < 20 && !p->asleep);
 }
 
 /* Battery icon left of the clock: an outline with a fill in quarters (so
@@ -363,6 +431,8 @@ static void update_top(void)
     if (batt_pct > 100) batt_pct = 100;
     if (!ui.status[0] && batt == PET_BATT_CHARGING)
         snprintf(buf, sizeof buf, PET_TR("In carica %d%%", "Charging %d%%"), batt_pct);
+    else if (!ui.status[0] && ui.batt_low)
+        snprintf(buf, sizeof buf, "%s", PET_TR("Caricami!", "Charge me!"));
     lv_label_set_text(ui.top_left, buf);
     update_battery(batt, batt_pct);
     int h, m;
@@ -370,7 +440,7 @@ static void update_top(void)
     /* dozing: the screen is not redrawn every minute, so a clock would show the
      * wrong time; the pet sleeps until a button wakes the device */
     if (ui.dozing) snprintf(buf, sizeof buf, "Zzz");
-    else if (now_s() < PET_MIN_VALID_TIME) snprintf(buf, sizeof buf, "--:--");
+    else if (!clock_ok()) snprintf(buf, sizeof buf, "--:--");
     else snprintf(buf, sizeof buf, "%02d:%02d", h, m);
     lv_label_set_text(ui.top_right, buf);
     if (needs_attention() && (ui.frame & 1)) lv_obj_remove_flag(ui.attn, LV_OBJ_FLAG_HIDDEN);
@@ -386,6 +456,17 @@ static void update_bar(void)
         lv_image_set_src(ui.icons[i], &icon_img[i][on].dsc);
     }
     lv_label_set_text(ui.sel_label, MENU_LABELS[pet_lang][ui.sel]);
+}
+
+static void update_away(void)
+{
+    if (ui.pet.holiday && ui.screen == SCR_HOME) {
+        lv_label_set_text(ui.away_label, PET_TR("SONO DALLA NONNA!\n\nQui il tempo è fermo.\nPWR: torna a casa",
+                                                "I'M AT GRANDMA'S!\n\nTime stands still.\nPWR: come home"));
+        lv_obj_remove_flag(ui.away, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(ui.away, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void show_home_widgets(bool show)
@@ -525,6 +606,7 @@ static bool set_available(int item)
         return ui.pf.load_wake_mode != NULL && ui.pf.load_doze_min != NULL &&
                (ui.wake_mode == PET_WAKE_AUTO || ui.wake_mode == PET_WAKE_AUTO_NIGHT_OFF);
     case SET_POWER: return ui.pf.power != NULL;
+    case SET_HOLIDAY: return ui.pet.stage != PET_STAGE_GONE;
     case SET_WIFI: return ui.pf.reset_wifi != NULL;
     default: return item >= 0 && item < SET_COUNT;
     }
@@ -547,24 +629,45 @@ static lv_obj_t *set_row(int y, const char *text, bool selected)
     return row;
 }
 
-/* Options page: start over with a new egg, forget the Wi-Fi. */
+/* Options page: holiday, new egg, gift, forget the Wi-Fi. The text explains
+ * the selected row. */
 static void show_options(void)
 {
     ui.screen = SCR_STATS;
     open_overlay(PET_TR("OPZIONI", "OPTIONS"));
-    lv_obj_t *l = mk_label(ui.ov, FONT_S,
-                           ui.pf.reset_wifi
-                               ? PET_TR("Nuovo uovo: ricomincia\nda capo con un pet\nnuovo.\n\n"
-                                        "Reset Wi-Fi: dimentica\nla rete e riapre\nl'hotspot di setup.\nIl pet resta.",
-                                        "New egg: start over\nwith a new pet.\n\n"
-                                        "Reset Wi-Fi: forget\nthe network and open\nthe setup hotspot.\nThe pet stays.")
-                               : PET_TR("Nuovo uovo: ricomincia\nda capo con un pet\nnuovo.",
-                                        "New egg: start over\nwith a new pet."));
+    const char *text;
+    switch (ui.set_sel) {
+    case SET_HOLIDAY:
+        text = ui.pet.holiday ? PET_TR("Sono dalla nonna. Qui\nè tutto fermo finché\nnon mi fai tornare.",
+                                       "I'm at grandma's. All\nstands still until you\nbring me home.")
+                              : PET_TR("Parti? Mandami dalla\nnonna: niente fame,\nniente cacche, il\ntempo si ferma.",
+                                       "Going away? Send me to\ngrandma's: no hunger,\nno poops, time stands\nstill.");
+        break;
+    case SET_NEW_EGG:
+        text = PET_TR("Ricomincia da capo\ncon un pet nuovo. Il\ntuo diario resta.", "Start over with a new\npet. Your diary stays.");
+        break;
+    case SET_GIFT:
+        text = PET_TR("Incarta il dispositivo:\nchi lo riceve trova un\npacco da scartare e il\ntuo biglietto. Il testo\ndettalo a voce: \"scrivi\nil biglietto...\"",
+                      "Wrap the device: whoever\ngets it finds a parcel\nto open and your card.\nDictate the text: \"write\nthe gift card...\"");
+        break;
+    default:
+        text = PET_TR("Dimentica la rete e\nriapre l'hotspot di\nsetup. Il pet resta.", "Forget the network and\nopen the setup hotspot.\nThe pet stays.");
+        break;
+    }
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, text);
     lv_obj_set_pos(l, 6, 28);
-    int nrows = ui.pf.reset_wifi ? 2 : 1;
-    int y = 145 + 20 * (2 - nrows);
-    set_row(y, PET_TR("Nuovo uovo", "New egg"), ui.set_sel == SET_NEW_EGG);
-    if (ui.pf.reset_wifi) set_row(y + 20, "Reset Wi-Fi", ui.set_sel == SET_WIFI);
+    static const int items[] = {SET_HOLIDAY, SET_NEW_EGG, SET_GIFT, SET_WIFI};
+    int y = 165;
+    for (int i = 3; i >= 0; i--) {
+        if (!set_available(items[i])) continue;
+        const char *name = items[i] == SET_HOLIDAY ? (ui.pet.holiday ? PET_TR("Torna dalla vacanza", "Back from holiday")
+                                                                     : PET_TR("Vacanza dalla nonna", "Holiday at grandma's"))
+                           : items[i] == SET_NEW_EGG ? PET_TR("Nuovo uovo", "New egg")
+                           : items[i] == SET_GIFT    ? PET_TR("Incarta come regalo", "Wrap as a gift")
+                                                     : "Reset Wi-Fi";
+        set_row(y, name, ui.set_sel == items[i]);
+        y -= 20;
+    }
     hint(PET_TR("BOOT avanti PWR scegli", "BOOT next  PWR choose"));
 }
 
@@ -720,7 +823,7 @@ static void show_stats(void)
     }
     if (ui.set_sel == SET_WAKE || ui.set_sel == SET_DOZE) { show_listening(); return; }
     if (ui.set_sel == SET_POWER) { show_power(); return; }
-    if (ui.set_sel >= SET_NEW_EGG) { show_options(); return; }
+    if (ui.set_sel >= SET_HOLIDAY) { show_options(); return; }
     ui.screen = SCR_STATS;
     const pet_t *p = &ui.pet;
     open_overlay(PET_TR("STATO", "STATS"));
@@ -739,82 +842,143 @@ static void show_stats(void)
     hint(PET_TR("BOOT avanti", "BOOT next"));
 }
 
-/* Confirmation before a reset: "No" is selected first, so a stray PWR press
- * changes nothing. */
+static const char *gift_message(void)
+{
+    return ui.gift.message[0] ? ui.gift.message
+                              : PET_TR("Un regalo per te! Prenditi cura di me: io mi prendo cura della tua cacca.",
+                                       "A gift for you! Take care of me: I take care of your poop.");
+}
+
+/* Confirmation before something big: "No" is selected first, so a stray PWR
+ * press changes nothing. */
 static void show_confirm(void)
 {
     ui.screen = SCR_CONFIRM;
-    bool egg = ui.confirm_what == SET_NEW_EGG;
-    if (ui.confirm_what == SET_SERVER) {
-        bool to_local = ui.server == PET_SERVER_XIAOZHI;
-        open_overlay(PET_TR("CAMBIO SERVER?", "SWITCH SERVER?"));
-        lv_obj_t *l = mk_label(ui.ov, FONT_S,
-                               to_local ? PET_TR("Parlo col server sul\nMac di casa e mi\nriavvio. Se non lo\ntrovo, uso XiaoZhi.",
-                                                 "I talk to the server\non the home Mac and\nrestart. If I can't\nfind it, XiaoZhi.")
-                                        : PET_TR("Torno a XiaoZhi (il\ncloud) e mi riavvio.",
-                                                 "Back to XiaoZhi (the\ncloud), and restart."));
-        lv_obj_set_pos(l, 6, 28);
-        menu_row(140, 20, PET_TR("No, indietro", "No, go back"), NULL);
-        menu_row(162, 20, to_local ? PET_TR("Sì, Mac locale", "Yes, local Mac") : PET_TR("Sì, XiaoZhi", "Yes, XiaoZhi"), NULL);
-        menu_highlight();
-        hint(PET_TR("BOOT avanti  PWR ok", "BOOT next   PWR ok"));
-        return;
-    }
-    open_overlay(egg ? PET_TR("NUOVO UOVO?", "NEW EGG?") : PET_TR("RESET WI-FI?", "RESET WI-FI?"));
-    char buf[160];
-    if (egg)
+    char buf[320];
+    const char *title, *yes;
+    switch (ui.confirm_what) {
+    case SET_NEW_EGG:
+        title = PET_TR("NUOVO UOVO?", "NEW EGG?");
+        yes = PET_TR("Sì, nuovo uovo", "Yes, new egg");
         snprintf(buf, sizeof buf,
-                 PET_TR("%s se ne va per\nsempre, con diario e\ncacche d'oro. Al suo\nposto arriva un uovo.",
-                        "%s goes away for\ngood, with the poop\nlog and golden poops.\nAn egg takes its place."),
+                 PET_TR("%s se ne va per sempre, con le sue cacche d'oro. Al suo posto arriva un uovo.\n\n"
+                        "Il diario delle tue cacche resta.",
+                        "%s goes away for good, with its golden poops. An egg takes its place.\n\n"
+                        "The diary of your poops stays."),
                  ui.pet.name);
-    else
+        break;
+    case SET_HOLIDAY:
+        title = ui.pet.holiday ? PET_TR("TORNO A CASA?", "COME HOME?") : PET_TR("VACANZA?", "HOLIDAY?");
+        yes = ui.pet.holiday ? PET_TR("Sì, torna!", "Yes, come home!") : PET_TR("Sì, dalla nonna", "Yes, to grandma's");
         snprintf(buf, sizeof buf, "%s",
-                 PET_TR("Dimentico la rete e\nmi riavvio. Poi col\ntelefono collegati\nall'hotspot e scegli\nla nuova rete.",
-                        "I forget the network\nand restart. Then join\nmy hotspot with your\nphone and pick the\nnew network."));
+                 ui.pet.holiday ? PET_TR("La nonna mi ha viziato, ma sono pronto. Il tempo riparte.",
+                                         "Grandma spoiled me, but I'm ready. Time starts again.")
+                                : PET_TR("Il tempo si ferma finché non mi fai tornare. Il tuo diario funziona lo stesso.",
+                                         "Time stands still until you bring me home. Your diary still works."));
+        break;
+    case SET_GIFT:
+        title = PET_TR("INCARTO?", "WRAP IT?");
+        yes = PET_TR("Sì, incarta", "Yes, wrap it");
+        snprintf(buf, sizeof buf,
+                 PET_TR("Uovo nuovo, diario vuoto, Wi-Fi dimenticato, poi mi spengo. Biglietto:\n\n\"%s\"%s%s",
+                        "New egg, empty diary, Wi-Fi forgotten, then I switch off. The card:\n\n\"%s\"%s%s"),
+                 gift_message(), ui.gift.from[0] ? "\n- " : "", ui.gift.from);
+        break;
+    case SET_SERVER: {
+        bool to_local = ui.server == PET_SERVER_XIAOZHI;
+        title = PET_TR("CAMBIO SERVER?", "SWITCH SERVER?");
+        yes = to_local ? PET_TR("Sì, Mac locale", "Yes, local Mac") : PET_TR("Sì, XiaoZhi", "Yes, XiaoZhi");
+        snprintf(buf, sizeof buf, "%s",
+                 to_local ? PET_TR("Parlo col server sul Mac di casa e mi riavvio. Se non lo trovo, uso XiaoZhi.",
+                                   "I talk to the server on the home Mac and restart. If I can't find it, XiaoZhi.")
+                          : PET_TR("Torno a XiaoZhi (il cloud) e mi riavvio.", "Back to XiaoZhi (the cloud), and restart."));
+        break;
+    }
+    default:
+        title = PET_TR("RESET WI-FI?", "RESET WI-FI?");
+        yes = PET_TR("Sì, reset Wi-Fi", "Yes, reset Wi-Fi");
+        snprintf(buf, sizeof buf, "%s",
+                 PET_TR("Dimentico la rete e mi riavvio. Poi col telefono collegati all'hotspot e scegli la nuova rete.",
+                        "I forget the network and restart. Then join my hotspot with your phone and pick the new network."));
+        break;
+    }
+    open_overlay(title);
     lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
-    lv_obj_set_pos(l, 6, 28);
+    lv_obj_set_width(l, W - 12);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_pos(l, 6, 26);
     menu_row(140, 20, PET_TR("No, indietro", "No, go back"), NULL);
-    menu_row(162, 20, egg ? PET_TR("Sì, nuovo uovo", "Yes, new egg") : PET_TR("Sì, reset Wi-Fi", "Yes, reset Wi-Fi"), NULL);
+    menu_row(162, 20, yes, NULL);
     menu_highlight();
     hint(PET_TR("BOOT avanti  PWR ok", "BOOT next   PWR ok"));
 }
 
+/* The diary: the owner's poops, with the last week summed up, or the pet's.
+ * The rows are in this order (ui.msel). */
+enum { LOG_ADD, LOG_OLDER, LOG_WHOSE, LOG_BACK };
+#define LOG_LINES 6
+
 static void show_log(void)
 {
     ui.screen = SCR_LOG;
-    ui.msel = 0;
     const pet_t *p = &ui.pet;
-    open_overlay(PET_TR("DIARIO", "POOP LOG"));
-    int64_t t = now_s();
-    char buf[48];
-    int n = p->log_count < 7 ? p->log_count : 7;
-    if (!n) {
+    open_overlay(ui.log_pet ? PET_TR("CACCHE PET", "PET'S POOPS") : PET_TR("TUO DIARIO", "YOUR DIARY"));
+    int total = ui.log_pet ? p->log_count : pet_diary_count();
+    if (ui.log_page * LOG_LINES >= total) ui.log_page = 0;
+    char buf[64];
+    if (!total) {
         lv_obj_t *l = mk_label(ui.ov, FONT_S, PET_TR("Ancora niente.\nIl meglio deve\nancora venire.", "Nothing yet.\nThe best is\nyet to come."));
-        lv_obj_set_pos(l, 8, 30);
-    }
-    for (int i = 0; i < n; i++) {
-        const pet_poop_t *e = pet_log_get(p, i);
-        int64_t ago = t - e->time;
-        char when[12];
-        if (ago < 86400) {
-            int h, m;
-            local_hm(e->time, &h, &m);
-            snprintf(when, sizeof when, "%02d:%02d", h, m);
+        lv_obj_set_pos(l, 8, 40);
+    } else {
+        if (ui.log_pet) {
+            snprintf(buf, sizeof buf, PET_TR("D'oro: %u  Incidenti: %u", "Golden: %u  Accidents: %u"),
+                     (unsigned)p->golden_poops, (unsigned)p->accidents);
         } else {
-            snprintf(when, sizeof when, PET_TR("%2dgg fa", "%2dd ago"), (int)(ago / 86400));
+            pet_diary_stats_t s;
+            pet_diary_stats(now_s(), 7, &s);
+            if (s.count) snprintf(buf, sizeof buf, PET_TR("7 giorni: %d, media T%d.%d", "7 days: %d, average T%d.%d"),
+                                  s.count, s.avg_type_x10 / 10, s.avg_type_x10 % 10);
+            else snprintf(buf, sizeof buf, "%s", PET_TR("7 giorni: nessuna", "7 days: none"));
         }
-        static const char *where[PET_LANG_COUNT][3] = {{"vaso", "terra", "tu"}, {"potty", "floor", "you"}};
-        char weight[8] = "";
-        if (e->weight_hg) snprintf(weight, sizeof weight, "%dg", e->weight_hg * 100);
-        snprintf(buf, sizeof buf, "%-7s T%d %-5s %-5s%s", when, e->bristol, weight, where[pet_lang][e->where % 3],
-                 e->bristol == 4 && e->where == PET_POOP_TOILET ? " *" : "");
         lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
-        lv_obj_set_pos(l, 6, 26 + i * 12);
+        lv_obj_set_pos(l, 6, 24);
     }
-    menu_row(118, 24, PET_TR("Segna cacca", "Log my poop"), NULL);
-    menu_row(146, 24, PET_TR("Indietro", "Back"), NULL);
+    for (int i = 0; i < LOG_LINES; i++) {
+        int idx = ui.log_page * LOG_LINES + i;
+        if (idx >= total) break;
+        const pet_poop_t *pp = ui.log_pet ? pet_log_get(p, idx) : NULL;
+        const pet_diary_entry_t *e = ui.log_pet ? NULL : pet_diary_get(idx);
+        int64_t t = pp ? pp->time : (int64_t)e->time;
+        char when[24] = "--/-- --:--";
+        if (t >= PET_MIN_VALID_TIME) {
+            int y, mo, d, h, m;
+            pet_local_date(t, ui.pet.utc_offset_min, &y, &mo, &d, &h, &m);
+            snprintf(when, sizeof when, "%02d/%02d %02d:%02d", d, mo, h, m);
+        }
+        char last[16] = "";
+        if (pp) snprintf(last, sizeof last, "%s%s", pp->where == PET_POOP_FLOOR ? PET_TR("terra", "floor") : PET_TR("vaso", "potty"),
+                         pp->golden ? " *" : "");
+        else if (e->weight_hg) snprintf(last, sizeof last, "%d g", e->weight_hg * 100);
+        snprintf(buf, sizeof buf, "%s  T%d %s", when, pp ? pp->bristol : e->bristol, last);
+        lv_obj_t *l = mk_label(ui.ov, FONT_S, buf);
+        lv_obj_set_pos(l, 6, 37 + i * 11);
+    }
+    menu_row(105, 19, PET_TR("Segna la mia", "Log mine"), NULL);
+    snprintf(buf, sizeof buf, PET_TR("Più vecchie (%d/%d)", "Older (%d/%d)"), ui.log_page + 1,
+             total ? (total + LOG_LINES - 1) / LOG_LINES : 1);
+    menu_row(125, 19, buf, NULL);
+    menu_row(145, 19, ui.log_pet ? PET_TR("Il tuo diario", "Your diary") : PET_TR("Cacche del pet", "Pet's poops"), NULL);
+    menu_row(165, 19, PET_TR("Indietro", "Back"), NULL);
     menu_highlight();
     hint(PET_TR("BOOT avanti  PWR ok", "BOOT next   PWR ok"));
+}
+
+static void open_log(void)
+{
+    ui.msel = LOG_ADD;
+    ui.log_page = 0;
+    ui.log_pet = false;
+    show_log();
 }
 
 static void draw_bristol_big(int type, int scale)
@@ -921,7 +1085,7 @@ static void show_gone(void)
     ui.screen = SCR_GONE;
     open_overlay(NULL);
     gfx_clear(&pet_img.g, GFX_WHITE);
-    gfx_draw_pet(&pet_img.g, 36, 64, 0, FACE_HAPPY, 0, PET_STAGE_KID);
+    gfx_draw_pet(&pet_img.g, 36, 64, 0, FACE_HAPPY, false, 0, PET_STAGE_KID);
     gimg_changed(&pet_img, NULL);
     lv_obj_t *im = lv_image_create(ui.ov);
     lv_image_set_src(im, &pet_img.dsc);
@@ -937,6 +1101,91 @@ static void show_gone(void)
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 124);
     hint(PET_TR("PWR: nuovo uovo", "PWR: new egg"));
+}
+
+/* What stays on the e-paper once the power is gone. */
+static void show_off(bool battery)
+{
+    ui.screen = SCR_OFF;
+    open_overlay(battery ? PET_TR("SCARICO!", "NO BATTERY") : PET_TR("SPENTO", "SWITCHED OFF"));
+    gfx_clear(&pet_img.g, GFX_WHITE);
+    if (ui.pet.stage == PET_STAGE_EGG) gfx_draw_egg(&pet_img.g, 36, 66, 0);
+    else if (ui.pet.stage != PET_STAGE_GONE && !ui.pet.holiday)
+        gfx_draw_pet(&pet_img.g, 36, 66, 0, FACE_SLEEP, false, 0, ui.pet.stage);
+    gimg_changed(&pet_img, NULL);
+    lv_obj_t *im = lv_image_create(ui.ov);
+    lv_image_set_src(im, &pet_img.dsc);
+    lv_obj_align(im, LV_ALIGN_TOP_MID, 0, 28);
+    lv_obj_t *l = mk_label(ui.ov, FONT_S,
+                           battery ? PET_TR("Mettimi in carica e\naccendimi con PWR.\n\nIntanto dormo: per me\nil tempo si ferma.",
+                                            "Charge me, then switch\nme on with PWR.\n\nI sleep meanwhile: time\nstands still for me.")
+                                   : PET_TR("Accendimi con PWR.\n\nIntanto dormo: per me\nil tempo si ferma.",
+                                            "Switch me on with PWR.\n\nI sleep meanwhile: time\nstands still for me."));
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 116);
+}
+
+/* ---------------------------------------------------------------- gift */
+
+#define OPENING_STEPS 6
+#define OPENING_MS    700
+
+static void show_gift(void)
+{
+    ui.screen = SCR_GIFT;
+    open_overlay(NULL);
+    int st = ui.opening;
+    gfx_clear(&scene_img.g, GFX_WHITE);
+    gfx_draw_parcel(&scene_img.g, 100, 112, st == 1 || st == 3 ? -1 : st == 2 || st == 4 ? 1 : 0, st >= 5 ? 14 : 0);
+    if (st >= 5) gfx_draw_sparkles(&scene_img.g);
+    gimg_changed(&scene_img, NULL);
+    lv_obj_t *im = lv_image_create(ui.ov);
+    lv_image_set_src(im, &scene_img.dsc);
+    lv_obj_set_pos(im, 0, 26);
+    lv_obj_t *l = mk_label(ui.ov, FONT_L, st ? (st >= 5 ? PET_TR("Oooh!", "Oooh!") : "...") : PET_TR("PER TE!", "FOR YOU!"));
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 8);
+    /* also what it says while switched off in its box */
+    l = mk_label(ui.ov, FONT_S, st ? "" : PET_TR("Accendimi (PWR), poi\npremi un tasto\nper scartarmi", "Switch me on (PWR),\nthen press a button\nto open me"));
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 162);
+}
+
+static void show_card(void)
+{
+    ui.screen = SCR_CARD;
+    open_overlay(NULL);
+    lv_obj_t *card = mk_box(ui.ov, 8, 8, W - 16, H - 32);
+    lv_obj_set_style_border_width(card, 2, 0);
+    lv_obj_set_style_border_color(card, lv_color_black(), 0);
+    lv_obj_set_style_radius(card, 8, 0);
+    /* a short message fits in the big letters */
+    const char *msg = gift_message();
+    lv_obj_t *l = mk_label(card, strlen(msg) <= 60 ? FONT_L : FONT_S, msg);
+    lv_obj_set_width(l, W - 36);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(l, 4, 0);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, ui.gift.from[0] ? -14 : 0);
+    if (ui.gift.from[0]) {
+        l = mk_label(card, FONT_S, ui.gift.from);
+        lv_obj_align(l, LV_ALIGN_BOTTOM_RIGHT, -12, -12);
+    }
+    hint(PET_TR("un tasto: comincia", "any button: start"));
+}
+
+/* Everything of the giver's goes; the parcel is saved last, so that a power cut
+ * on the way never leaves half a gift. */
+static void wrap_gift(void)
+{
+    pet_init(&ui.pet, "Cacca", now_s(), rnd());
+    save();
+    pet_diary_clear();
+    save_diary();
+    ui.gift.wrapped = 1;
+    save_gift();
+    ui.opening = 0;
+    show_gift();
+    if (ui.pf.gift_wrapped) ui.pf.gift_wrapped();
 }
 
 /* ---------------------------------------------------------------- game */
@@ -1090,7 +1339,8 @@ static pet_result_t run_action(pet_action_t a, int arg, int arg2)
         case PET_ACT_MEDICINE: an = ANIM_MEDICINE; break;
         case PET_ACT_PLAY: an = ANIM_CHEER; break;
         case PET_ACT_LOG_POOP:
-            an = ui.pet.stage == PET_STAGE_EGG || ui.pet.stage == PET_STAGE_GONE ? ANIM_CHEER : ANIM_EAT_POOP;
+            save_diary();
+            an = ui.pet.holiday || ui.pet.stage == PET_STAGE_EGG || ui.pet.stage == PET_STAGE_GONE ? ANIM_CHEER : ANIM_EAT_POOP;
             break;
         default: break;
         }
@@ -1107,6 +1357,11 @@ static pet_result_t run_action(pet_action_t a, int arg, int arg2)
 
 static void go_home(void)
 {
+    if (ui.screen == SCR_OFF) return; /* the power is about to go */
+    if (ui.gift.wrapped) {
+        show_gift();
+        return;
+    }
     close_overlay();
     ui.screen = ui.pet.stage == PET_STAGE_GONE ? SCR_GONE : SCR_HOME;
     if (ui.screen == SCR_GONE) {
@@ -1114,6 +1369,7 @@ static void go_home(void)
         return;
     }
     show_home_widgets(true);
+    update_away();
     lv_obj_set_y(ui.sel_label, LABEL_Y);
     update_bar();
     update_top();
@@ -1124,6 +1380,13 @@ static void activate(int item)
 {
     if (ui.pet.stage == PET_STAGE_EGG && item != ICON_STATS && item != ICON_LOG) {
         say(PET_TR("Shh... l'uovo sta\nper schiudersi!", "Shh... the egg is\nabout to hatch!"), 0);
+        return;
+    }
+    if (ui.pet.holiday && item != ICON_STATS && item != ICON_LOG) {
+        ui.confirm_what = SET_HOLIDAY;
+        ui.confirm_home = true;
+        ui.msel = 0;
+        show_confirm();
         return;
     }
     switch (item) {
@@ -1151,7 +1414,7 @@ static void activate(int item)
         if (ui.update_status != PET_UPDATE_CHECKING) ui.update_status = PET_UPDATE_IDLE;
         show_stats();
         break;
-    case ICON_LOG: show_log(); break;
+    case ICON_LOG: open_log(); break;
     default: break;
     }
 }
@@ -1167,6 +1430,13 @@ static const char *event_text(pet_event_t e)
     case PET_EV_SICK: return PET_TR("Non mi sento\nmolto bene...", "I don't feel\nso good...");
     case PET_EV_HUNGRY: return PET_TR("Ho fame!", "I'm hungry!");
     case PET_EV_THIRSTY: return PET_TR("Acqua, per favore!", "Water please!");
+    case PET_EV_BORED: return PET_TR("Mi annoio...\nGiochiamo?", "I'm bored...\nShall we play?");
+    case PET_EV_BACK: {
+        int h = (int)(pet_away_secs() / 3600);
+        if (h < 48) snprintf(buf, sizeof buf, PET_TR("Rieccomi! Ho dormito\n%d ore.", "I'm back! I slept\n%d hours."), h);
+        else snprintf(buf, sizeof buf, PET_TR("Rieccomi! Ho dormito\n%d giorni.", "I'm back! I slept\n%d days."), h / 24);
+        return buf;
+    }
     case PET_EV_FELL_ASLEEP: return PET_TR("Buonanotte...", "Good night...");
     case PET_EV_WOKE_UP: return PET_TR("Buongiorno!", "Good morning!");
     default: return NULL;
@@ -1186,10 +1456,58 @@ static void handle_events(void)
         }
         /* never while the pet sleeps (the platform also keeps quiet at night) */
         if ((e == PET_EV_NEEDS_POTTY || e == PET_EV_ACCIDENT || e == PET_EV_SICK || e == PET_EV_HUNGRY ||
-             e == PET_EV_THIRSTY) && !ui.pet.asleep)
+             e == PET_EV_THIRSTY || e == PET_EV_BORED) && !ui.pet.asleep)
             beep(PET_BEEP_ATTENTION);
         if (e == PET_EV_HATCHED || e == PET_EV_GREW) beep(PET_BEEP_HAPPY);
         if (ui.screen == SCR_HOME) say(event_text(e), 3500);
+    }
+}
+
+/* The battery, looked at every few seconds: a bubble and a sound when it gets
+ * low, once at each level, and "Charge me!" in the top bar until charged. */
+#define BATT_CHECK_MS 5000
+
+static void check_battery(void)
+{
+    static const int levels[] = {15, 5};
+    if (!ui.pf.battery || (int32_t)(ui.now_ms - ui.batt_next) < 0) return;
+    ui.batt_next = ui.now_ms + BATT_CHECK_MS;
+    int pct = 0;
+    int state = ui.pf.battery(&pct);
+    bool low = state == PET_BATT_DISCHARGING && pct <= levels[0];
+    if (low != ui.batt_low) {
+        ui.batt_low = low;
+        ui.dirty = true;
+    }
+    if (!low) {
+        ui.batt_warned = 0;
+        return;
+    }
+    int level = pct <= levels[1] ? levels[1] : levels[0];
+    if ((ui.batt_warned && level >= ui.batt_warned) || ui.screen != SCR_HOME || ui.bubble_until) return;
+    ui.batt_warned = level;
+    char buf[64];
+    snprintf(buf, sizeof buf, PET_TR("Ho la batteria al %d%%!\nMi metti in carica?", "My battery is at %d%%!\nCharge me, please?"), pct);
+    say(buf, 8000);
+    beep(PET_BEEP_LOW_BATTERY);
+}
+
+/* Without Wi-Fi or a clock chip that knows the time, the clock may never be set:
+ * after a minute the pet lives on from the time it last knew. Once the real time
+ * arrives it continues from there. */
+#define CLOCK_WAIT_MS 60000
+
+static void check_clock(void)
+{
+    if (clock_ok()) {
+        if (ui.guessing_time) {
+            ui.guessing_time = false;
+            pet_clock_jumped();
+        }
+    } else if (!ui.guessing_time && ui.now_ms - ui.start_ms >= CLOCK_WAIT_MS && ui.pet.last_update >= PET_MIN_VALID_TIME) {
+        ui.guess_from = ui.pet.last_update;
+        ui.guess_ms = ui.now_ms;
+        ui.guessing_time = true;
     }
 }
 
@@ -1197,6 +1515,7 @@ static void handle_events(void)
 
 void pet_ui_button(pet_button_t btn, pet_press_t press)
 {
+    if (ui.screen == SCR_OFF) return;
     ui.last_input_ms = ui.now_ms;
     /* a button wakes the device (the platform clears dozing too) */
     if (ui.dozing) pet_ui_set_dozing(false);
@@ -1226,7 +1545,9 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         break;
     case SCR_LOG:
         if (boot && click) { ui.msel = (ui.msel + 1) % ui.ov_nrows; menu_highlight(); }
-        else if (boot || ui.msel == 1) go_home();
+        else if (boot || ui.msel == LOG_BACK) go_home();
+        else if (ui.msel == LOG_OLDER) { ui.log_page++; show_log(); }
+        else if (ui.msel == LOG_WHOSE) { ui.log_pet = !ui.log_pet; ui.log_page = 0; show_log(); }
         else { ui.bristol = 4; show_bristol_picker(); }
         break;
     case SCR_BRISTOL:
@@ -1281,9 +1602,12 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
             show_stats();
             break;
         case SET_SERVER:
+        case SET_HOLIDAY:
         case SET_NEW_EGG:
+        case SET_GIFT:
         case SET_WIFI:
             ui.confirm_what = ui.set_sel;
+            ui.confirm_home = false;
             ui.msel = 0;
             show_confirm();
             break;
@@ -1297,7 +1621,11 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         break;
     case SCR_CONFIRM:
         if (boot && click) { ui.msel = (ui.msel + 1) % ui.ov_nrows; menu_highlight(); break; }
-        if (boot || ui.msel == 0) { show_stats(); break; }
+        if (boot || ui.msel == 0) {
+            if (ui.confirm_home) go_home();
+            else show_stats();
+            break;
+        }
         if (ui.confirm_what == SET_NEW_EGG) {
             pet_ui_new_egg();
         } else if (ui.confirm_what == SET_SERVER) {
@@ -1306,12 +1634,29 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
             close_overlay();
             ui.screen = SCR_HOME;
             ui.pf.save_server(to);
+        } else if (ui.confirm_what == SET_HOLIDAY) {
+            pet_ui_set_holiday(!ui.pet.holiday);
+        } else if (ui.confirm_what == SET_GIFT) {
+            wrap_gift();
         } else {
             save(); /* the pet stays: keep it as it is now */
             close_overlay();
             ui.screen = SCR_HOME;
             ui.pf.reset_wifi();
         }
+        break;
+    case SCR_GIFT:
+        if (!ui.opening) {
+            ui.opening = 1;
+            ui.opening_next = ui.now_ms + OPENING_MS;
+            show_gift();
+        }
+        break;
+    case SCR_CARD:
+        ui.gift.wrapped = 0;
+        save_gift();
+        pet_ui_new_egg(); /* laid now, not when it was wrapped */
+        if (ui.waiting_notice[0]) pet_ui_notice(ui.waiting_notice);
         break;
     case SCR_RESULT:
     default:
@@ -1325,6 +1670,8 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
  * those brings the normal pace back at once, and events still draw right away. */
 #define QUIET_AFTER_MS 120000
 #define QUIET_FRAME_MS 20000
+/* The mouth while it speaks: a partial e-paper refresh takes ~0.6 s. */
+#define TALK_FRAME_MS 900
 
 static uint32_t last_active_ms;
 static bool quiet_now;
@@ -1346,6 +1693,8 @@ static uint32_t visible_sig(void)
     s = s * 31u + (uint32_t)pet_mood(p);
     s = s * 31u + p->floor_poops;
     s = s * 31u + p->asleep;
+    s = s * 31u + p->holiday;
+    s = s * 31u + ui.batt_low;
     s = s * 31u + needs_attention();
     s = s * 31u + (p->golden_poops >= 5);
     s = s * 31u + is_night();
@@ -1375,6 +1724,9 @@ int pet_ui_screen_kind(void)
     case SCR_HOME:
     case SCR_ANIM: return 0;
     case SCR_GAME: return 1;
+    case SCR_GIFT:
+        if (ui.opening) return 0; /* no full refresh between its frames */
+        return 2;
     default: return 2;
     }
 }
@@ -1382,6 +1734,21 @@ int pet_ui_screen_kind(void)
 void pet_ui_tick(uint32_t ms)
 {
     ui.now_ms = ms;
+    if (!ui.started) {
+        ui.started = true;
+        ui.start_ms = ms;
+    }
+    if (ui.screen == SCR_OFF) return;
+    if (ui.gift.wrapped) { /* the egg inside waits */
+        if (ui.screen == SCR_GIFT && ui.opening && (int32_t)(ms - ui.opening_next) >= 0) {
+            ui.opening_next = ms + OPENING_MS;
+            if (++ui.opening < OPENING_STEPS) show_gift();
+            else show_card();
+        }
+        return;
+    }
+    check_clock();
+    check_battery();
     int64_t t = now_s();
     if (ui.pf.utc_offset_min) ui.pet.utc_offset_min = (int16_t)ui.pf.utc_offset_min();
     pet_update(&ui.pet, t);
@@ -1402,6 +1769,7 @@ void pet_ui_tick(uint32_t ms)
     }
 
     uint32_t period = ui.pf.idle_frame_ms ? ui.pf.idle_frame_ms : 1000;
+    if (ui.speaking && ui.screen == SCR_HOME) period = TALK_FRAME_MS;
     bool active = ui.screen != SCR_HOME || ui.status[0] || ui.bubble_until || !last_active_ms;
     if (active) last_active_ms = ms ? ms : 1;
     /* Quiet QUIET_AFTER_MS after the last activity or button, not after both
@@ -1432,6 +1800,10 @@ void pet_ui_tick(uint32_t ms)
 
 pet_result_t pet_ui_do(pet_action_t action, int arg, int arg2)
 {
+    if (ui.gift.wrapped || ui.screen == SCR_OFF) {
+        pet_result_t r = {PET_INVALID, 0, false, ""};
+        return r;
+    }
     ui.acted_pending = false; /* a voice command replaces a pending menu reaction */
     if (action == PET_ACT_PLAY) {
         pet_result_t r = pet_do(&ui.pet, PET_ACT_PLAY, arg, now_s());
@@ -1446,12 +1818,19 @@ pet_result_t pet_ui_do(pet_action_t action, int arg, int arg2)
 
 void pet_ui_say(const char *text, uint32_t ms)
 {
+    if (ui.gift.wrapped || ui.screen == SCR_OFF) return;
     if (ui.screen != SCR_HOME) go_home();
     say(text, ms);
 }
 
 void pet_ui_notice(const char *text)
 {
+    if (ui.screen == SCR_OFF) return;
+    if (ui.gift.wrapped) { /* after the parcel and the card */
+        snprintf(ui.waiting_notice, sizeof ui.waiting_notice, "%s", text ? text : "");
+        utf8_trim(ui.waiting_notice);
+        return;
+    }
     if (!text || !*text) {
         if (ui.screen == SCR_NOTICE) go_home();
         return;
@@ -1472,6 +1851,63 @@ void pet_ui_set_status(const char *text)
     utf8_trim(ui.status);
     if (ui.screen == SCR_HOME) update_top();
 }
+
+void pet_ui_set_emotion(const char *emotion)
+{
+    /* the names XiaoZhi's server uses */
+    static const struct { const char *name; gfx_face_t face; } faces[] = {
+        {"happy", FACE_HAPPY},       {"laughing", FACE_LAUGH},   {"funny", FACE_LAUGH},
+        {"sad", FACE_SAD},           {"angry", FACE_ANGRY},      {"crying", FACE_CRY},
+        {"loving", FACE_LOVE},       {"kissy", FACE_LOVE},       {"embarrassed", FACE_URGENT},
+        {"surprised", FACE_SURPRISED}, {"shocked", FACE_SURPRISED}, {"thinking", FACE_THINK},
+        {"confused", FACE_THINK},    {"winking", FACE_WINK},     {"cool", FACE_COOL},
+        {"confident", FACE_COOL},    {"relaxed", FACE_PROUD},    {"delicious", FACE_EAT_CLOSED},
+        {"sleepy", FACE_SLEEPY},     {"silly", FACE_BLEH},
+    };
+    gfx_face_t f = FACE_AUTO;
+    for (size_t i = 0; emotion && i < sizeof faces / sizeof faces[0]; i++)
+        if (strcmp(emotion, faces[i].name) == 0) f = faces[i].face;
+    if (f != ui.emotion) ui.dirty = true;
+    ui.emotion = f;
+}
+
+void pet_ui_set_speaking(bool speaking)
+{
+    if (speaking == ui.speaking) return;
+    ui.speaking = speaking;
+    ui.dirty = true;
+    ui.next_frame_ms = ui.now_ms;
+}
+
+void pet_ui_set_holiday(bool on)
+{
+    if (ui.gift.wrapped || ui.pet.stage == PET_STAGE_GONE || on == (bool)ui.pet.holiday) return;
+    pet_set_holiday(&ui.pet, on, now_s());
+    save();
+    ui.sel = 0;
+    go_home();
+    if (!on) say(PET_TR("Sono tornato! La nonna\nmi ha riempito di\nlasagne.", "I'm home! Grandma\nstuffed me with\nlasagne."), 5000);
+}
+
+void pet_ui_clock_jumped(void) { pet_clock_jumped(); }
+
+void pet_ui_power_off(bool battery)
+{
+    if (ui.gift.wrapped) return; /* the parcel is the picture to leave */
+    save();
+    show_off(battery);
+}
+
+void pet_ui_gift_set(const char *message, const char *from)
+{
+    snprintf(ui.gift.message, sizeof ui.gift.message, "%s", message ? message : "");
+    snprintf(ui.gift.from, sizeof ui.gift.from, "%s", from ? from : "");
+    utf8_trim(ui.gift.message);
+    utf8_trim(ui.gift.from);
+    save_gift();
+}
+
+bool pet_ui_gift_active(void) { return ui.gift.wrapped; }
 
 void pet_ui_update_status(int status)
 {
@@ -1505,10 +1941,23 @@ void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform)
     int lang = ui.pf.load_lang ? ui.pf.load_lang() : -1;
     pet_lang = lang >= 0 && lang < PET_LANG_COUNT ? (pet_lang_t)lang : PET_LANG_IT;
 
-    size_t n = ui.pf.load ? ui.pf.load(&ui.pet, sizeof(ui.pet)) : 0;
-    pet_t loaded;
-    if (!n || !pet_load(&loaded, &ui.pet, n)) pet_init(&ui.pet, "Cacca", now_s(), rnd());
-    else ui.pet = loaded;
+    ui.emotion = FACE_AUTO;
+    pet_diary_clear();
+    size_t n = ui.pf.load ? ui.pf.load("diary", save_buf, sizeof save_buf) : 0;
+    if (n) pet_diary_load(save_buf, n);
+    n = ui.pf.load ? ui.pf.load("gift", save_buf, sizeof save_buf) : 0;
+    if (n) pet_unpack(KIND_GIFT, save_buf, n, &ui.gift, sizeof ui.gift);
+    n = ui.pf.load ? ui.pf.load("pet2", save_buf, sizeof save_buf) : 0;
+    if (!n || !pet_load(&ui.pet, save_buf, n)) {
+        /* first start of this version: the pet of releases up to 0.8 */
+        n = ui.pf.load ? ui.pf.load("pet", save_buf, sizeof save_buf) : 0;
+        if (n && pet_load(&ui.pet, save_buf, n)) {
+            save_diary();
+            save();
+        } else {
+            pet_init(&ui.pet, "Cacca", now_s(), rnd());
+        }
+    }
 
     /* images */
     gimg_init(&scene_img, scene_mem, GFX_SCENE_W, GFX_SCENE_H, false);
@@ -1569,6 +2018,15 @@ void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform)
     lv_obj_align(ui.bubble, LV_ALIGN_TOP_RIGHT, -4, SCENE_Y + 4);
     lv_obj_add_flag(ui.bubble, LV_OBJ_FLAG_HIDDEN);
 
+    ui.away = mk_box(ui.root, 7, SCENE_Y + 46, 186, 62);
+    lv_obj_set_style_border_width(ui.away, 2, 0);
+    lv_obj_set_style_border_color(ui.away, lv_color_black(), 0);
+    ui.away_label = mk_label(ui.away, FONT_S, "");
+    lv_obj_set_style_text_align(ui.away_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(ui.away_label, 3, 0);
+    lv_obj_center(ui.away_label);
+    lv_obj_add_flag(ui.away, LV_OBJ_FLAG_HIDDEN);
+
     ui.sel_label = mk_label(ui.root, FONT_S, "");
     lv_obj_set_width(ui.sel_label, W);
     lv_obj_set_style_text_align(ui.sel_label, LV_TEXT_ALIGN_CENTER, 0);
@@ -1584,5 +2042,5 @@ void pet_ui_create(lv_obj_t *parent, const pet_platform_t *platform)
     }
 
     go_home();
-    if (ui.pet.stage == PET_STAGE_EGG) say(PET_TR("Un uovo! Fagli\ncompagnia un po'.", "An egg! Keep it\ncompany a moment."), 4000);
+    if (ui.pet.stage == PET_STAGE_EGG && !ui.gift.wrapped) say(PET_TR("Un uovo! Fagli\ncompagnia un po'.", "An egg! Keep it\ncompany a moment."), 4000);
 }

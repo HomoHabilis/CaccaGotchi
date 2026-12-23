@@ -44,6 +44,8 @@ typedef enum {
     FACE_AUTO = -1, /* from pet_mood() */
     FACE_HAPPY, FACE_OK, FACE_SAD, FACE_HUNGRY, FACE_THIRSTY, FACE_URGENT, FACE_SICK, FACE_SLEEP,
     FACE_EAT_OPEN, FACE_EAT_CLOSED, FACE_STRAIN, FACE_BLEH, FACE_PROUD, FACE_SURPRISED,
+    /* what the AI's voice says it feels (pet_ui_set_emotion) */
+    FACE_LAUGH, FACE_CRY, FACE_ANGRY, FACE_LOVE, FACE_THINK, FACE_WINK, FACE_COOL, FACE_SLEEPY,
 } gfx_face_t;
 
 typedef struct {
@@ -57,6 +59,8 @@ typedef struct {
     int held_item;   /* gfx_item_t shown next to the mouth, 0 = none */
     int broom_x;     /* >0: draw a broom sweeping at x */
     bool sparkle;
+    bool talk;       /* the mouth is open, mid-word */
+    bool away;       /* on holiday: no pet, no poops */
     bool crown;      /* golden poop champion */
 } gfx_scene_t;
 
@@ -70,7 +74,11 @@ typedef enum {
 
 void gfx_draw_scene(gfx_t *g, const pet_t *p, const gfx_scene_t *s);
 /* returns the y of the top of the head */
-int gfx_draw_pet(gfx_t *g, int cx, int base_y, int squash, gfx_face_t face, int look, int stage);
+int gfx_draw_pet(gfx_t *g, int cx, int base_y, int squash, gfx_face_t face, bool talk, int look, int stage);
+/* A wrapped parcel, its middle at cx and its bottom at base_y. lean: -1, 0 or 1;
+ * lid: how far the lid has flown up (0 = closed). */
+void gfx_draw_parcel(gfx_t *g, int cx, int base_y, int lean, int lid);
+void gfx_draw_sparkles(gfx_t *g);
 void gfx_draw_egg(gfx_t *g, int cx, int base_y, int wobble);
 /* gfx_item_t at 2x, bottom-left corner at (x, y) */
 void gfx_draw_item(gfx_t *g, int item, int x, int y);
