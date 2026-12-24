@@ -16,7 +16,7 @@ in Chrome and choose "Add to Home screen" / "Install app".
   Keyboard: left arrow or B, right arrow or P.
 - **Developer tools** under the device: fast-forward time, call actions the
   way voice/MCP tools would, cheats (needs potty, sick, floor poops), the AI's
-  emotions and the talking mouth, battery level, switching off, the gift card,
+  emotions and the talking mouth, the Wi-Fi setup screens, no Wi-Fi, dozing, battery level, switching off, the gift card,
   and the live `get_status` and `get_diary` JSON.
 - **Wake word test**: tap "Start listening" and say "Ciao CaccaGotchi". The
   firmware's own detector (`firmware/main/audio/wake_words/micro_wake_word.cc`,

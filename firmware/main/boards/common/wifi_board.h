@@ -10,6 +10,8 @@ class WifiBoard : public Board {
 protected:
     esp_timer_handle_t connect_timer_ = nullptr;
     bool in_config_mode_ = false;
+    esp_timer_handle_t setup_idle_timer_ = nullptr;  // CaccaGotchi: OnWifiSetupIdle
+    bool setup_reopened_ = false;                    // CaccaGotchi: by itself, after OnWifiSetupIdle: no sound
     NetworkEventCallback network_event_callback_ = nullptr;
 
     virtual std::string GetBoardJson() override;
@@ -35,6 +37,12 @@ protected:
      * WiFi connection timeout callback
      */
     static void OnWifiConnectTimeout(void* arg);
+
+    /**
+     * CaccaGotchi: the setup hotspot opened because no saved network was found,
+     * and nobody is using it: try the saved networks again.
+     */
+    static void OnWifiSetupIdle(void* arg);
 
 public:
     WifiBoard();

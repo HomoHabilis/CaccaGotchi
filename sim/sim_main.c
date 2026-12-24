@@ -9,7 +9,8 @@
  * buttons (b/p = BOOT/PWR click, B/P = long, w = wait 1 s, h = skip 1 h, d = log
  * an owner's poop, s = start/stop speaking, {happy} = an emotion of the AI, t = the
  * voice says something, c = it writes a gift card, W = online after a gift, n/N = a system notice comes /
- * goes, o/O = power off / battery empty) and writes the final screen as a PBM
+ * goes, q/Q = the Wi-Fi setup screen before / after a phone joined, z = doze on/off,
+ * k = conversation on/off, f = Wi-Fi lost / back, o/O = power off / battery empty) and writes the final screen as a PBM
  * image.
  */
 #include <stdio.h>
@@ -179,6 +180,8 @@ static void plat_reset_wifi(void)
                          "(Simulator) The device now forgets the Wi-Fi and restarts, "
                          "then shows the setup hotspot. The pet stays.\n\nAny button: back."));
 }
+static int sim_offline;
+static int plat_offline(void) { return sim_offline; }
 /* Sample battery numbers, so the battery page can be previewed. */
 static int plat_power(pet_power_t *out)
 {
@@ -278,6 +281,18 @@ EMSCRIPTEN_KEEPALIVE void sim_voice(const char *emotion, int speaking)
     pet_ui_set_speaking(speaking);
 }
 
+/* What the device does with Wi-Fi and the voice: a conversation is on, the
+ * device dozes, the Wi-Fi is lost, and the setup screen (0 = gone, 1 = join the
+ * hotspot, 2 = open the page). */
+EMSCRIPTEN_KEEPALIVE void sim_talking(int on) { pet_ui_set_talking(on); pet_ui_set_status(on ? PET_TR("In ascolto...", "Listening...") : NULL); }
+EMSCRIPTEN_KEEPALIVE void sim_doze(int on) { pet_ui_set_dozing(on); }
+EMSCRIPTEN_KEEPALIVE void sim_set_offline(int on) { sim_offline = on; }
+EMSCRIPTEN_KEEPALIVE void sim_wifi_setup(int step)
+{
+    if (step) pet_ui_wifi_setup("Xiaozhi-A1B2", "http://192.168.4.1", step == 2);
+    else pet_ui_notice(NULL);
+}
+
 EMSCRIPTEN_KEEPALIVE void sim_set_battery(int percent) { sim_batt_pct = percent; }
 EMSCRIPTEN_KEEPALIVE void sim_power_off(int battery) { pet_ui_power_off(battery); }
 EMSCRIPTEN_KEEPALIVE void sim_gift_card(const char *message, const char *from) { pet_ui_gift_set(message, from); }
@@ -355,6 +370,7 @@ static void setup(void)
         .check_update = plat_check_update,
         .version = SIM_VERSION,
         .battery = plat_battery,
+        .offline = plat_offline,
     };
     pet_ui_create(scr, &pf);
 }
@@ -372,7 +388,7 @@ int main(void)
 
 int main(int argc, char **argv)
 {
-    bool speaking = false;
+    bool speaking = false, talking = false;
     setup();
     if (getenv("SIM_CARD")) pet_ui_gift_set(getenv("SIM_CARD"), getenv("SIM_FROM"));
     if (getenv("SIM_JOY")) pet_ui_pet()->happiness = (float)atoi(getenv("SIM_JOY"));
@@ -392,6 +408,11 @@ int main(int argc, char **argv)
         case 'W': pet_ui_welcome(); break;
         case 'n': pet_ui_notice("Wi-Fi setup"); break;
         case 'N': pet_ui_notice(NULL); break;
+        case 'q': sim_wifi_setup(1); break;
+        case 'Q': sim_wifi_setup(2); break;
+        case 'z': sim_doze(!pet_ui_dozing()); break;
+        case 'k': sim_talking(talking = !talking); break;
+        case 'f': sim_set_offline(!sim_offline); break;
         case 'o': pet_ui_power_off(false); break;
         case 'O': pet_ui_power_off(true); break;
         case '{': {

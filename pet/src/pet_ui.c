@@ -146,13 +146,18 @@ static struct {
 
     /* the voice */
     gfx_face_t emotion; /* FACE_AUTO: its own mood */
-    bool speaking;
+    bool speaking, talking;
+
+    /* Wi-Fi setup screen (pet_ui_wifi_setup) */
+    char setup_ssid[33], setup_url[40];
+    bool setup_joined;
 
     /* gift: opening is the step of the unwrapping animation, 0 = not started */
     gift_t gift;
     int opening;
     uint32_t opening_next;
     char waiting_notice[320]; /* came while the parcel was on screen, or the egg hatching */
+    bool waiting_setup;       /* the same, for the Wi-Fi setup screen */
     /* after the card the egg hatches at once: the new owner is looking now, and
      * the Wi-Fi setup is next */
     enum { HATCH_NO, HATCH_EGG, HATCH_HELLO, HATCH_WIFI } hatching;
@@ -437,6 +442,8 @@ static void update_top(void)
         snprintf(buf, sizeof buf, PET_TR("In carica %d%%", "Charging %d%%"), batt_pct);
     else if (!ui.status[0] && ui.batt_low)
         snprintf(buf, sizeof buf, "%s", PET_TR("Caricami!", "Charge me!"));
+    if (!ui.status[0] && !ui.batt_low && !ui.hatching && ui.pf.offline && ui.pf.offline())
+        snprintf(buf, sizeof buf, "%s", PET_TR("Senza Wi-Fi", "No Wi-Fi"));
     lv_label_set_text(ui.top_left, buf);
     update_battery(batt, batt_pct);
     int h, m;
@@ -452,6 +459,19 @@ static void update_top(void)
     else lv_obj_add_flag(ui.attn, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* Under the scene: the selected menu item, or what the buttons do for the voice
+ * (not right after a button: the owner may be looking for a menu item). */
+#define LABEL_MENU_MS 4000
+
+static void update_label(void)
+{
+    const char *text = MENU_LABELS[pet_lang][ui.sel];
+    if (ui.dozing) text = PET_TR("Un tasto mi sveglia", "Any button wakes me");
+    else if (ui.talking && ui.now_ms - ui.last_input_ms >= LABEL_MENU_MS)
+        text = PET_TR("Tieni BOOT: fine chat", "Hold BOOT: end the chat");
+    if (strcmp(lv_label_get_text(ui.sel_label), text) != 0) lv_label_set_text(ui.sel_label, text);
+}
+
 static void update_bar(void)
 {
     for (int i = 0; i < ICON_COUNT; i++) {
@@ -459,7 +479,7 @@ static void update_bar(void)
         lv_obj_set_style_bg_color(ui.cells[i], on ? lv_color_black() : lv_color_white(), 0);
         lv_image_set_src(ui.icons[i], &icon_img[i][on].dsc);
     }
-    lv_label_set_text(ui.sel_label, MENU_LABELS[pet_lang][ui.sel]);
+    update_label();
 }
 
 static void update_away(void)
@@ -1164,6 +1184,40 @@ static void wrap_gift(void)
     if (ui.pf.gift_wrapped) ui.pf.gift_wrapped();
 }
 
+/* ---------------------------------------------------------------- Wi-Fi setup */
+
+/* About 30 characters make a 29x29 code (version 3): 4 px per module. */
+#define QR_PX 116
+
+static void show_wifi_setup(void)
+{
+    if (ui.screen == SCR_ANIM) ui.anim = ANIM_NONE;
+    ui.screen = SCR_NOTICE;
+    ui.last_input_ms = ui.now_ms;
+    bool page = ui.setup_joined;
+    open_overlay(page ? "WI-FI  2/2" : "WI-FI  1/2");
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, page ? PET_TR("Ora apri la pagina:", "Now open the page:")
+                                               : PET_TR("Inquadrami col telefono:", "Scan me with your phone:"));
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 25);
+
+    /* The hotspot's name has none of the characters a Wi-Fi code must escape. */
+    char code[80];
+    if (page) snprintf(code, sizeof code, "%s", ui.setup_url);
+    else snprintf(code, sizeof code, "WIFI:T:nopass;S:%s;;", ui.setup_ssid);
+    lv_obj_t *qr = lv_qrcode_create(ui.ov);
+    lv_qrcode_set_size(qr, QR_PX);
+    lv_qrcode_update(qr, code, (uint32_t)strlen(code));
+    lv_obj_align(qr, LV_ALIGN_TOP_MID, 0, 46);
+
+    char buf[96];
+    if (page) snprintf(buf, sizeof buf, PET_TR("o vai a\n%s", "or go to\n%s"), ui.setup_url);
+    else snprintf(buf, sizeof buf, PET_TR("o scegli la rete\n%s", "or join the network\n%s"), ui.setup_ssid);
+    l = mk_label(ui.ov, FONT_S, buf);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(l, 3, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 175);
+}
+
 /* ---------------------------------------------------------------- game */
 
 static void game_labels(void)
@@ -1481,14 +1535,16 @@ static void check_hatching(void)
         save();
         return;
     }
-    if (ui.hatching == HATCH_HELLO && ui.waiting_notice[0]) {
+    if (ui.hatching == HATCH_HELLO && (ui.waiting_notice[0] || ui.waiting_setup)) {
         ui.hatching = HATCH_WIFI;
         ui.hatch_next = ui.now_ms + HATCH_WIFI_MS;
         say(PET_TR("Per parlare mi\nserve il Wi-Fi.\nMe lo colleghi?", "I need Wi-Fi to\ntalk. Will you\nconnect me?"), HATCH_WIFI_MS);
         return;
     }
     ui.hatching = HATCH_NO;
-    if (ui.waiting_notice[0]) pet_ui_notice(ui.waiting_notice);
+    if (ui.waiting_setup) show_wifi_setup();
+    else if (ui.waiting_notice[0]) pet_ui_notice(ui.waiting_notice);
+    ui.waiting_setup = false;
     ui.waiting_notice[0] = '\0';
 }
 
@@ -1788,6 +1844,7 @@ void pet_ui_tick(uint32_t ms)
     }
     if (ui.dirty && ui.screen == SCR_HOME) {
         update_top();
+        update_label();
         draw_scene();
         ui.shown_sig = visible_sig();
     }
@@ -1828,6 +1885,7 @@ void pet_ui_notice(const char *text)
     if (ui.gift.wrapped || ui.hatching) { /* after the parcel, the card and the hatching */
         snprintf(ui.waiting_notice, sizeof ui.waiting_notice, "%s", text ? text : "");
         utf8_trim(ui.waiting_notice);
+        ui.waiting_setup = false;
         return;
     }
     if (!text || !*text) {
@@ -1842,6 +1900,19 @@ void pet_ui_notice(const char *text)
     lv_obj_set_width(l, W - 12);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_pos(l, 6, 28);
+}
+
+void pet_ui_wifi_setup(const char *ssid, const char *url, bool phone_joined)
+{
+    if (ui.screen == SCR_OFF) return;
+    snprintf(ui.setup_ssid, sizeof ui.setup_ssid, "%s", ssid);
+    snprintf(ui.setup_url, sizeof ui.setup_url, "%s", url);
+    ui.setup_joined = phone_joined;
+    if (ui.gift.wrapped || ui.hatching) { /* as for a notice */
+        ui.waiting_setup = true;
+        return;
+    }
+    show_wifi_setup();
 }
 
 void pet_ui_set_status(const char *text)
@@ -1868,6 +1939,13 @@ void pet_ui_set_emotion(const char *emotion)
         if (strcmp(emotion, faces[i].name) == 0) f = faces[i].face;
     if (f != ui.emotion) ui.dirty = true;
     ui.emotion = f;
+}
+
+void pet_ui_set_talking(bool talking)
+{
+    if (talking == ui.talking) return;
+    ui.talking = talking;
+    ui.dirty = true;
 }
 
 void pet_ui_set_speaking(bool speaking)
