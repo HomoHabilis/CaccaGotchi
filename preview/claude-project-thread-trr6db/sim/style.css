@@ -1,0 +1,61 @@
+:root {
+  color-scheme: light dark;
+  --bg: #efece4; --fg: #1d1d1b; --muted: #6b6860; --line: #d6d1c4; --card: #faf8f3;
+  --case: #f4f1ea; --case-edge: #c9c3b4; --paper: #e9e7df; --ink: #1d1d1b;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #171715; --fg: #ecebe6; --muted: #a29f96; --line: #34322d; --card: #22211e;
+          --case: #2b2a27; --case-edge: #45423b; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 520px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px 40px; }
+
+.device { background: var(--case); border: 1px solid var(--case-edge); border-radius: 36px;
+  padding: 22px 22px 14px; box-shadow: 0 12px 30px rgba(0,0,0,.12), inset 0 -4px 0 rgba(0,0,0,.05);
+  max-width: 420px; margin: 8px auto 0; }
+.bezel { background: #1c1c1a; border-radius: 14px; padding: 10px; }
+#screen { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated;
+  image-rendering: crisp-edges; border-radius: 4px; background: var(--paper); touch-action: none; }
+
+.buttons { display: flex; justify-content: space-between; gap: 18px; margin: 20px 4px 6px; }
+.hw { position: relative; flex: 1; height: 72px; border-radius: 22px; border: 1px solid var(--case-edge);
+  background: linear-gradient(#fff8, #0000) , var(--case); color: var(--fg);
+  display: flex; align-items: center; justify-content: center; gap: 10px; font-weight: 600;
+  letter-spacing: .08em; font-size: 14px; cursor: pointer; touch-action: none; user-select: none;
+  -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+  box-shadow: 0 4px 0 var(--case-edge); transition: transform .05s, box-shadow .05s; }
+.hw svg { width: 26px; height: 26px; fill: currentColor; stroke: currentColor; }
+.hw.down { transform: translateY(3px); box-shadow: 0 1px 0 var(--case-edge); }
+.hw .ring { position: absolute; left: 14px; right: 14px; bottom: 8px; height: 3px; border-radius: 2px;
+  background: currentColor; transform: scaleX(0); transform-origin: left; opacity: .5; }
+.hw.down .ring { transform: scaleX(1); transition: transform .6s linear; }
+.help { text-align: center; color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+
+.card { margin: 22px auto 0; max-width: 420px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 14px; padding: 10px 14px; }
+.note { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+.meter { position: relative; height: 12px; border-radius: 6px; background: var(--bg);
+  border: 1px solid var(--line); overflow: hidden; margin: 4px 0 6px; }
+.meter i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--muted);
+  transition: width .08s; }
+.meter.thin { height: 5px; }
+.meter.hit i { background: #3a8d3f; }
+.meter span { position: absolute; top: 0; bottom: 0; width: 2px; background: #c0392b; }
+#heard { margin: 0; padding-left: 20px; font-size: 13px; }
+.device.heard { box-shadow: 0 0 0 4px #3a8d3f, 0 12px 30px rgba(0,0,0,.12); }
+details { margin: 22px auto 0; max-width: 420px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 14px; padding: 10px 14px; }
+summary { cursor: pointer; font-weight: 600; }
+section { margin: 12px 0 4px; }
+h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 6px; }
+.row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.row button, #egg { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+.row button.on { background: var(--fg); color: var(--bg); }
+.clock { margin: 0 0 6px; }
+.check { display: inline-flex; gap: 6px; align-items: center; margin-right: 14px; font-size: 14px; }
+pre { font-size: 12px; white-space: pre-wrap; word-break: break-all; margin: 0; color: var(--muted); }
+.foot { text-align: center; color: var(--muted); font-size: 12px; margin-top: 22px; }
+.foot a { color: inherit; }
