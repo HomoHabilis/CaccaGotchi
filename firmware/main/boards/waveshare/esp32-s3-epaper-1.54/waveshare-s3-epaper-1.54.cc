@@ -157,6 +157,8 @@ class PowerPolicy : public Led {
             // Switched on by hand: from off, or with PWR from the sleep that is
             // "off" on USB power (SwitchOff). Not after an update or a crash.
             esp_reset_reason_t reason = esp_reset_reason();
+            ESP_LOGI(TAG, "Started: reset reason %d, wake-up causes 0x%lx", (int)reason,
+                     (unsigned long)esp_sleep_get_wakeup_causes());
             PetDisplay::listen_tonight = reason == ESP_RST_POWERON || reason == ESP_RST_DEEPSLEEP;
         }
         esp_timer_create_args_t poll = {};
@@ -203,6 +205,7 @@ class PowerPolicy : public Led {
             Account();
             SampleBattery();
             CheckBatteryEmpty();
+            CheckGiftLeftAlone();
             ScheduleApply();
             UsbProbe();
         };
@@ -397,6 +400,7 @@ class PowerPolicy : public Led {
     // (just plugged in: a charger is only recognised after a while).
     static constexpr int kEmptyMv = 3500;
     static constexpr int kEmptySamples = 3;
+    static constexpr int64_t kGiftAloneUs = 3 * 60 * 1000000LL;
     static void CheckBatteryEmpty() {
 #if !CONFIG_CACCAGOTCHI_DEV_BATTERY_TEST  // the battery test decides when to stop
         static int count = 0;
@@ -411,6 +415,16 @@ class PowerPolicy : public Led {
         count = 0;
         ESP_LOGW(TAG, "Battery empty (%d mV): switching off", mv);
         if (on_battery_empty) on_battery_empty();
+#endif
+    }
+
+    // Plugging in a cable switches the board on by itself, also inside a
+    // wrapped gift: with nobody opening it, back off until PWR is pressed.
+    static void CheckGiftLeftAlone() {
+#if CONFIG_CACCAGOTCHI_PET
+        if (!PetDisplay::GiftWaiting() || esp_timer_get_time() - last_activity_us_.load() < kGiftAloneUs) return;
+        ESP_LOGI(TAG, "Wrapped gift left alone: switching off");
+        if (on_gift_left_alone) on_gift_left_alone();
 #endif
     }
 
@@ -433,6 +447,7 @@ class PowerPolicy : public Led {
   public:
     // The battery is empty: the board shows it and switches off (timer task).
     static inline void (*on_battery_empty)() = nullptr;
+    static inline void (*on_gift_left_alone)() = nullptr;
 
     // Battery is charging or the board runs from USB (GetBatteryLevel).
     static bool OnExternalPower() { return external_power_.load(); }
@@ -1024,6 +1039,16 @@ class CustomBoard : public WifiBoard {
             while (!gpio_get_level(VBAT_PWR_GPIO)) vTaskDelay(pdMS_TO_TICKS(50));  // still held
             vTaskDelay(pdMS_TO_TICKS(100));
             ESP_LOGI(TAG, "Still powered (USB): sleeping until PWR is pressed");
+            // The automatic light sleep leaves its own wake-up timer set (and the
+            // buttons'), which would start the chip again within seconds. The
+            // lock keeps it from setting them once more.
+#if CONFIG_PM_ENABLE
+            esp_pm_lock_handle_t awake;
+            if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "switch_off", &awake) == ESP_OK) {
+                esp_pm_lock_acquire(awake);
+            }
+#endif
+            esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
             esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);  // keeps the pull-up
             rtc_gpio_pullup_en(VBAT_PWR_GPIO);
             rtc_gpio_pulldown_dis(VBAT_PWR_GPIO);
@@ -1088,6 +1113,7 @@ class CustomBoard : public WifiBoard {
             self->SwitchOff(false);
         };
         PowerPolicy::on_battery_empty = [] { self->SwitchOff(true); };
+        PowerPolicy::on_gift_left_alone = [] { self->SwitchOff(false); };
         PetDisplay::on_clock_set = RtcStore;
 #else
         display_                      = new CustomLcdDisplay(NULL, NULL, EXAMPLE_LCD_WIDTH, EXAMPLE_LCD_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY, lcd_spi_data);
