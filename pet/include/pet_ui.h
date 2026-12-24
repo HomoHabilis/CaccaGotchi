@@ -146,10 +146,10 @@ void pet_ui_say(const char *text, uint32_t ms);
 /* Full-screen system message (Wi-Fi setup, activation code, power off).
  * NULL or "" removes it. Any button also dismisses it. */
 void pet_ui_notice(const char *text);
-/* The Wi-Fi setup screen, a notice with a QR code: first the setup hotspot (an
- * open network) to join, then, once a phone has joined, the setup page. Call
- * again when that changes; pet_ui_notice(NULL) removes it. */
-void pet_ui_wifi_setup(const char *ssid, const char *url, bool phone_joined);
+/* The Wi-Fi setup screen, a notice with a QR code to join the setup hotspot (an
+ * open network). Phones then open the setup page by themselves; its address
+ * is below, in case one does not. pet_ui_notice(NULL) removes it. */
+void pet_ui_wifi_setup(const char *ssid, const char *url);
 /* Short status shown in the top bar instead of the pet's name, e.g.
  * "Listening...". NULL or "" shows the name again. */
 void pet_ui_set_status(const char *text);

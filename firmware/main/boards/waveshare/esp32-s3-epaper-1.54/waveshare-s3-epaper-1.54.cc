@@ -867,10 +867,8 @@ class CustomBoard : public WifiBoard {
     bool ShowWifiSetup(const char* notice) {
         auto& wifi = WifiManager::GetInstance();
         std::string ssid = wifi.GetApSsid();
-        if (ssid.empty() || (notice != nullptr && strstr(notice, ssid.c_str()) == nullptr)) return false;
-        wifi_sta_list_t phones = {};
-        bool joined = esp_wifi_ap_get_sta_list(&phones) == ESP_OK && phones.num > 0;
-        display_->ShowWifiSetup(ssid.c_str(), wifi.GetApWebUrl().c_str(), joined);
+        if (ssid.empty() || strstr(notice, ssid.c_str()) == nullptr) return false;
+        display_->ShowWifiSetup(ssid.c_str(), wifi.GetApWebUrl().c_str());
         return true;
     }
 
@@ -879,16 +877,6 @@ class CustomBoard : public WifiBoard {
         PetDisplay::wifi_setup = [](const char* notice) { return self->ShowWifiSetup(notice); };
         esp_err_t err = esp_event_loop_create_default();  // WifiManager accepts an existing one
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return;
-        // A phone joined the setup hotspot or left it: the other QR code.
-        auto phone = [](void*, esp_event_base_t, int32_t, void*) {
-            Application::GetInstance().Schedule([] {
-                if (Application::GetInstance().GetDeviceState() == kDeviceStateWifiConfiguring) {
-                    self->ShowWifiSetup(nullptr);
-                }
-            });
-        };
-        esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STACONNECTED, phone, nullptr);
-        esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED, phone, nullptr);
         esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                    [](void*, esp_event_base_t, int32_t, void*) { PowerPolicy::SetOnline(true); }, nullptr);
         esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,

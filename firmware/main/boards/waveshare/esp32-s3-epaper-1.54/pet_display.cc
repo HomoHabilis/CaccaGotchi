@@ -541,10 +541,10 @@ void PetDisplay::SetClock(const struct timeval& tv) {
     if (on_clock_set) on_clock_set();
 }
 
-void PetDisplay::ShowWifiSetup(const char* ssid, const char* url, bool phone_joined) {
+void PetDisplay::ShowWifiSetup(const char* ssid, const char* url) {
     DisplayLockGuard lock(this);
     TickFast();
-    pet_ui_wifi_setup(ssid, url, phone_joined);
+    pet_ui_wifi_setup(ssid, url);
 }
 
 void PetDisplay::SetStatus(const char* status) {

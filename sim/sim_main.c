@@ -9,7 +9,7 @@
  * buttons (b/p = BOOT/PWR click, B/P = long, w = wait 1 s, h = skip 1 h, d = log
  * an owner's poop, s = start/stop speaking, {happy} = an emotion of the AI, t = the
  * voice says something, c = it writes a gift card, W = online after a gift, n/N = a system notice comes /
- * goes, q/Q = the Wi-Fi setup screen before / after a phone joined, z = doze on/off,
+ * goes, q = the Wi-Fi setup screen, z = doze on/off,
  * k = conversation on/off, f = Wi-Fi lost / back, o/O = power off / battery empty) and writes the final screen as a PBM
  * image.
  */
@@ -282,14 +282,13 @@ EMSCRIPTEN_KEEPALIVE void sim_voice(const char *emotion, int speaking)
 }
 
 /* What the device does with Wi-Fi and the voice: a conversation is on, the
- * device dozes, the Wi-Fi is lost, and the setup screen (0 = gone, 1 = join the
- * hotspot, 2 = open the page). */
+ * device dozes, the Wi-Fi is lost, and the setup screen. */
 EMSCRIPTEN_KEEPALIVE void sim_talking(int on) { pet_ui_set_talking(on); pet_ui_set_status(on ? PET_TR("In ascolto...", "Listening...") : NULL); }
 EMSCRIPTEN_KEEPALIVE void sim_doze(int on) { pet_ui_set_dozing(on); }
 EMSCRIPTEN_KEEPALIVE void sim_set_offline(int on) { sim_offline = on; }
-EMSCRIPTEN_KEEPALIVE void sim_wifi_setup(int step)
+EMSCRIPTEN_KEEPALIVE void sim_wifi_setup(int on)
 {
-    if (step) pet_ui_wifi_setup("Xiaozhi-A1B2", "http://192.168.4.1", step == 2);
+    if (on) pet_ui_wifi_setup("Xiaozhi-A1B2", "http://192.168.4.1");
     else pet_ui_notice(NULL);
 }
 
@@ -409,7 +408,6 @@ int main(int argc, char **argv)
         case 'n': pet_ui_notice("Wi-Fi setup"); break;
         case 'N': pet_ui_notice(NULL); break;
         case 'q': sim_wifi_setup(1); break;
-        case 'Q': sim_wifi_setup(2); break;
         case 'z': sim_doze(!pet_ui_dozing()); break;
         case 'k': sim_talking(talking = !talking); break;
         case 'f': sim_set_offline(!sim_offline); break;

@@ -150,7 +150,6 @@ static struct {
 
     /* Wi-Fi setup screen (pet_ui_wifi_setup) */
     char setup_ssid[33], setup_url[40];
-    bool setup_joined;
 
     /* gift: opening is the step of the unwrapping animation, 0 = not started */
     gift_t gift;
@@ -1194,24 +1193,22 @@ static void show_wifi_setup(void)
     if (ui.screen == SCR_ANIM) ui.anim = ANIM_NONE;
     ui.screen = SCR_NOTICE;
     ui.last_input_ms = ui.now_ms;
-    bool page = ui.setup_joined;
-    open_overlay(page ? "WI-FI  2/2" : "WI-FI  1/2");
-    lv_obj_t *l = mk_label(ui.ov, FONT_S, page ? PET_TR("Ora apri la pagina:", "Now open the page:")
-                                               : PET_TR("Inquadrami col telefono:", "Scan me with your phone:"));
+    open_overlay("WI-FI");
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, PET_TR("Inquadrami col telefono:", "Scan me with your phone:"));
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 25);
 
     /* The hotspot's name has none of the characters a Wi-Fi code must escape. */
     char code[80];
-    if (page) snprintf(code, sizeof code, "%s", ui.setup_url);
-    else snprintf(code, sizeof code, "WIFI:T:nopass;S:%s;;", ui.setup_ssid);
+    snprintf(code, sizeof code, "WIFI:T:nopass;S:%s;;", ui.setup_ssid);
     lv_obj_t *qr = lv_qrcode_create(ui.ov);
     lv_qrcode_set_size(qr, QR_PX);
     lv_qrcode_update(qr, code, (uint32_t)strlen(code));
     lv_obj_align(qr, LV_ALIGN_TOP_MID, 0, 46);
 
     char buf[96];
-    if (page) snprintf(buf, sizeof buf, PET_TR("o vai a\n%s", "or go to\n%s"), ui.setup_url);
-    else snprintf(buf, sizeof buf, PET_TR("o scegli la rete\n%s", "or join the network\n%s"), ui.setup_ssid);
+    const char *host = strstr(ui.setup_url, "://");
+    snprintf(buf, sizeof buf, PET_TR("Rete: %s\nPagina: %s", "Network: %s\nPage: %s"), ui.setup_ssid,
+             host ? host + 3 : ui.setup_url);
     l = mk_label(ui.ov, FONT_S, buf);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_line_space(l, 3, 0);
@@ -1902,12 +1899,11 @@ void pet_ui_notice(const char *text)
     lv_obj_set_pos(l, 6, 28);
 }
 
-void pet_ui_wifi_setup(const char *ssid, const char *url, bool phone_joined)
+void pet_ui_wifi_setup(const char *ssid, const char *url)
 {
     if (ui.screen == SCR_OFF) return;
     snprintf(ui.setup_ssid, sizeof ui.setup_ssid, "%s", ssid);
     snprintf(ui.setup_url, sizeof ui.setup_url, "%s", url);
-    ui.setup_joined = phone_joined;
     if (ui.gift.wrapped || ui.hatching) { /* as for a notice */
         ui.waiting_setup = true;
         return;
