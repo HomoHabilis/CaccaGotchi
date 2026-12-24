@@ -119,6 +119,10 @@ typedef struct {
     /* optional: the owner wrapped the device as a gift; the parcel is on the
      * screen. The device forgets the Wi-Fi and switches itself off. */
     void (*gift_wrapped)(void);
+    /* optional: nonzero while the device should be online but has had no Wi-Fi
+     * for a while (not while dozing): the top bar says so. Read at each home
+     * screen frame, so keep it cheap. */
+    int (*offline)(void);
     /* optional: the voice server (pet_server_t), and switching it: the device
      * saves the choice and restarts (the pet is saved first). NULL hides it. */
     int (*load_server)(void);
@@ -154,11 +158,16 @@ void pet_ui_button(pet_button_t btn, pet_press_t press);
  * tools and voice commands. PET_ACT_PLAY skips the game: arg = rounds won.
  * arg2 is the optional second argument (log_poop: weight in 100 g). */
 pet_result_t pet_ui_do(pet_action_t action, int arg, int arg2);
-/* Show a speech bubble, e.g. the assistant's reply. */
+/* Show a speech bubble, e.g. the assistant's reply. An open menu or game stays
+ * open: the bubble is seen only if the menu is closed in time. */
 void pet_ui_say(const char *text, uint32_t ms);
 /* Full-screen system message (Wi-Fi setup, activation code, power off).
  * NULL or "" removes it. Any button also dismisses it. */
 void pet_ui_notice(const char *text);
+/* The Wi-Fi setup screen, a notice with a QR code to join the setup hotspot (an
+ * open network). Phones then open the setup page by themselves; its address
+ * is below, in case one does not. pet_ui_notice(NULL) removes it. */
+void pet_ui_wifi_setup(const char *ssid, const char *url);
 /* Short status shown in the top bar instead of the pet's name, e.g.
  * "Listening...". NULL or "" shows the name again. */
 void pet_ui_set_status(const char *text);
@@ -169,6 +178,8 @@ void pet_ui_new_egg(void);
 /* The AI's emotion for what it is saying ("happy", "sad", "surprised"...), shown
  * on the pet's face on the home screen. "neutral", unknown or NULL: its own mood. */
 void pet_ui_set_emotion(const char *emotion);
+/* A conversation is on: the home screen says how to end it. */
+void pet_ui_set_talking(bool talking);
 /* While the voice is speaking, the mouth moves. */
 void pet_ui_set_speaking(bool speaking);
 /* Holiday mode, as from the options page. */
@@ -183,6 +194,10 @@ void pet_ui_power_off(bool battery);
  * everything, notices wait behind it and nothing speaks. */
 void pet_ui_gift_set(const char *message, const char *from);
 bool pet_ui_gift_active(void);
+/* After a gift was opened (kept over a restart): due until the device is online
+ * and calls pet_ui_welcome, which shows the new owner how to talk to the pet. */
+bool pet_ui_welcome_due(void);
+void pet_ui_welcome(void);
 pet_t *pet_ui_pet(void);
 void pet_ui_save(void);
 

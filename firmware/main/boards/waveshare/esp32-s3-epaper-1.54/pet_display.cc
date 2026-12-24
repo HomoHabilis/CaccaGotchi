@@ -175,6 +175,7 @@ void PlatformBeep(pet_beep_t kind) {
 }
 
 int PlatformPower(pet_power_t* out) { return PetDisplay::get_power ? PetDisplay::get_power(out) : 0; }
+int PlatformOffline() { return PetDisplay::get_offline ? PetDisplay::get_offline() : 0; }
 int PlatformBattery(int* percent) { return PetDisplay::get_battery ? PetDisplay::get_battery(percent) : PET_BATT_NONE; }
 
 // The owner confirmed "Reset Wi-Fi" (pet_ui saved the pet already). Runs in the
@@ -303,6 +304,12 @@ std::mutex g_just_mutex;
 std::string g_just_happened;
 int64_t g_just_at_us = 0;
 
+void SetJustHappened(const std::string& text) {
+    std::lock_guard<std::mutex> lock(g_just_mutex);
+    g_just_happened = text;
+    g_just_at_us = esp_timer_get_time();
+}
+
 // The owner did something from the menu: let the pet comment on it out loud,
 // when the wake word setting allows talking now and nothing else is going on.
 // xiaozhi.me only accepts a wake-word-sized opener ("Detect is only for wake
@@ -354,11 +361,7 @@ void PlatformActed(pet_action_t action, int arg, int arg2, const pet_result_t* r
     for (auto& c : text) {
         if (c == '"' || c == '\\' || (unsigned char)c < 0x20) c = '\'';
     }
-    {
-        std::lock_guard<std::mutex> lock(g_just_mutex);
-        g_just_happened = text;
-        g_just_at_us = esp_timer_get_time();
-    }
+    SetJustHappened(text);
     ESP_LOGI(TAG, "Voice reaction (%s): %s", cue, text.c_str());
     app.TextInvoke(cue);
 }
@@ -385,6 +388,8 @@ void (*PetDisplay::reset_wifi)() = nullptr;
 void (*PetDisplay::check_update)() = nullptr;
 void (*PetDisplay::gift_wrapped)() = nullptr;
 void (*PetDisplay::on_clock_set)() = nullptr;
+bool (*PetDisplay::wifi_setup)(const char* notice) = nullptr;
+int (*PetDisplay::get_offline)() = nullptr;
 PetDisplay* PetDisplay::instance_ = nullptr;
 
 void PetDisplay::ReportUpdateStatus(int status) {
@@ -394,6 +399,7 @@ void PetDisplay::ReportUpdateStatus(int status) {
 }
 void (*PetDisplay::on_user_activity)() = nullptr;
 std::atomic<bool> PetDisplay::voice_ready{true};
+std::atomic<bool> PetDisplay::listen_tonight{false};
 std::atomic<bool> PetDisplay::hide_network_notices{false};
 
 int PetDisplay::WakeMode() { return g_wake_mode; }
@@ -417,7 +423,7 @@ bool PetDisplay::VoiceAllowedNow() {
         case PET_WAKE_NIGHT_OFF: {
             if (WakeMode() == PET_WAKE_AUTO_NIGHT_OFF && !voice_ready) return false;
             // XiaoZhi sets the system clock to local time
-            return !NightNow();
+            return !NightNow() || listen_tonight;
         }
         default: return true;
     }
@@ -464,6 +470,7 @@ void PetDisplay::SetupUI() {
         .version = esp_app_get_description()->version,
         .battery = PlatformBattery,
         .gift_wrapped = PlatformGiftWrapped,
+        .offline = PlatformOffline,
 #if CONFIG_CACCAGOTCHI_LOCAL_SERVER
         .load_server = PlatformLoadServer,
         .save_server = PlatformSaveServer,
@@ -553,6 +560,23 @@ void PetDisplay::PowerOff(bool battery) {
 
 bool PetDisplay::GiftActive() { return instance_ != nullptr && pet_ui_gift_active(); }
 
+bool PetDisplay::GreetingDue() { return instance_ != nullptr && pet_ui_welcome_due(); }
+
+void PetDisplay::GreetNewOwner() {
+    if (!GreetingDue()) return;
+    {
+        DisplayLockGuard lock(instance_);
+        instance_->TickFast();
+        pet_ui_welcome();
+    }
+    ESP_LOGI(TAG, "Greeting the new owner");
+    if (!VoiceAllowedNow()) return;
+    // As for the menu actions: a short opener, the rest in get_status.
+    SetJustHappened("Sono appena nato! Un nuovo padrone mi ha ricevuto in regalo, ha aperto il pacco e mi ha "
+                    "collegato al Wi-Fi. Lo saluto, mi presento in una o due frasi e lo invito a parlarmi.");
+    Application::GetInstance().TextInvoke("Ciao!");
+}
+
 void PetDisplay::SetClock(const struct timeval& tv) {
     {
         // The lock keeps the pet from seeing the new time before it knows why.
@@ -568,9 +592,17 @@ void PetDisplay::SetClock(const struct timeval& tv) {
     if (on_clock_set) on_clock_set();
 }
 
+void PetDisplay::ShowWifiSetup(const char* ssid, const char* url) {
+    DisplayLockGuard lock(this);
+    TickFast();
+    pet_ui_wifi_setup(ssid, url);
+}
+
 void PetDisplay::SetStatus(const char* status) {
     DisplayLockGuard lock(this);
-    pet_ui_set_speaking(status != nullptr && strcmp(status, Lang::Strings::SPEAKING) == 0);
+    bool speaking = status != nullptr && strcmp(status, Lang::Strings::SPEAKING) == 0;
+    pet_ui_set_speaking(speaking);
+    pet_ui_set_talking(speaking || (status != nullptr && strcmp(status, Lang::Strings::LISTENING) == 0));
     // "Standby" is the normal state: show the pet's name instead
     bool idle = status == nullptr || strcmp(status, Lang::Strings::STANDBY) == 0;
     TickFast();
@@ -606,6 +638,11 @@ bool PetDisplay::SetEmotion(const char* emotion) {
 void PetDisplay::SetChatMessage(const char* role, const char* content) {
     DeviceState state = Application::GetInstance().GetDeviceState();
     bool empty = content == nullptr || *content == '\0';
+    // Before taking the LVGL lock: it asks the Wi-Fi manager.
+    if (!empty && strcmp(role, "system") == 0 && state == kDeviceStateWifiConfiguring && wifi_setup &&
+        wifi_setup(content)) {
+        return;
+    }
     DisplayLockGuard lock(this);
     TickFast();
     if (strcmp(role, "system") == 0) {

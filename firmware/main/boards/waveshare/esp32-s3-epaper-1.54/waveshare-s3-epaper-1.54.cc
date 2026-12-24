@@ -17,7 +17,11 @@
 #include "pet_display.h"
 #include "rtc_pcf85063.h"
 #include <driver/rtc_io.h>
+#include <esp_event.h>
+#include <esp_netif.h>
 #include <esp_sleep.h>
+#include <esp_wifi.h>
+#include <esp_system.h>
 #if CONFIG_CACCAGOTCHI_DEV_CONSOLE
 #include "dev/caccagotchi_dev.h"
 #endif
@@ -146,8 +150,15 @@ class PowerPolicy : public Led {
         PetDisplay::on_wake_mode_changed = [] { ScheduleApply(); };
         PetDisplay::on_user_activity = [] {
             last_activity_us_ = esp_timer_get_time();
+            if (PetDisplay::GiftActive()) PetDisplay::listen_tonight = true;  // being opened
             if (wifi_off_ || resuming_) ScheduleApply();
         };
+        {
+            // Switched on by hand: from off, or with PWR from the sleep that is
+            // "off" on USB power (SwitchOff). Not after an update or a crash.
+            esp_reset_reason_t reason = esp_reset_reason();
+            PetDisplay::listen_tonight = reason == ESP_RST_POWERON || reason == ESP_RST_DEEPSLEEP;
+        }
         esp_timer_create_args_t poll = {};
         poll.callback = [](void*) { ScheduleApply(); };
         poll.name = "doze_resume";
@@ -186,6 +197,7 @@ class PowerPolicy : public Led {
 #endif
         PetDisplay::get_power = [](pet_power_t* out) { return GetPower(out); };
         PetDisplay::get_battery = [](int* percent) { return GetBatteryIcon(percent); };
+        PetDisplay::get_offline = [] { return Offline() ? 1 : 0; };
         esp_timer_create_args_t args = {};
         args.callback = [](void*) {
             Account();
@@ -220,7 +232,27 @@ class PowerPolicy : public Led {
         if (!busy) ScheduleApply();
     }
 
+#if CONFIG_CACCAGOTCHI_PET
+    // Wi-Fi events (event task).
+    static void SetOnline(bool online) {
+        if (online_.exchange(online) != online) online_changed_ms_ = NowMs();
+    }
+#endif
+
   private:
+#if CONFIG_CACCAGOTCHI_PET
+    // "No Wi-Fi" in the top bar: the router is off or out of reach. Not while
+    // dozing (Wi-Fi is off on purpose), nor for a short reconnection. From the
+    // events, not from WifiManager: the UI task must not wait for its mutex.
+    static constexpr uint32_t kOfflineAfterMs = 30000;
+    static uint32_t NowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
+    static inline std::atomic<bool> online_{false};
+    static inline std::atomic<uint32_t> online_changed_ms_{0};
+    static bool Offline() {
+        if (wifi_off_ || resuming_) return false;
+        return !online_ && NowMs() - online_changed_ms_ >= kOfflineAfterMs;
+    }
+#endif
 #if CONFIG_PM_ENABLE
     esp_pm_lock_handle_t lock_ = nullptr;
     bool held_ = false;
@@ -588,6 +620,32 @@ class PowerPolicy : public Led {
         return PetDisplay::AutoListening();
     }
 
+    // Main task, device idle. After a gift is opened and online for the first
+    // time: greet the new owner, a few seconds later so that the "ready" sound
+    // and the version are over. Not now (busy)? The next idle tries again.
+    static void ApplyGreeting() {
+        if (!PetDisplay::GreetingDue() || !WifiManager::GetInstance().IsConnected()) return;
+        static esp_timer_handle_t timer = nullptr;
+        if (timer == nullptr) {
+            esp_timer_create_args_t args = {};
+            args.callback = [](void*) {
+                Application::GetInstance().Schedule([] {
+                    if (Application::GetInstance().GetDeviceState() == kDeviceStateIdle &&
+                        WifiManager::GetInstance().IsConnected()) {
+                        // They have just set it up: listen, also at night
+                        last_activity_us_ = esp_timer_get_time();
+                        PetDisplay::listen_tonight = true;
+                        PetDisplay::GreetNewOwner();
+                        Apply();
+                    }
+                });
+            };
+            args.name = "greeting";
+            if (esp_timer_create(&args, &timer) != ESP_OK) return;
+        }
+        if (!esp_timer_is_active(timer)) esp_timer_start_once(timer, 6 * 1000000LL);
+    }
+
     // Main task, device idle. Stops or restarts Wi-Fi for auto listening.
     static void ApplyDoze() {
         int64_t now = esp_timer_get_time();
@@ -599,6 +657,7 @@ class PowerPolicy : public Led {
                      PetDisplay::DozeMinutes());
             PetDisplay::voice_ready = false;
             wifi.StopStation();
+            SetOnline(false);
             Account();
             wifi_off_ = true;
             Account();
@@ -612,6 +671,7 @@ class PowerPolicy : public Led {
             PetDisplay::SetDozing(false);
             resuming_ = true;
             resume_started_us_ = now;
+            online_changed_ms_ = NowMs();
             wifi.StartStation();
         }
         if (resuming_) {
@@ -767,8 +827,14 @@ class PowerPolicy : public Led {
             ESP_LOGI(TAG, "Listening setting %d (0 always on, 2 off, 3 auto, 4 auto night off), doze after %d min",
                      PetDisplay::WakeMode(), PetDisplay::DozeMinutes());
         }
+        // Also on USB power, where it never dozes: not listening all night.
+        if (PetDisplay::listen_tonight && esp_timer_get_time() - last_activity_us_.load() >= DozeAfterUs()) {
+            ESP_LOGI(TAG, "Left alone since it was switched on: back to the night setting");
+            PetDisplay::listen_tonight = false;
+        }
         ApplyDoze();
         ApplyUpdateCheck();
+        ApplyGreeting();
         bool want = PetDisplay::VoiceAllowedNow();
         auto& audio = app.GetAudioService();
         if (audio.IsWakeWordRunning() != want) {
@@ -795,6 +861,29 @@ class PowerPolicy : public Led {
 
 class CustomBoard : public WifiBoard {
   private:
+#if CONFIG_CACCAGOTCHI_PET
+    // The Wi-Fi setup screen (main task). XiaoZhi's notice names the hotspot; any
+    // other notice, or no hotspot open: false.
+    bool ShowWifiSetup(const char* notice) {
+        auto& wifi = WifiManager::GetInstance();
+        std::string ssid = wifi.GetApSsid();
+        if (ssid.empty() || strstr(notice, ssid.c_str()) == nullptr) return false;
+        display_->ShowWifiSetup(ssid.c_str(), wifi.GetApWebUrl().c_str());
+        return true;
+    }
+
+    void InitializeWifiEvents() {
+        static CustomBoard* self = this;
+        PetDisplay::wifi_setup = [](const char* notice) { return self->ShowWifiSetup(notice); };
+        esp_err_t err = esp_event_loop_create_default();  // WifiManager accepts an existing one
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return;
+        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+                                   [](void*, esp_event_base_t, int32_t, void*) { PowerPolicy::SetOnline(true); }, nullptr);
+        esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
+                                   [](void*, esp_event_base_t, int32_t, void*) { PowerPolicy::SetOnline(false); }, nullptr);
+    }
+#endif
+
     i2c_master_bus_handle_t   i2c_bus_;
     Button                    boot_button_;
     Button                    pwr_button_;
@@ -1017,6 +1106,9 @@ class CustomBoard : public WifiBoard {
         InitializeButtons();
         InitializeTools();
         InitializeLcdDisplay();
+#if CONFIG_CACCAGOTCHI_PET
+        InitializeWifiEvents();
+#endif
     }
 
     virtual AudioCodec *GetAudioCodec() override {

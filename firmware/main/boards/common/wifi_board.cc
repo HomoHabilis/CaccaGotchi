@@ -12,6 +12,7 @@
 #include <esp_network.h>
 #include <esp_log.h>
 #include <esp_mac.h>
+#include <esp_wifi.h>
 #include <utility>
 
 #include <material_symbols.h>
@@ -26,6 +27,9 @@ static const char *TAG = "WifiBoard";
 
 // Connection timeout in seconds
 static constexpr int CONNECT_TIMEOUT_SEC = 60;
+// CaccaGotchi: with saved networks, how long the setup hotspot waits for a phone
+// before the saved networks are tried again (a router that was off or slow to start).
+static constexpr int SETUP_IDLE_SEC = 5 * 60;
 
 WifiBoard::WifiBoard() {
     // Create connection timeout timer
@@ -37,12 +41,19 @@ WifiBoard::WifiBoard() {
         .skip_unhandled_events = true
     };
     esp_timer_create(&timer_args, &connect_timer_);
+    timer_args.callback = OnWifiSetupIdle;
+    timer_args.name = "wifi_setup_idle";
+    esp_timer_create(&timer_args, &setup_idle_timer_);
 }
 
 WifiBoard::~WifiBoard() {
     if (connect_timer_) {
         esp_timer_stop(connect_timer_);
         esp_timer_delete(connect_timer_);
+    }
+    if (setup_idle_timer_) {
+        esp_timer_stop(setup_idle_timer_);
+        esp_timer_delete(setup_idle_timer_);
     }
 }
 
@@ -124,6 +135,7 @@ void WifiBoard::OnNetworkEvent(NetworkEvent event, const std::string& data) {
             Blufi::GetInstance().deinit();
 #endif
             in_config_mode_ = false;
+            setup_reopened_ = false;
             ESP_LOGI(TAG, "Connected to WiFi: %s", data.c_str());
             break;
         case NetworkEvent::Scanning:
@@ -142,6 +154,7 @@ void WifiBoard::OnNetworkEvent(NetworkEvent event, const std::string& data) {
         case NetworkEvent::WifiConfigModeExit:
             ESP_LOGI(TAG, "WiFi config mode exited");
             in_config_mode_ = false;
+            esp_timer_stop(setup_idle_timer_);
             // Try to connect with the new credentials
             TryWifiConnect();
             break;
@@ -175,21 +188,44 @@ void WifiBoard::StartWifiConfigMode() {
     auto& wifi_manager = WifiManager::GetInstance();
 
     wifi_manager.StartConfigAp();
+    esp_timer_stop(setup_idle_timer_);
+    if (!SsidManager::GetInstance().GetSsidList().empty()) {
+        esp_timer_start_once(setup_idle_timer_, SETUP_IDLE_SEC * 1000000ULL);
+    }
 
     // Show config prompt after a short delay
-    Application::GetInstance().Schedule([&wifi_manager]() {
+    Application::GetInstance().Schedule([this, &wifi_manager]() {
         std::string hint = Lang::Strings::CONNECT_TO_HOTSPOT;
         hint += wifi_manager.GetApSsid();
         hint += Lang::Strings::ACCESS_VIA_BROWSER;
         hint += wifi_manager.GetApWebUrl();
 
-        Application::GetInstance().Alert(Lang::Strings::WIFI_CONFIG_MODE, hint.c_str(), "gear", Lang::Sounds::OGG_WIFICONFIG);
+        Application::GetInstance().Alert(Lang::Strings::WIFI_CONFIG_MODE, hint.c_str(), "gear",
+                                          setup_reopened_ ? std::string_view() : Lang::Sounds::OGG_WIFICONFIG);
     });
 #elif CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING
     auto &blufi = Blufi::GetInstance();
     // initialize esp-blufi protocol
     blufi.init();
 #endif
+}
+
+void WifiBoard::OnWifiSetupIdle(void* arg) {
+    auto* board = static_cast<WifiBoard*>(arg);
+    wifi_sta_list_t phones = {};
+    if (esp_wifi_ap_get_sta_list(&phones) == ESP_OK && phones.num > 0) {
+        // Somebody is setting it up: look again later
+        esp_timer_start_once(board->setup_idle_timer_, SETUP_IDLE_SEC * 1000000ULL);
+        return;
+    }
+    // Stopping the hotspot waits for its web server: not in the timer task
+    xTaskCreate([](void* arg) {
+        auto* board = static_cast<WifiBoard*>(arg);
+        ESP_LOGI(TAG, "Nobody is using the setup hotspot, trying the saved networks again");
+        board->setup_reopened_ = true;
+        WifiManager::GetInstance().StopConfigAp();  // ConfigModeExit: TryWifiConnect
+        vTaskDelete(NULL);
+    }, "wifi_setup_idle", 4096, board, 2, NULL);
 }
 
 void WifiBoard::EnterWifiConfigMode() {

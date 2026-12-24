@@ -383,6 +383,29 @@ static void test_diary(void)
     CHECK(y == 2028 && mo == 2 && d == 29 && h == 0);
 }
 
+static void test_hatch_now(void)
+{
+    /* a gift opened in the evening: the baby is up for a moment, then sleeps */
+    int64_t t = T0 + 9 * HOUR; /* 21:30 */
+    pet_t p;
+    pet_init(&p, "Test", t, 42);
+    p.utc_offset_min = 9 * 60;
+    pet_hatch(&p, t + 6);
+    pet_hatch(&p, t + 7);
+    CHECK(pet_next_event(&p) == PET_EV_HATCHED && pet_next_event(&p) == PET_EV_NONE);
+    pet_update(&p, t + 300);
+    CHECK(p.stage == PET_STAGE_BABY && !p.asleep);
+    pet_update(&p, t + 900);
+    CHECK(p.asleep);
+
+    /* no clock yet, as when it starts without Wi-Fi: zero days old once it is set */
+    pet_init(&p, "Test", 20, 42);
+    pet_hatch(&p, 26);
+    pet_update(&p, T0);
+    pet_update(&p, T0 + 60);
+    CHECK(p.stage == PET_STAGE_BABY && pet_age_days(&p, T0 + 60) == 0);
+}
+
 static void test_time_off_is_skipped(void)
 {
     int64_t t = T0;
@@ -552,6 +575,7 @@ int main(void)
     test_night_tries_vary();
     test_owner_log_and_args();
     test_diary();
+    test_hatch_now();
     test_time_off_is_skipped();
     test_holiday();
     test_save_roundtrip();

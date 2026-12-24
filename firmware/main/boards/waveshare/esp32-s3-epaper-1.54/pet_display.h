@@ -45,6 +45,11 @@ public:
     void PowerOff(bool battery);
     // Wrapped as a gift and not opened yet: the parcel covers everything.
     static bool GiftActive();
+    // The gift was opened and the new owner not greeted yet: once online and
+    // idle, the board calls GreetNewOwner (main task). It shows how to talk to
+    // the pet, which also says hello out loud when it is allowed to talk now.
+    static bool GreetingDue();
+    static void GreetNewOwner();
     // Sets the system clock (Ota::set_clock): tells the pet when it jumps, so
     // that a correction does not count as time it lived.
     static void SetClock(const struct timeval& tv);
@@ -81,12 +86,24 @@ public:
     // switches off with the parcel on screen.
     static void (*gift_wrapped)();
     static void ReportUpdateStatus(int status);  // any task
+    // The setup hotspot is open: the board shows it as a QR code with
+    // ShowWifiSetup and returns true. `notice` is XiaoZhi's text about it; false
+    // (or nullptr hook) shows a text as it is.
+    static bool (*wifi_setup)(const char* notice);
+    void ShowWifiSetup(const char* ssid, const char* url);
+    // Should be online but has had no Wi-Fi for a while (set by the board; UI
+    // task with the LVGL lock held: must not wait for the Wi-Fi manager).
+    static int (*get_offline)();
     // Auto listening (PET_WAKE_AUTO / AUTO_NIGHT_OFF), driven by the board's power policy:
     // a button press counts as activity; voice_ready is false while the
     // device dozes or Wi-Fi is coming back (no wake word, no spoken
     // reactions); hide_network_notices drops the reconnection bubbles.
     static void (*on_user_activity)();
     static std::atomic<bool> voice_ready;
+    // Night exception for "auto, off at night": the owner has just switched the
+    // device on or opened the gift, so it listens until left alone for the doze
+    // time. Driven by the board; the pet's own beeps stay silent at night.
+    static std::atomic<bool> listen_tonight;
     static std::atomic<bool> hide_network_notices;
     // The board's power policy: the device dozes (Wi-Fi and wake word off).
     // The pet stops its idle animation, hides the clock and redraws only

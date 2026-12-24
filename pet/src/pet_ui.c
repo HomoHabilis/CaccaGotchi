@@ -76,7 +76,7 @@ static gimg_t scene_img, icon_img[ICON_COUNT][2], big_img, item_img[3], pet_img;
 
 typedef enum {
     SCR_HOME, SCR_FOOD, SCR_STATS, SCR_LOG, SCR_BRISTOL, SCR_GAME, SCR_ANIM, SCR_RESULT, SCR_GONE, SCR_NOTICE, SCR_WEIGHT, SCR_CONFIRM,
-    SCR_GIFT, SCR_CARD, SCR_OFF,
+    SCR_GIFT, SCR_CARD, SCR_OFF, SCR_WELCOME,
 } screen_t;
 
 /* Rows of the Stats screen, in BOOT order. The stats page has none (SET_STATS
@@ -102,6 +102,7 @@ typedef struct {
     uint8_t wrapped;
     char message[GIFT_MESSAGE_LEN + 1];
     char from[GIFT_FROM_LEN + 1];
+    uint8_t greet; /* opened, the new owner not yet greeted (pet_ui_welcome) */
 } gift_t;
 #define KIND_GIFT 0x31544647u /* "GFT1" */
 
@@ -145,13 +146,21 @@ static struct {
 
     /* the voice */
     gfx_face_t emotion; /* FACE_AUTO: its own mood */
-    bool speaking;
+    bool speaking, talking;
+
+    /* Wi-Fi setup screen (pet_ui_wifi_setup) */
+    char setup_ssid[33], setup_url[40];
 
     /* gift: opening is the step of the unwrapping animation, 0 = not started */
     gift_t gift;
     int opening;
     uint32_t opening_next;
-    char waiting_notice[320]; /* came while the parcel was on screen */
+    char waiting_notice[320]; /* came while the parcel was on screen, or the egg hatching */
+    bool waiting_setup;       /* the same, for the Wi-Fi setup screen */
+    /* after the card the egg hatches at once: the new owner is looking now, and
+     * the Wi-Fi setup is next */
+    enum { HATCH_NO, HATCH_EGG, HATCH_HELLO, HATCH_WIFI } hatching;
+    uint32_t hatch_next;
 
     /* battery warnings: the last level warned about, 0 = none */
     int batt_warned;
@@ -316,6 +325,7 @@ static void draw_scene(void)
     s.night = is_night();
     s.crown = ui.pet.golden_poops >= 5;
     s.away = ui.pet.holiday;
+    s.sparkle = ui.hatching == HATCH_HELLO;
 
     pet_t shown = ui.pet;
     if (ui.screen == SCR_ANIM) {
@@ -433,6 +443,8 @@ static void update_top(void)
         snprintf(buf, sizeof buf, PET_TR("In carica %d%%", "Charging %d%%"), batt_pct);
     else if (!ui.status[0] && ui.batt_low)
         snprintf(buf, sizeof buf, "%s", PET_TR("Caricami!", "Charge me!"));
+    if (!ui.status[0] && !ui.batt_low && !ui.hatching && ui.pf.offline && ui.pf.offline())
+        snprintf(buf, sizeof buf, "%s", PET_TR("Senza Wi-Fi", "No Wi-Fi"));
     lv_label_set_text(ui.top_left, buf);
     update_battery(batt, batt_pct);
     int h, m;
@@ -448,6 +460,19 @@ static void update_top(void)
     else lv_obj_add_flag(ui.attn, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* Under the scene: the selected menu item, or what the buttons do for the voice
+ * (not right after a button: the owner may be looking for a menu item). */
+#define LABEL_MENU_MS 4000
+
+static void update_label(void)
+{
+    const char *text = MENU_LABELS[pet_lang][ui.sel];
+    if (ui.dozing) text = PET_TR("Un tasto mi sveglia", "Any button wakes me");
+    else if (ui.talking && ui.now_ms - ui.last_input_ms >= LABEL_MENU_MS)
+        text = PET_TR("Tieni BOOT: fine chat", "Hold BOOT: end the chat");
+    if (strcmp(lv_label_get_text(ui.sel_label), text) != 0) lv_label_set_text(ui.sel_label, text);
+}
+
 static void update_bar(void)
 {
     for (int i = 0; i < ICON_COUNT; i++) {
@@ -455,7 +480,7 @@ static void update_bar(void)
         lv_obj_set_style_bg_color(ui.cells[i], on ? lv_color_black() : lv_color_white(), 0);
         lv_image_set_src(ui.icons[i], &icon_img[i][on].dsc);
     }
-    lv_label_set_text(ui.sel_label, MENU_LABELS[pet_lang][ui.sel]);
+    update_label();
 }
 
 static void update_away(void)
@@ -1129,6 +1154,10 @@ static void show_off(bool battery)
 
 #define OPENING_STEPS 6
 #define OPENING_MS    700
+#define HATCH_EGG_MS   6000 /* the egg shakes */
+#define HATCH_HELLO_MS 7000 /* the baby says hello */
+#define HATCH_WIFI_MS  7000 /* it says why the Wi-Fi setup is next */
+#define WELCOME_MS     120000 /* how to talk to it, unless a button closes it */
 
 static void show_gift(void)
 {
@@ -1182,10 +1211,43 @@ static void wrap_gift(void)
     pet_diary_clear();
     save_diary();
     ui.gift.wrapped = 1;
+    ui.gift.greet = 0;
     save_gift();
     ui.opening = 0;
     show_gift();
     if (ui.pf.gift_wrapped) ui.pf.gift_wrapped();
+}
+
+/* ---------------------------------------------------------------- Wi-Fi setup */
+
+/* About 30 characters make a 29x29 code (version 3): 4 px per module. */
+#define QR_PX 116
+
+static void show_wifi_setup(void)
+{
+    if (ui.screen == SCR_ANIM) ui.anim = ANIM_NONE;
+    ui.screen = SCR_NOTICE;
+    ui.last_input_ms = ui.now_ms;
+    open_overlay("WI-FI");
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, PET_TR("Inquadrami col telefono:", "Scan me with your phone:"));
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 25);
+
+    /* The hotspot's name has none of the characters a Wi-Fi code must escape. */
+    char code[80];
+    snprintf(code, sizeof code, "WIFI:T:nopass;S:%s;;", ui.setup_ssid);
+    lv_obj_t *qr = lv_qrcode_create(ui.ov);
+    lv_qrcode_set_size(qr, QR_PX);
+    lv_qrcode_update(qr, code, (uint32_t)strlen(code));
+    lv_obj_align(qr, LV_ALIGN_TOP_MID, 0, 46);
+
+    char buf[96];
+    const char *host = strstr(ui.setup_url, "://");
+    snprintf(buf, sizeof buf, PET_TR("Rete: %s\nPagina: %s", "Network: %s\nPage: %s"), ui.setup_ssid,
+             host ? host + 3 : ui.setup_url);
+    l = mk_label(ui.ov, FONT_S, buf);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(l, 3, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 175);
 }
 
 /* ---------------------------------------------------------------- game */
@@ -1423,7 +1485,7 @@ static const char *event_text(pet_event_t e)
 {
     static char buf[48];
     switch (e) {
-    case PET_EV_HATCHED: snprintf(buf, sizeof buf, PET_TR("Ciao mondo!\nSono %s!", "Hello world!\nI'm %s!"), ui.pet.name); return buf;
+    case PET_EV_HATCHED: return PET_TR("Ciao mondo!\nSono CaccaGotchi!", "Hello world!\nI'm CaccaGotchi!");
     case PET_EV_GREW: snprintf(buf, sizeof buf, PET_TR("Sono cresciuto!\nOra sono un %s.", "I grew!\nNow I'm a %s."), pet_stage_label((pet_stage_t)ui.pet.stage)); return buf;
     case PET_EV_NEEDS_POTTY: return PET_TR("Mi scappa!!", "I need to go!!");
     case PET_EV_ACCIDENT: return PET_TR("Ops... troppo tardi.", "Oops... too late.");
@@ -1497,6 +1559,29 @@ static void check_battery(void)
  * arrives it continues from there. */
 #define CLOCK_WAIT_MS 60000
 
+static void check_hatching(void)
+{
+    if (!ui.hatching || (int32_t)(ui.now_ms - ui.hatch_next) < 0) return;
+    if (ui.hatching == HATCH_EGG) {
+        ui.hatching = HATCH_HELLO;
+        ui.hatch_next = ui.now_ms + HATCH_HELLO_MS;
+        pet_hatch(&ui.pet, now_s());
+        save();
+        return;
+    }
+    if (ui.hatching == HATCH_HELLO && (ui.waiting_notice[0] || ui.waiting_setup)) {
+        ui.hatching = HATCH_WIFI;
+        ui.hatch_next = ui.now_ms + HATCH_WIFI_MS;
+        say(PET_TR("Per parlare mi\nserve il Wi-Fi.\nMe lo colleghi?", "I need Wi-Fi to\ntalk. Will you\nconnect me?"), HATCH_WIFI_MS);
+        return;
+    }
+    ui.hatching = HATCH_NO;
+    if (ui.waiting_setup) show_wifi_setup();
+    else if (ui.waiting_notice[0]) pet_ui_notice(ui.waiting_notice);
+    ui.waiting_setup = false;
+    ui.waiting_notice[0] = '\0';
+}
+
 static void check_clock(void)
 {
     if (clock_ok()) {
@@ -1515,7 +1600,7 @@ static void check_clock(void)
 
 void pet_ui_button(pet_button_t btn, pet_press_t press)
 {
-    if (ui.screen == SCR_OFF) return;
+    if (ui.screen == SCR_OFF || ui.hatching) return;
     ui.last_input_ms = ui.now_ms;
     /* a button wakes the device (the platform clears dozing too) */
     if (ui.dozing) pet_ui_set_dozing(false);
@@ -1654,9 +1739,16 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         break;
     case SCR_CARD:
         ui.gift.wrapped = 0;
+        ui.gift.greet = 1;
         save_gift();
         pet_ui_new_egg(); /* laid now, not when it was wrapped */
-        if (ui.waiting_notice[0]) pet_ui_notice(ui.waiting_notice);
+        say(PET_TR("Un uovo!\nSi muove...", "An egg!\nIt's moving..."), HATCH_EGG_MS);
+        ui.hatching = HATCH_EGG;
+        ui.hatch_next = ui.now_ms + HATCH_EGG_MS;
+        break;
+    case SCR_WELCOME:
+        go_home();
+        if (boot && !click && ui.pf.talk) ui.pf.talk(); /* as it says */
         break;
     case SCR_RESULT:
     default:
@@ -1751,6 +1843,10 @@ void pet_ui_tick(uint32_t ms)
     check_battery();
     int64_t t = now_s();
     if (ui.pf.utc_offset_min) ui.pet.utc_offset_min = (int16_t)ui.pf.utc_offset_min();
+    check_hatching();
+    /* never hatch behind the Wi-Fi setup or another notice: the two minutes
+     * start again once it is gone */
+    if (ui.pet.stage == PET_STAGE_EGG && ui.screen == SCR_NOTICE) ui.pet.born = t;
     pet_update(&ui.pet, t);
     handle_events();
 
@@ -1763,13 +1859,16 @@ void pet_ui_tick(uint32_t ms)
         if (ui.screen == SCR_GAME && ms - ui.last_input_ms > MENU_IDLE_MS) go_home();
         break;
     case SCR_HOME: break;
+    case SCR_WELCOME:
+        if (ms - ui.last_input_ms > WELCOME_MS) go_home();
+        break;
     default:
         if (ms - ui.last_input_ms > MENU_IDLE_MS && ui.screen != SCR_GONE && ui.screen != SCR_NOTICE) go_home();
         break;
     }
 
     uint32_t period = ui.pf.idle_frame_ms ? ui.pf.idle_frame_ms : 1000;
-    if (ui.speaking && ui.screen == SCR_HOME) period = TALK_FRAME_MS;
+    if ((ui.speaking || ui.hatching) && ui.screen == SCR_HOME) period = TALK_FRAME_MS;
     bool active = ui.screen != SCR_HOME || ui.status[0] || ui.bubble_until || !last_active_ms;
     if (active) last_active_ms = ms ? ms : 1;
     /* Quiet QUIET_AFTER_MS after the last activity or button, not after both
@@ -1791,6 +1890,7 @@ void pet_ui_tick(uint32_t ms)
     }
     if (ui.dirty && ui.screen == SCR_HOME) {
         update_top();
+        update_label();
         draw_scene();
         ui.shown_sig = visible_sig();
     }
@@ -1819,16 +1919,19 @@ pet_result_t pet_ui_do(pet_action_t action, int arg, int arg2)
 void pet_ui_say(const char *text, uint32_t ms)
 {
     if (ui.gift.wrapped || ui.screen == SCR_OFF) return;
-    if (ui.screen != SCR_HOME) go_home();
+    if (ui.screen == SCR_GAME) return; /* it would cover the game */
+    /* menus and pages stay open: the bubble waits behind them */
+    if (ui.screen == SCR_ANIM || ui.screen == SCR_NOTICE) go_home();
     say(text, ms);
 }
 
 void pet_ui_notice(const char *text)
 {
     if (ui.screen == SCR_OFF) return;
-    if (ui.gift.wrapped) { /* after the parcel and the card */
+    if (ui.gift.wrapped || ui.hatching) { /* after the parcel, the card and the hatching */
         snprintf(ui.waiting_notice, sizeof ui.waiting_notice, "%s", text ? text : "");
         utf8_trim(ui.waiting_notice);
+        ui.waiting_setup = false;
         return;
     }
     if (!text || !*text) {
@@ -1843,6 +1946,18 @@ void pet_ui_notice(const char *text)
     lv_obj_set_width(l, W - 12);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_pos(l, 6, 28);
+}
+
+void pet_ui_wifi_setup(const char *ssid, const char *url)
+{
+    if (ui.screen == SCR_OFF) return;
+    snprintf(ui.setup_ssid, sizeof ui.setup_ssid, "%s", ssid);
+    snprintf(ui.setup_url, sizeof ui.setup_url, "%s", url);
+    if (ui.gift.wrapped || ui.hatching) { /* as for a notice */
+        ui.waiting_setup = true;
+        return;
+    }
+    show_wifi_setup();
 }
 
 void pet_ui_set_status(const char *text)
@@ -1869,6 +1984,13 @@ void pet_ui_set_emotion(const char *emotion)
         if (strcmp(emotion, faces[i].name) == 0) f = faces[i].face;
     if (f != ui.emotion) ui.dirty = true;
     ui.emotion = f;
+}
+
+void pet_ui_set_talking(bool talking)
+{
+    if (talking == ui.talking) return;
+    ui.talking = talking;
+    ui.dirty = true;
 }
 
 void pet_ui_set_speaking(bool speaking)
@@ -1905,6 +2027,36 @@ void pet_ui_gift_set(const char *message, const char *from)
     utf8_trim(ui.gift.message);
     utf8_trim(ui.gift.from);
     save_gift();
+    /* dictated while looking at the old text */
+    if (ui.screen == SCR_CONFIRM && ui.confirm_what == SET_GIFT) show_confirm();
+}
+
+bool pet_ui_welcome_due(void)
+{
+    return ui.gift.greet && !ui.gift.wrapped && !ui.hatching && ui.screen != SCR_OFF && ui.pet.stage != PET_STAGE_GONE;
+}
+
+void pet_ui_welcome(void)
+{
+    if (!pet_ui_welcome_due()) return;
+    ui.gift.greet = 0;
+    save_gift();
+    ui.screen = SCR_WELCOME;
+    ui.last_input_ms = ui.now_ms;
+    open_overlay(PET_TR("PARLIAMO!", "LET'S TALK!"));
+    lv_obj_t *l = mk_label(ui.ov, FONT_S,
+                           ui.wake_mode == PET_WAKE_OFF
+                               ? PET_TR("Ora ti sento e parlo!\n\nTieni premuto BOOT e\nraccontami qualcosa.\n\n"
+                                        "Prova con:\n\"Come stai?\"\n\"Ho fatto la cacca!\"",
+                                        "Now I hear you and\nI can talk!\n\nHold BOOT and tell me\nsomething.\n\n"
+                                        "Try:\n\"How are you?\"\n\"I did a poop!\"")
+                               : PET_TR("Ora ti sento e parlo!\n\nDi' \"Ciao CaccaGotchi\"\noppure tieni premuto\nBOOT, e raccontami\n"
+                                        "qualcosa.\n\nProva con:\n\"Come stai?\"\n\"Ho fatto la cacca!\"",
+                                        "Now I hear you and\nI can talk!\n\nSay \"Ciao CaccaGotchi\"\nor hold BOOT, and tell\n"
+                                        "me something.\n\nTry:\n\"How are you?\"\n\"I did a poop!\""));
+    lv_obj_set_style_text_line_space(l, 3, 0);
+    lv_obj_set_pos(l, 8, 32);
+    hint(PET_TR("un tasto: ok", "any button: ok"));
 }
 
 bool pet_ui_gift_active(void) { return ui.gift.wrapped; }

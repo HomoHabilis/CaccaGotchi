@@ -140,6 +140,8 @@
   const voice = () => M.ccall("sim_voice", null, ["string", "number"], [emotion, speaking.checked ? 1 : 0]);
   document.querySelectorAll("[data-emotion]").forEach((b) => b.onclick = () => { emotion = b.dataset.emotion; voice(); });
   speaking.onchange = voice;
+  document.querySelectorAll("[data-setup]").forEach((b) => b.onclick = () => M._sim_wifi_setup(Number(b.dataset.setup)));
+  document.querySelectorAll("[data-state]").forEach((c) => c.onchange = () => M[c.dataset.state](c.checked ? 1 : 0));
   document.querySelectorAll("[data-battery]").forEach((b) => b.onclick = () => M._sim_set_battery(Number(b.dataset.battery)));
   document.querySelectorAll("[data-off]").forEach((b) => b.onclick = () => switchOff(Number(b.dataset.off)));
   document.getElementById("card").onclick = () => {

@@ -165,6 +165,8 @@ typedef struct {
 void pet_init(pet_t *p, const char *name, int64_t now, uint32_t seed);
 /* Advance the simulation to `now`. Long gaps are processed in steps. */
 void pet_update(pet_t *p, int64_t now);
+/* The egg hatches now, rather than two minutes after it was laid. */
+void pet_hatch(pet_t *p, int64_t now);
 /* Pop the next event for the UI, PET_EV_NONE when empty. */
 pet_event_t pet_next_event(pet_t *p);
 

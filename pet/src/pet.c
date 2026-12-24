@@ -418,15 +418,20 @@ static void warn_once(pet_t *p, bool cond, uint8_t bit, pet_event_t e)
     }
 }
 
+void pet_hatch(pet_t *p, int64_t now)
+{
+    if (p->stage != PET_STAGE_EGG) return;
+    p->stage = PET_STAGE_BABY;
+    p->hatched = now;
+    night.awake_until = now + NIGHT_AWAKE_SECS; /* born at night: up for a first look around */
+    push_event(p, PET_EV_HATCHED);
+}
+
 static void step(pet_t *p, int64_t t, float dt_s)
 {
     if (p->stage == PET_STAGE_GONE) return;
     if (p->stage == PET_STAGE_EGG) {
-        if (t - p->born >= HATCH_SECS) {
-            p->stage = PET_STAGE_BABY;
-            p->hatched = t;
-            push_event(p, PET_EV_HATCHED);
-        }
+        if (t - p->born >= HATCH_SECS) pet_hatch(p, t);
         return;
     }
 
@@ -511,6 +516,7 @@ void pet_update(pet_t *p, int64_t now)
     /* created before the clock was set: start life now */
     if (p->last_update < PET_MIN_VALID_TIME) {
         p->born = p->last_update = now;
+        if (p->hatched) p->hatched = now;
         return;
     }
     int64_t gap = now - p->last_update;
