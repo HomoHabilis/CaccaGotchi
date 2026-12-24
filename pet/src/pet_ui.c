@@ -150,6 +150,8 @@ static struct {
 
     /* Wi-Fi setup screen (pet_ui_wifi_setup) */
     char setup_ssid[33], setup_url[40];
+    enum { SETUP_NO, SETUP_JOIN, SETUP_SIGN_IN } setup; /* what the notice on screen is */
+    uint32_t setup_alone_ms; /* the last tick with a phone on the hotspot */
 
     /* gift: opening is the step of the unwrapping animation, 0 = not started */
     gift_t gift;
@@ -1187,9 +1189,42 @@ static void wrap_gift(void)
 
 /* About 30 characters make a 29x29 code (version 3): 4 px per module. */
 #define QR_PX 116
+/* A phone may drop out for a moment, and the hotspot closes when setup is done:
+ * the code comes back only when no phone returns. */
+#define SETUP_ALONE_MS 5000
+
+static const char *setup_host(void)
+{
+    const char *host = strstr(ui.setup_url, "://");
+    return host ? host + 3 : ui.setup_url;
+}
+
+/* A phone has joined, but its setup page may not have opened. */
+static void show_wifi_sign_in(void)
+{
+    ui.setup = SETUP_SIGN_IN;
+    ui.last_input_ms = ui.now_ms;
+    open_overlay("WI-FI");
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, PET_TR("Telefono collegato!\n\nNon si apre la pagina?\nSul telefono tocca:",
+                                                 "Phone connected!\n\nNo page opened?\nTap on your phone:"));
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(l, 3, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 32);
+    /* the start of what Android says, in the notification and in the Wi-Fi list */
+    l = mk_label(ui.ov, FONT_L, PET_TR("\"Accedi...\"", "\"Sign in...\""));
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 106);
+    char buf[96];
+    snprintf(buf, sizeof buf, PET_TR("(notifiche o rete Wi-Fi)\n\nPagina: %s", "(alerts or Wi-Fi list)\n\nPage: %s"),
+             setup_host());
+    l = mk_label(ui.ov, FONT_S, buf);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(l, 3, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 138);
+}
 
 static void show_wifi_setup(void)
 {
+    ui.setup = SETUP_JOIN;
     if (ui.screen == SCR_ANIM) ui.anim = ANIM_NONE;
     ui.screen = SCR_NOTICE;
     ui.last_input_ms = ui.now_ms;
@@ -1206,13 +1241,20 @@ static void show_wifi_setup(void)
     lv_obj_align(qr, LV_ALIGN_TOP_MID, 0, 46);
 
     char buf[96];
-    const char *host = strstr(ui.setup_url, "://");
-    snprintf(buf, sizeof buf, PET_TR("Rete: %s\nPagina: %s", "Network: %s\nPage: %s"), ui.setup_ssid,
-             host ? host + 3 : ui.setup_url);
+    snprintf(buf, sizeof buf, PET_TR("Rete: %s\nPagina: %s", "Network: %s\nPage: %s"), ui.setup_ssid, setup_host());
     l = mk_label(ui.ov, FONT_S, buf);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_line_space(l, 3, 0);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 175);
+}
+
+static void check_wifi_setup(void)
+{
+    if (ui.screen != SCR_NOTICE || !ui.setup || !ui.pf.setup_phones) return;
+    int phones = ui.pf.setup_phones();
+    if (phones) ui.setup_alone_ms = ui.now_ms; /* the hotspot is off: the screen stays as it is */
+    if (ui.setup == SETUP_JOIN && phones > 0) show_wifi_sign_in();
+    else if (ui.setup == SETUP_SIGN_IN && ui.now_ms - ui.setup_alone_ms > SETUP_ALONE_MS) show_wifi_setup();
 }
 
 /* ---------------------------------------------------------------- game */
@@ -1795,6 +1837,7 @@ void pet_ui_tick(uint32_t ms)
     int64_t t = now_s();
     if (ui.pf.utc_offset_min) ui.pet.utc_offset_min = (int16_t)ui.pf.utc_offset_min();
     check_hatching();
+    check_wifi_setup();
     /* never hatch behind the Wi-Fi setup or another notice: the two minutes
      * start again once it is gone */
     if (ui.pet.stage == PET_STAGE_EGG && ui.screen == SCR_NOTICE) ui.pet.born = t;
@@ -1891,6 +1934,7 @@ void pet_ui_notice(const char *text)
     }
     if (ui.screen == SCR_ANIM) ui.anim = ANIM_NONE;
     ui.screen = SCR_NOTICE;
+    ui.setup = SETUP_NO;
     ui.last_input_ms = ui.now_ms;
     open_overlay("CACCAGOTCHI");
     lv_obj_t *l = mk_label(ui.ov, FONT_S, text);

@@ -113,6 +113,9 @@ typedef struct {
      * for a while (not while dozing): the top bar says so. Read at each home
      * screen frame, so keep it cheap. */
     int (*offline)(void);
+    /* optional: how many phones are on the setup hotspot, negative when it is
+     * off. Read at each tick while the Wi-Fi setup screen is up: keep it cheap. */
+    int (*setup_phones)(void);
 } pet_platform_t;
 
 /* "Updates" row on the settings page, set by the platform after check_update. */
@@ -147,8 +150,9 @@ void pet_ui_say(const char *text, uint32_t ms);
  * NULL or "" removes it. Any button also dismisses it. */
 void pet_ui_notice(const char *text);
 /* The Wi-Fi setup screen, a notice with a QR code to join the setup hotspot (an
- * open network). Phones then open the setup page by themselves; its address
- * is below, in case one does not. pet_ui_notice(NULL) removes it. */
+ * open network). Once a phone is on it (setup_phones), the screen says what to
+ * tap there: Android opens the setup page by itself only when the network was
+ * picked from its list, not from a code. pet_ui_notice(NULL) removes it. */
 void pet_ui_wifi_setup(const char *ssid, const char *url);
 /* Short status shown in the top bar instead of the pet's name, e.g.
  * "Listening...". NULL or "" shows the name again. */
