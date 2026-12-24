@@ -83,7 +83,7 @@ typedef enum {
  * shows it), language, volume and updates are on the settings page, the wake
  * word rows on the listening page, the battery has its own page, then the options page (holiday,
  * new egg, gift, Wi-Fi reset). Rows the platform does not offer are skipped. */
-typedef enum { SET_STATS, SET_LANG, SET_VOLUME, SET_UPDATE, SET_WAKE, SET_DOZE, SET_POWER, SET_HOLIDAY, SET_NEW_EGG, SET_GIFT, SET_WIFI, SET_COUNT } set_item_t;
+typedef enum { SET_STATS, SET_LANG, SET_VOLUME, SET_UPDATE, SET_SERVER, SET_VOICE, SET_WAKE, SET_DOZE, SET_POWER, SET_HOLIDAY, SET_NEW_EGG, SET_GIFT, SET_WIFI, SET_COUNT } set_item_t;
 
 typedef enum {
     ANIM_NONE, ANIM_EAT, ANIM_DRINK, ANIM_POTTY, ANIM_POTTY_FAIL, ANIM_FLUSH, ANIM_MEDICINE, ANIM_NO, ANIM_CHEER, ANIM_EAT_POOP,
@@ -189,6 +189,8 @@ static struct {
     int doze_min;
     int volume;
     int update_status; /* pet_update_status_t */
+    int server;        /* pet_server_t, read when the Stats screen opens */
+    int voice;         /* local server voice, read when the Stats screen opens */
 
     /* menu action waiting for its animation to end before pf.acted */
     bool via_tool; /* inside pet_ui_do: not the owner's own menu action */
@@ -623,6 +625,9 @@ static bool set_available(int item)
     switch (item) {
     case SET_VOLUME: return ui.pf.load_volume != NULL && ui.pf.save_volume != NULL;
     case SET_UPDATE: return ui.pf.check_update != NULL;
+    case SET_SERVER: return ui.pf.load_server != NULL && ui.pf.save_server != NULL;
+    case SET_VOICE:
+        return ui.pf.load_voice != NULL && ui.pf.save_voice != NULL && ui.server == PET_SERVER_LOCAL;
     case SET_WAKE: return ui.pf.load_wake_mode != NULL;
     case SET_DOZE:
         return ui.pf.load_wake_mode != NULL && ui.pf.load_doze_min != NULL &&
@@ -799,7 +804,8 @@ static void show_settings(void)
                  ui.pf.version);
     lv_obj_t *l = mk_label(ui.ov, FONT_S, text);
     lv_obj_set_pos(l, 6, 28);
-    int rows = 1 + set_available(SET_VOLUME) + set_available(SET_UPDATE);
+    int rows = 1 + set_available(SET_VOLUME) + set_available(SET_UPDATE) + set_available(SET_SERVER) +
+               set_available(SET_VOICE);
     int y = 165 - 20 * (rows - 1);
     char buf[40];
     set_row(y, PET_TR("Lingua: Italiano", "Language: English"), ui.set_sel == SET_LANG);
@@ -815,6 +821,21 @@ static void show_settings(void)
             {"Updates: check now", "Checking...", "Up to date", "Check failed"},
         };
         set_row(y, upd[pet_lang][ui.update_status & 3], ui.set_sel == SET_UPDATE);
+        y += 20;
+    }
+    if (set_available(SET_SERVER)) {
+        static const char *const srv[PET_LANG_COUNT][3] = {
+            {"Server: XiaoZhi", "Server: Mac locale", "Server: Mac assente"},
+            {"Server: XiaoZhi", "Server: local Mac", "Server: Mac not found"},
+        };
+        set_row(y, srv[pet_lang][ui.server >= 0 && ui.server <= 2 ? ui.server : 0], ui.set_sel == SET_SERVER);
+        y += 20;
+    }
+    if (set_available(SET_VOICE)) {
+        static const char *const names[PET_VOICE_COUNT] = PET_VOICE_NAMES;
+        snprintf(buf, sizeof buf, PET_TR("Voce: %s", "Voice: %s"),
+                 names[ui.voice >= 0 && ui.voice < PET_VOICE_COUNT ? ui.voice : 0]);
+        set_row(y, buf, ui.set_sel == SET_VOICE);
     }
     hint(PET_TR("BOOT avanti PWR cambia", "BOOT next  PWR change"));
 }
@@ -822,7 +843,11 @@ static void show_settings(void)
 static void show_stats(void)
 {
     if (!set_available(ui.set_sel)) ui.set_sel = SET_STATS;
-    if (ui.set_sel == SET_LANG || ui.set_sel == SET_VOLUME || ui.set_sel == SET_UPDATE) { show_settings(); return; }
+    if (ui.set_sel == SET_LANG || ui.set_sel == SET_VOLUME || ui.set_sel == SET_UPDATE || ui.set_sel == SET_SERVER ||
+        ui.set_sel == SET_VOICE) {
+        show_settings();
+        return;
+    }
     if (ui.set_sel == SET_WAKE || ui.set_sel == SET_DOZE) { show_listening(); return; }
     if (ui.set_sel == SET_POWER) { show_power(); return; }
     if (ui.set_sel >= SET_HOLIDAY) { show_options(); return; }
@@ -886,6 +911,16 @@ static void show_confirm(void)
                         "New egg, empty diary, Wi-Fi forgotten, then I switch off. The card:\n\n\"%s\"%s%s"),
                  gift_message(), ui.gift.from[0] ? "\n- " : "", ui.gift.from);
         break;
+    case SET_SERVER: {
+        bool to_local = ui.server == PET_SERVER_XIAOZHI;
+        title = PET_TR("CAMBIO SERVER?", "SWITCH SERVER?");
+        yes = to_local ? PET_TR("Sì, Mac locale", "Yes, local Mac") : PET_TR("Sì, XiaoZhi", "Yes, XiaoZhi");
+        snprintf(buf, sizeof buf, "%s",
+                 to_local ? PET_TR("Parlo col server sul Mac di casa e mi riavvio. Se non lo trovo, uso XiaoZhi.",
+                                   "I talk to the server on the home Mac and restart. If I can't find it, XiaoZhi.")
+                          : PET_TR("Torno a XiaoZhi (il cloud) e mi riavvio.", "Back to XiaoZhi (the cloud), and restart."));
+        break;
+    }
     default:
         title = PET_TR("RESET WI-FI?", "RESET WI-FI?");
         yes = PET_TR("Sì, reset Wi-Fi", "Yes, reset Wi-Fi");
@@ -1477,6 +1512,8 @@ static void activate(int item)
         ui.set_sel = 0;
         /* re-read: the volume may have been changed by voice */
         if (ui.pf.load_volume) ui.volume = ui.pf.load_volume();
+        if (ui.pf.load_server) ui.server = ui.pf.load_server();
+        if (ui.pf.load_voice) ui.voice = ui.pf.load_voice(); /* may have been changed by voice */
         /* the last check's result is old news; a running one stays shown */
         if (ui.update_status != PET_UPDATE_CHECKING) ui.update_status = PET_UPDATE_IDLE;
         show_stats();
@@ -1686,6 +1723,12 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
             if (ui.pf.save_doze_min) ui.pf.save_doze_min(ui.doze_min);
             show_stats();
             break;
+        case SET_VOICE:
+            ui.voice = (ui.voice + 1) % PET_VOICE_COUNT;
+            ui.pf.save_voice(ui.voice);
+            show_stats();
+            break;
+        case SET_SERVER:
         case SET_HOLIDAY:
         case SET_NEW_EGG:
         case SET_GIFT:
@@ -1712,6 +1755,12 @@ void pet_ui_button(pet_button_t btn, pet_press_t press)
         }
         if (ui.confirm_what == SET_NEW_EGG) {
             pet_ui_new_egg();
+        } else if (ui.confirm_what == SET_SERVER) {
+            save(); /* the device restarts */
+            int to = ui.server == PET_SERVER_XIAOZHI ? PET_SERVER_LOCAL : PET_SERVER_XIAOZHI;
+            close_overlay();
+            ui.screen = SCR_HOME;
+            ui.pf.save_server(to);
         } else if (ui.confirm_what == SET_HOLIDAY) {
             pet_ui_set_holiday(!ui.pet.holiday);
         } else if (ui.confirm_what == SET_GIFT) {
