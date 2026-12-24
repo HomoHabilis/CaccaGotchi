@@ -94,6 +94,8 @@ public:
     // Should be online but has had no Wi-Fi for a while (set by the board; UI
     // task with the LVGL lock held: must not wait for the Wi-Fi manager).
     static int (*get_offline)();
+    // Phones on the setup hotspot, -1 while it is off. Set by the board.
+    static std::atomic<int> setup_phones;
     // Auto listening (PET_WAKE_AUTO / AUTO_NIGHT_OFF), driven by the board's power policy:
     // a button press counts as activity; voice_ready is false while the
     // device dozes or Wi-Fi is coming back (no wake word, no spoken
