@@ -88,7 +88,8 @@ the menu.
 ## Gift mode and the talking face
 
 Options > "Wrap as a gift": new egg, empty diary, Wi-Fi forgotten, and the
-device switches off with a parcel on the e-paper. Whoever switches it on
+device switches off with a parcel on the e-paper, and again after about three
+minutes if it was switched on but not opened (`pet_ui_gift_waiting()`). Whoever switches it on
 presses a button to open it, reads the card, and gets the egg, which hatches a
 few seconds later. Notices (Wi-Fi setup) wait until the baby has said hello and
 that it needs Wi-Fi to talk. Once online (`pet_ui_welcome()`), a page shows how

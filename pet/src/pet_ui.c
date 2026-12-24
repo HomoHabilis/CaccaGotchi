@@ -2026,6 +2026,8 @@ void pet_ui_gift_set(const char *message, const char *from)
     if (ui.screen == SCR_CONFIRM && ui.confirm_what == SET_GIFT) show_confirm();
 }
 
+bool pet_ui_gift_waiting(void) { return ui.gift.wrapped && !ui.opening; }
+
 bool pet_ui_welcome_due(void)
 {
     return ui.gift.greet && !ui.gift.wrapped && !ui.hatching && ui.screen != SCR_OFF && ui.pet.stage != PET_STAGE_GONE;

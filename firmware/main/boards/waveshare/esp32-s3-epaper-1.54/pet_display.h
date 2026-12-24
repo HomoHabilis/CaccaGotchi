@@ -45,6 +45,7 @@ public:
     void PowerOff(bool battery);
     // Wrapped as a gift and not opened yet: the parcel covers everything.
     static bool GiftActive();
+    static bool GiftWaiting();  // nobody has started opening it
     // The gift was opened and the new owner not greeted yet: once online and
     // idle, the board calls GreetNewOwner (main task). It shows how to talk to
     // the pet, which also says hello out loud when it is allowed to talk now.

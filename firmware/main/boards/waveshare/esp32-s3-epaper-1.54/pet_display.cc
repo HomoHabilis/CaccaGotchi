@@ -512,6 +512,8 @@ void PetDisplay::PowerOff(bool battery) {
 
 bool PetDisplay::GiftActive() { return instance_ != nullptr && pet_ui_gift_active(); }
 
+bool PetDisplay::GiftWaiting() { return instance_ != nullptr && pet_ui_gift_waiting(); }
+
 bool PetDisplay::GreetingDue() { return instance_ != nullptr && pet_ui_welcome_due(); }
 
 void PetDisplay::GreetNewOwner() {
