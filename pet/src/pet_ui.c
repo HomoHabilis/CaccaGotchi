@@ -1199,27 +1199,29 @@ static const char *setup_host(void)
     return host ? host + 3 : ui.setup_url;
 }
 
-/* A phone has joined, but its setup page may not have opened. */
+/* Centered lines from y down. */
+static void wifi_lines(const lv_font_t *font, int y, const char *text)
+{
+    lv_obj_t *l = mk_label(ui.ov, font, text);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(l, 3, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
+}
+
+/* A phone has joined, but its setup page may not have opened: after a join from
+ * a code, iPhone opens it once its Wi-Fi settings are up, and Android when the
+ * network is tapped there. */
 static void show_wifi_sign_in(void)
 {
     ui.setup = SETUP_SIGN_IN;
     ui.last_input_ms = ui.now_ms;
     open_overlay("WI-FI");
-    lv_obj_t *l = mk_label(ui.ov, FONT_S, PET_TR("Telefono collegato!\n\nNon si apre la pagina?\nSul telefono tocca:",
-                                                 "Phone connected!\n\nNo page opened?\nTap on your phone:"));
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_line_space(l, 3, 0);
-    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 32);
-    /* the start of what Android says, in the notification and in the Wi-Fi list */
-    l = mk_label(ui.ov, FONT_L, PET_TR("\"Accedi...\"", "\"Sign in...\""));
-    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 106);
+    wifi_lines(FONT_S, 34, PET_TR("Telefono collegato!\n\nNon si apre la pagina?\nSul telefono vai in",
+                                  "Phone connected!\n\nNo page opened?\nOn your phone go to"));
+    wifi_lines(FONT_L, 98, PET_TR("Impostazioni\nWi-Fi", "Settings\nWi-Fi"));
     char buf[96];
-    snprintf(buf, sizeof buf, PET_TR("(notifiche o rete Wi-Fi)\n\nPagina: %s", "(alerts or Wi-Fi list)\n\nPage: %s"),
-             setup_host());
-    l = mk_label(ui.ov, FONT_S, buf);
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_line_space(l, 3, 0);
-    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 138);
+    snprintf(buf, sizeof buf, PET_TR("e tocca %s\n\nOppure apri %s", "and tap %s\n\nOr open %s"), ui.setup_ssid, setup_host());
+    wifi_lines(FONT_S, 144, buf);
 }
 
 static void show_wifi_setup(void)
@@ -1229,8 +1231,10 @@ static void show_wifi_setup(void)
     ui.screen = SCR_NOTICE;
     ui.last_input_ms = ui.now_ms;
     open_overlay("WI-FI");
-    lv_obj_t *l = mk_label(ui.ov, FONT_S, PET_TR("Inquadrami col telefono:", "Scan me with your phone:"));
-    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 25);
+    lv_obj_t *l = mk_label(ui.ov, FONT_S, ui.setup_ssid);
+    lv_obj_set_style_text_color(l, lv_color_white(), 0);
+    lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -6, 6);
+    wifi_lines(FONT_S, 25, PET_TR("Inquadrami col telefono:", "Scan me with your phone:"));
 
     /* The hotspot's name has none of the characters a Wi-Fi code must escape. */
     char code[80];
@@ -1240,12 +1244,8 @@ static void show_wifi_setup(void)
     lv_qrcode_update(qr, code, (uint32_t)strlen(code));
     lv_obj_align(qr, LV_ALIGN_TOP_MID, 0, 46);
 
-    char buf[96];
-    snprintf(buf, sizeof buf, PET_TR("Rete: %s\nPagina: %s", "Network: %s\nPage: %s"), ui.setup_ssid, setup_host());
-    l = mk_label(ui.ov, FONT_S, buf);
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_line_space(l, 3, 0);
-    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 175);
+    /* on the hotspot, the phone can no longer look it up without leaving */
+    wifi_lines(FONT_S, 173, PET_TR("Prima copia la password\ndel Wi-Fi di casa!", "First copy the password\nof your home Wi-Fi!"));
 }
 
 static void check_wifi_setup(void)
