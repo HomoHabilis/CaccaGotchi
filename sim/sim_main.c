@@ -9,7 +9,7 @@
  * buttons (b/p = BOOT/PWR click, B/P = long, w = wait 1 s, h = skip 1 h, d = log
  * an owner's poop, s = start/stop speaking, {happy} = an emotion of the AI, t = the
  * voice says something, c = it writes a gift card, W = online after a gift, n/N = a system notice comes /
- * goes, q = the Wi-Fi setup screen, z = doze on/off,
+ * goes, q = the Wi-Fi setup screen, j = a phone on its hotspot, z = doze on/off,
  * k = conversation on/off, f = Wi-Fi lost / back, o/O = power off / battery empty) and writes the final screen as a PBM
  * image.
  */
@@ -182,6 +182,8 @@ static void plat_reset_wifi(void)
 }
 static int sim_offline;
 static int plat_offline(void) { return sim_offline; }
+static int sim_phones;
+static int plat_setup_phones(void) { return sim_phones; }
 /* Sample battery numbers, so the battery page can be previewed. */
 static int plat_power(pet_power_t *out)
 {
@@ -286,6 +288,7 @@ EMSCRIPTEN_KEEPALIVE void sim_voice(const char *emotion, int speaking)
 EMSCRIPTEN_KEEPALIVE void sim_talking(int on) { pet_ui_set_talking(on); pet_ui_set_status(on ? PET_TR("In ascolto...", "Listening...") : NULL); }
 EMSCRIPTEN_KEEPALIVE void sim_doze(int on) { pet_ui_set_dozing(on); }
 EMSCRIPTEN_KEEPALIVE void sim_set_offline(int on) { sim_offline = on; }
+EMSCRIPTEN_KEEPALIVE void sim_phone(int on) { sim_phones = on; }
 EMSCRIPTEN_KEEPALIVE void sim_wifi_setup(int on)
 {
     if (on) pet_ui_wifi_setup("Xiaozhi-A1B2", "http://192.168.4.1");
@@ -370,6 +373,7 @@ static void setup(void)
         .version = SIM_VERSION,
         .battery = plat_battery,
         .offline = plat_offline,
+        .setup_phones = plat_setup_phones,
     };
     pet_ui_create(scr, &pf);
 }
@@ -408,6 +412,7 @@ int main(int argc, char **argv)
         case 'n': pet_ui_notice("Wi-Fi setup"); break;
         case 'N': pet_ui_notice(NULL); break;
         case 'q': sim_wifi_setup(1); break;
+        case 'j': sim_phone(!sim_phones); break;
         case 'z': sim_doze(!pet_ui_dozing()); break;
         case 'k': sim_talking(talking = !talking); break;
         case 'f': sim_set_offline(!sim_offline); break;

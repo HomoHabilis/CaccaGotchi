@@ -881,6 +881,30 @@ class CustomBoard : public WifiBoard {
                                    [](void*, esp_event_base_t, int32_t, void*) { PowerPolicy::SetOnline(true); }, nullptr);
         esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
                                    [](void*, esp_event_base_t, int32_t, void*) { PowerPolicy::SetOnline(false); }, nullptr);
+        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, OnSetupHotspot, nullptr);
+    }
+
+    // Which phones are on the setup hotspot, a bit for each association id
+    // (a phone that comes back without having left keeps its bit).
+    static void OnSetupHotspot(void*, esp_event_base_t, int32_t id, void* data) {
+        static uint32_t phones = 0;
+        switch (id) {
+            case WIFI_EVENT_AP_START:
+                phones = 0;
+                break;
+            case WIFI_EVENT_AP_STACONNECTED:
+                phones |= 1u << (static_cast<wifi_event_ap_staconnected_t*>(data)->aid & 31);
+                break;
+            case WIFI_EVENT_AP_STADISCONNECTED:
+                phones &= ~(1u << (static_cast<wifi_event_ap_stadisconnected_t*>(data)->aid & 31));
+                break;
+            case WIFI_EVENT_AP_STOP:
+                PetDisplay::setup_phones = -1;
+                return;
+            default:
+                return;
+        }
+        PetDisplay::setup_phones = __builtin_popcount(phones);
     }
 #endif
 

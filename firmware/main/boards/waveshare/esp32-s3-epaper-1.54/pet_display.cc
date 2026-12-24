@@ -176,6 +176,7 @@ void PlatformBeep(pet_beep_t kind) {
 
 int PlatformPower(pet_power_t* out) { return PetDisplay::get_power ? PetDisplay::get_power(out) : 0; }
 int PlatformOffline() { return PetDisplay::get_offline ? PetDisplay::get_offline() : 0; }
+int PlatformSetupPhones() { return PetDisplay::setup_phones; }
 int PlatformBattery(int* percent) { return PetDisplay::get_battery ? PetDisplay::get_battery(percent) : PET_BATT_NONE; }
 
 // The owner confirmed "Reset Wi-Fi" (pet_ui saved the pet already). Runs in the
@@ -390,6 +391,7 @@ void (*PetDisplay::gift_wrapped)() = nullptr;
 void (*PetDisplay::on_clock_set)() = nullptr;
 bool (*PetDisplay::wifi_setup)(const char* notice) = nullptr;
 int (*PetDisplay::get_offline)() = nullptr;
+std::atomic<int> PetDisplay::setup_phones{-1};
 PetDisplay* PetDisplay::instance_ = nullptr;
 
 void PetDisplay::ReportUpdateStatus(int status) {
@@ -471,6 +473,7 @@ void PetDisplay::SetupUI() {
         .battery = PlatformBattery,
         .gift_wrapped = PlatformGiftWrapped,
         .offline = PlatformOffline,
+        .setup_phones = PlatformSetupPhones,
 #if CONFIG_CACCAGOTCHI_LOCAL_SERVER
         .load_server = PlatformLoadServer,
         .save_server = PlatformSaveServer,
