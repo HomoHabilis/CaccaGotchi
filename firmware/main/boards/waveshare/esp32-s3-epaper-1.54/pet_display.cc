@@ -175,6 +175,7 @@ void PlatformBeep(pet_beep_t kind) {
 }
 
 int PlatformPower(pet_power_t* out) { return PetDisplay::get_power ? PetDisplay::get_power(out) : 0; }
+int PlatformOffline() { return PetDisplay::get_offline ? PetDisplay::get_offline() : 0; }
 int PlatformBattery(int* percent) { return PetDisplay::get_battery ? PetDisplay::get_battery(percent) : PET_BATT_NONE; }
 
 // The owner confirmed "Reset Wi-Fi" (pet_ui saved the pet already). Runs in the
@@ -348,6 +349,8 @@ void (*PetDisplay::reset_wifi)() = nullptr;
 void (*PetDisplay::check_update)() = nullptr;
 void (*PetDisplay::gift_wrapped)() = nullptr;
 void (*PetDisplay::on_clock_set)() = nullptr;
+bool (*PetDisplay::wifi_setup)(const char* notice) = nullptr;
+int (*PetDisplay::get_offline)() = nullptr;
 PetDisplay* PetDisplay::instance_ = nullptr;
 
 void PetDisplay::ReportUpdateStatus(int status) {
@@ -428,6 +431,7 @@ void PetDisplay::SetupUI() {
         .version = esp_app_get_description()->version,
         .battery = PlatformBattery,
         .gift_wrapped = PlatformGiftWrapped,
+        .offline = PlatformOffline,
     };
     lv_obj_t* screen = lv_screen_active();
     lv_obj_set_style_bg_color(screen, lv_color_white(), 0);
@@ -537,9 +541,17 @@ void PetDisplay::SetClock(const struct timeval& tv) {
     if (on_clock_set) on_clock_set();
 }
 
+void PetDisplay::ShowWifiSetup(const char* ssid, const char* url) {
+    DisplayLockGuard lock(this);
+    TickFast();
+    pet_ui_wifi_setup(ssid, url);
+}
+
 void PetDisplay::SetStatus(const char* status) {
     DisplayLockGuard lock(this);
-    pet_ui_set_speaking(status != nullptr && strcmp(status, Lang::Strings::SPEAKING) == 0);
+    bool speaking = status != nullptr && strcmp(status, Lang::Strings::SPEAKING) == 0;
+    pet_ui_set_speaking(speaking);
+    pet_ui_set_talking(speaking || (status != nullptr && strcmp(status, Lang::Strings::LISTENING) == 0));
     // "Standby" is the normal state: show the pet's name instead
     bool idle = status == nullptr || strcmp(status, Lang::Strings::STANDBY) == 0;
     TickFast();
@@ -575,6 +587,11 @@ bool PetDisplay::SetEmotion(const char* emotion) {
 void PetDisplay::SetChatMessage(const char* role, const char* content) {
     DeviceState state = Application::GetInstance().GetDeviceState();
     bool empty = content == nullptr || *content == '\0';
+    // Before taking the LVGL lock: it asks the Wi-Fi manager.
+    if (!empty && strcmp(role, "system") == 0 && state == kDeviceStateWifiConfiguring && wifi_setup &&
+        wifi_setup(content)) {
+        return;
+    }
     DisplayLockGuard lock(this);
     TickFast();
     if (strcmp(role, "system") == 0) {

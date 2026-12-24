@@ -25,3 +25,14 @@ if(TARGET __idf_espressif__esp-tflite-micro)
     set_target_properties(__idf_espressif__esp-tflite-micro PROPERTIES COMPILE_OPTIONS "${caccagotchi_tflm_opts}")
     message(STATUS "CaccaGotchi: esp-tflite-micro built with -Os")
 endif()
+
+# CaccaGotchi: LVGL's QR code widget (CONFIG_LV_USE_QRCODE) and esp_emote_gfx
+# each carry a copy of the same QR code generator, which do not link together:
+# LVGL's gets names of its own.
+if(CONFIG_LV_USE_QRCODE AND TARGET __idf_lvgl__lvgl)
+    foreach(name calcSegmentBufferSize encodeBinary encodeSegments encodeSegmentsAdvanced encodeText
+                 getMinFitVersion getModule getSize isAlphanumeric isNumeric makeAlphanumeric makeBytes
+                 makeEci makeNumeric version2size)
+        target_compile_definitions(__idf_lvgl__lvgl PRIVATE qrcodegen_${name}=lv_qrcodegen_${name})
+    endforeach()
+endif()

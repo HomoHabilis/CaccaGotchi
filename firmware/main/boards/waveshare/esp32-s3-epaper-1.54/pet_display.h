@@ -86,6 +86,14 @@ public:
     // switches off with the parcel on screen.
     static void (*gift_wrapped)();
     static void ReportUpdateStatus(int status);  // any task
+    // The setup hotspot is open: the board shows it as a QR code with
+    // ShowWifiSetup and returns true. `notice` is XiaoZhi's text about it; false
+    // (or nullptr hook) shows a text as it is.
+    static bool (*wifi_setup)(const char* notice);
+    void ShowWifiSetup(const char* ssid, const char* url);
+    // Should be online but has had no Wi-Fi for a while (set by the board; UI
+    // task with the LVGL lock held: must not wait for the Wi-Fi manager).
+    static int (*get_offline)();
     // Auto listening (PET_WAKE_AUTO / AUTO_NIGHT_OFF), driven by the board's power policy:
     // a button press counts as activity; voice_ready is false while the
     // device dozes or Wi-Fi is coming back (no wake word, no spoken

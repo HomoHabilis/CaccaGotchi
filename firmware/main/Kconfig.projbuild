@@ -788,6 +788,7 @@ config CACCAGOTCHI_PET
     default y
     select LV_FONT_UNSCII_8
     select LV_FONT_UNSCII_16
+    select LV_USE_QRCODE
     help
         The pet from /pet (the same code as the web simulator) takes over the
         e-paper screen and the buttons, and its actions become MCP tools
